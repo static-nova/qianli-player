@@ -16,6 +16,7 @@
   },
   "include": [
     "src/renderer/**/*",
-    "src/shared/**/*"
+    "src/shared/**/*",
+    "tests/player-store.test.ts"
   ]
 }

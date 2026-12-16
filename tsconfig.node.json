@@ -22,5 +22,8 @@
     "src/preload/**/*",
     "src/shared/**/*",
     "tests/**/*"
+  ],
+  "exclude": [
+    "tests/player-store.test.ts"
   ]
 }

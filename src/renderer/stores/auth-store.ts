@@ -1,0 +1,45 @@
+import { create } from 'zustand';
+import type { AuthStatus, ProviderId } from '@shared/types';
+
+interface AuthStore {
+  statuses: Record<ProviderId, AuthStatus>;
+  loading: boolean;
+  refreshAll(): Promise<void>;
+  updateStatus(status: AuthStatus): void;
+  logout(provider: ProviderId): Promise<void>;
+}
+
+export const useAuthStore = create<AuthStore>((set) => ({
+  statuses: {
+    netease: { provider: 'netease', loggedIn: false },
+    qishui: { provider: 'qishui', loggedIn: false }
+  },
+  loading: false,
+
+  async refreshAll() {
+    set({ loading: true });
+    try {
+      const res = await window.qianliAPI.getAllAuthStatus();
+      if (res.ok && res.data) {
+        set({ statuses: res.data });
+      }
+    } finally {
+      set({ loading: false });
+    }
+  },
+
+  updateStatus(status) {
+    set((s) => ({
+      statuses: { ...s.statuses, [status.provider]: status }
+    }));
+  },
+
+  async logout(provider) {
+    const res = await window.qianliAPI.logout(provider);
+    if (res.ok && res.data) {
+      set((s) => ({
+        statuses: { ...s.statuses, [provider]: res.data! }
+      }));
+    }
+  }
+}));
