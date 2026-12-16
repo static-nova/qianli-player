@@ -1,0 +1,258 @@
+@import "tailwindcss";
+
+* {
+  box-sizing: border-box;
+  user-select: none;
+}
+
+input,
+textarea {
+  user-select: text;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent !important;
+  font-family: "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+:root,
+[data-theme="dark"] {
+  --win-bg: rgba(16, 19, 27, 0.54);
+  --sidebar-bg: rgba(255, 255, 255, 0.035);
+  --surface-1: rgba(255, 255, 255, 0.055);
+  --surface-2: rgba(255, 255, 255, 0.095);
+  --surface-hover: rgba(255, 255, 255, 0.08);
+  --dock-bg: rgba(22, 26, 36, 0.64);
+  --dock-border: rgba(255, 255, 255, 0.14);
+  --border-subtle: rgba(255, 255, 255, 0.10);
+  --divider: rgba(255, 255, 255, 0.08);
+  --text-primary: rgba(247, 249, 252, 0.96);
+  --text-secondary: rgba(235, 240, 248, 0.60);
+  --text-muted: rgba(235, 240, 248, 0.38);
+  --pill-bg: rgba(255, 255, 255, 0.10);
+  --pill-active-bg: rgba(255, 255, 255, 0.92);
+  --pill-active-text: #10131b;
+  --accent-btn-bg: rgba(255, 255, 255, 0.92);
+  --accent-btn-text: #10131b;
+  --overlay-bg: rgba(13, 15, 22, 0.74);
+  --modal-bg: rgba(22, 25, 35, 0.84);
+  --badge-netease-bg: rgba(244, 63, 94, 0.16);
+  --badge-netease-text: rgba(253, 164, 175, 0.95);
+  --badge-qishui-bg: rgba(6, 182, 212, 0.16);
+  --badge-qishui-text: rgba(103, 232, 249, 0.95);
+  --badge-preview-bg: rgba(245, 158, 11, 0.16);
+  --badge-preview-text: rgba(252, 211, 77, 0.95);
+  --orb-opacity: 0.20;
+  --shadow-dock: 0 18px 48px rgba(0, 0, 0, 0.38);
+}
+
+[data-theme="light"] {
+  --win-bg: rgba(248, 250, 253, 0.56);
+  --sidebar-bg: rgba(255, 255, 255, 0.28);
+  --surface-1: rgba(255, 255, 255, 0.44);
+  --surface-2: rgba(255, 255, 255, 0.68);
+  --surface-hover: rgba(255, 255, 255, 0.56);
+  --dock-bg: rgba(255, 255, 255, 0.64);
+  --dock-border: rgba(255, 255, 255, 0.84);
+  --border-subtle: rgba(255, 255, 255, 0.78);
+  --divider: rgba(15, 23, 42, 0.075);
+  --text-primary: rgba(18, 23, 34, 0.94);
+  --text-secondary: rgba(18, 23, 34, 0.56);
+  --text-muted: rgba(18, 23, 34, 0.38);
+  --pill-bg: rgba(15, 23, 42, 0.06);
+  --pill-active-bg: rgba(18, 23, 34, 0.90);
+  --pill-active-text: #f8fafc;
+  --accent-btn-bg: rgba(18, 23, 34, 0.92);
+  --accent-btn-text: #ffffff;
+  --overlay-bg: rgba(246, 248, 252, 0.78);
+  --modal-bg: rgba(255, 255, 255, 0.82);
+  --badge-netease-bg: rgba(225, 29, 72, 0.11);
+  --badge-netease-text: rgba(190, 18, 60, 0.92);
+  --badge-qishui-bg: rgba(8, 145, 178, 0.11);
+  --badge-qishui-text: rgba(14, 116, 144, 0.92);
+  --badge-preview-bg: rgba(217, 119, 6, 0.12);
+  --badge-preview-text: rgba(180, 83, 9, 0.95);
+  --orb-opacity: 0.18;
+  --shadow-dock: 0 14px 40px rgba(15, 23, 42, 0.10);
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+.acrylic-noise {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.032'/%3E%3C/svg%3E");
+}
+
+.thin-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: var(--divider);
+  border-radius: 99px;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+input[type="range"].acrylic-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].acrylic-range::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 99px;
+  background: var(--divider);
+}
+
+input[type="range"].acrylic-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  margin-top: -3.5px;
+  border-radius: 999px;
+  background: var(--text-primary);
+  opacity: 0;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+.range-group:hover input[type="range"].acrylic-range::-webkit-slider-thumb,
+input[type="range"].acrylic-range:focus-visible::-webkit-slider-thumb {
+  opacity: 1;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes eq-bar {
+  0%, 100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.eq-bar-1 {
+  animation: eq-bar 0.85s ease-in-out infinite;
+  transform-origin: bottom;
+}
+
+.eq-bar-2 {
+  animation: eq-bar 0.68s ease-in-out 0.18s infinite;
+  transform-origin: bottom;
+}
+
+.eq-bar-3 {
+  animation: eq-bar 0.92s ease-in-out 0.34s infinite;
+  transform-origin: bottom;
+}
+
+@keyframes orb-breathe {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(18px, -14px, 0) scale(1.08);
+  }
+}
+
+.ambient-orb-a {
+  animation: orb-breathe 14s ease-in-out infinite;
+}
+
+.ambient-orb-b {
+  animation: orb-breathe 18s ease-in-out 3s infinite reverse;
+}
+
+@keyframes fade-in-soft {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes slide-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes lyrics-enter {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-fade-soft {
+  animation: fade-in-soft 0.2s ease-out both;
+}
+
+.animate-slide-right {
+  animation: slide-in-right 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-lyrics-enter {
+  animation: lyrics-enter 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.lyrics-mask {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(0, 0, 0, 1) 14%,
+    rgba(0, 0, 0, 1) 86%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(0, 0, 0, 1) 14%,
+    rgba(0, 0, 0, 1) 86%,
+    transparent 100%
+  );
+}
+
+.lyric-line-transition {
+  transition:
+    opacity 0.36s cubic-bezier(0.22, 1, 0.36, 1),
+    filter 0.36s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.36s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.3s ease;
+}
