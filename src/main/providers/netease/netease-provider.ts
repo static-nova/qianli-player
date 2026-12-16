@@ -15,6 +15,11 @@ import { mapNeteasePlaylist, mapNeteaseTrack } from './netease-mapper';
 
 type NcmFn = (params: Record<string, unknown>) => Promise<{ status: number; body: Record<string, any> }>;
 
+function isAllowedNeteaseShareHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === '163cn.tv' || host === 'music.163.com' || host.endsWith('.music.163.com');
+}
+
 export class NeteaseProvider implements MusicProvider {
   readonly id = 'netease' as const;
   private cachedUid: number | null = null;
@@ -31,11 +36,14 @@ export class NeteaseProvider implements MusicProvider {
       throw new ProviderError('UNKNOWN_ERROR', `网易云接口 ${name} 不可用`, 'netease');
     }
     try {
-      const res = await fn({
+      const payload: Record<string, unknown> = {
         ...params,
-        cookie: this.cookie(),
         realIP: '116.25.146.177'
-      });
+      };
+      if (params.noCookie !== true) {
+        payload.cookie = this.cookie();
+      }
+      const res = await fn(payload);
       if (res.body?.code === 301) {
         throw new ProviderError('AUTH_EXPIRED', '网易云登录状态已失效，请重新扫码登录', 'netease');
       }
@@ -68,8 +76,12 @@ export class NeteaseProvider implements MusicProvider {
         avatarUrl: String(profile.avatarUrl ?? '').replace(/^http:\/\//i, 'https://'),
         vipLabel: isVip ? 'VIP' : undefined
       };
-    } catch {
-      return { provider: 'netease', loggedIn: false, expired: true };
+    } catch (err) {
+      if (err instanceof ProviderError && err.code === 'AUTH_EXPIRED') {
+        this.cachedUid = null;
+        return { provider: 'netease', loggedIn: false, expired: true };
+      }
+      return { provider: 'netease', loggedIn: false };
     }
   }
 
@@ -141,8 +153,45 @@ export class NeteaseProvider implements MusicProvider {
     let targetId = idOrUrl;
 
     if (kind === 'shortlink') {
-      const res = await fetch(idOrUrl, { redirect: 'follow' });
-      const finalUrl = res.url;
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(idOrUrl);
+      } catch {
+        throw new ProviderError('INVALID_SHARE_URL', '无法解析该网易云短链', 'netease');
+      }
+
+      if (
+        (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') ||
+        !isAllowedNeteaseShareHost(parsedUrl.hostname)
+      ) {
+        throw new ProviderError('INVALID_SHARE_URL', '不支持的网易云分享短链域名或协议', 'netease');
+      }
+
+      let res: Response;
+      try {
+        res = await fetch(parsedUrl.toString(), {
+          redirect: 'follow',
+          signal: AbortSignal.timeout(10_000)
+        });
+      } catch (err) {
+        if (err instanceof ProviderError) throw err;
+        throw new ProviderError('NETWORK_ERROR', `网易云短链请求失败：${(err as Error).message}`, 'netease');
+      }
+
+      let finalParsed: URL;
+      try {
+        finalParsed = new URL(res.url);
+      } catch {
+        throw new ProviderError('INVALID_SHARE_URL', '无法解析该网易云短链', 'netease');
+      }
+      if (
+        (finalParsed.protocol !== 'http:' && finalParsed.protocol !== 'https:') ||
+        !isAllowedNeteaseShareHost(finalParsed.hostname)
+      ) {
+        throw new ProviderError('INVALID_SHARE_URL', '网易云短链重定向目标不受信任', 'netease');
+      }
+
+      const finalUrl = finalParsed.toString();
       const songMatch = finalUrl.match(/song\?[^#]*id=(\d+)/i);
       const plMatch = finalUrl.match(/playlist\?[^#]*id=(\d+)/i);
       if (songMatch) {
@@ -178,8 +227,8 @@ export class NeteaseProvider implements MusicProvider {
           url: String(item.url).replace(/^http:\/\//i, 'https://'),
           headers: { Referer: 'https://music.163.com/' },
           isPreviewOnly: Boolean(trial && (trial.end > 0 || trial.start > 0)),
-          previewStartMs: trial?.start ? Number(trial.start) * 1000 : undefined,
-          previewEndMs: trial?.end ? Number(trial.end) * 1000 : undefined,
+          previewStartMs: trial?.start != null ? Number(trial.start) * 1000 : undefined,
+          previewEndMs: trial?.end != null ? Number(trial.end) * 1000 : undefined,
           bitrate: Number(item.br ?? 0) || undefined
         };
       }
