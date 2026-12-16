@@ -84,7 +84,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                   inputRef.current?.focus();
                 }}
                 aria-label="清空搜索"
-                className="p-1 rounded-full hover:bg-white/10 transition-colors cursor-pointer"
+                className="p-1 rounded-full acrylic-hover transition-colors cursor-pointer"
                 style={{ color: 'var(--text-muted)' }}
               >
                 <X className="w-3.5 h-3.5" />

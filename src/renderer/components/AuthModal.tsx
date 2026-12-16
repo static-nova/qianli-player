@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import type { ProviderId, QrLoginSession } from '@shared/types';
 import { useAuthStore } from '@renderer/stores/auth-store';
-import { useLibraryStore } from '@renderer/stores/library-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 
 export function AuthModal() {
@@ -25,7 +24,6 @@ export function AuthModal() {
   const statuses = useAuthStore((s) => s.statuses);
   const updateStatus = useAuthStore((s) => s.updateStatus);
   const logout = useAuthStore((s) => s.logout);
-  const fetchPlaylists = useLibraryStore((s) => s.fetchPlaylists);
 
   // 网易云扫码状态
   const [qrSession, setQrSession] = useState<QrLoginSession | null>(null);
@@ -111,7 +109,6 @@ export function AuthModal() {
               if (authStatus) {
                 updateStatus(authStatus);
               }
-              void fetchPlaylists('netease');
               showToast('网易云音乐登录成功');
               setForceNeteaseQr(false);
               closeAuthModal();
@@ -141,7 +138,7 @@ export function AuthModal() {
       cancelled = true;
       if (pollTimer) clearTimeout(pollTimer);
     };
-  }, [shouldRunNeteaseQr, qrReloadSeq, updateStatus, fetchPlaylists, showToast, closeAuthModal]);
+  }, [shouldRunNeteaseQr, qrReloadSeq, updateStatus, showToast, closeAuthModal]);
 
   if (!authModalProvider) return null;
 
@@ -156,7 +153,6 @@ export function AuthModal() {
       if (res.ok && res.data) {
         updateStatus(res.data);
         if (res.data.loggedIn) {
-          void fetchPlaylists('qishui');
           showToast('汽水音乐授权登录成功');
           closeAuthModal();
         } else {
@@ -181,7 +177,6 @@ export function AuthModal() {
       const res = await window.qianliAPI.setManualCookie(activeProvider, trimmed);
       if (res.ok && res.data?.loggedIn) {
         updateStatus(res.data);
-        void fetchPlaylists(activeProvider);
         showToast(`${activeProvider === 'netease' ? '网易云音乐' : '汽水音乐'} Cookie 验证成功`);
         setCookieInput('');
         closeAuthModal();
@@ -196,9 +191,13 @@ export function AuthModal() {
   };
 
   const handleLogout = async () => {
-    await logout(activeProvider);
-    setForceNeteaseQr(false);
-    showToast(`已退出${activeProvider === 'netease' ? '网易云音乐' : '汽水音乐'}账号`);
+    const ok = await logout(activeProvider);
+    if (ok) {
+      setForceNeteaseQr(false);
+      showToast(`已退出${activeProvider === 'netease' ? '网易云音乐' : '汽水音乐'}账号`);
+    } else {
+      showToast('退出登录失败，请稍后重试');
+    }
   };
 
   return (
@@ -252,7 +251,7 @@ export function AuthModal() {
             type="button"
             onClick={closeAuthModal}
             aria-label="关闭弹窗"
-            className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-white/10 transition-colors cursor-pointer"
+            className="w-7 h-7 rounded-lg flex items-center justify-center acrylic-hover transition-colors cursor-pointer"
             style={{ color: 'var(--text-secondary)' }}
           >
             <X className="w-4 h-4" />

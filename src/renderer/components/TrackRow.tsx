@@ -38,6 +38,7 @@ export function TrackRow({
       tabIndex={0}
       onClick={onPlay}
       onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           onPlay();
@@ -171,7 +172,7 @@ export function TrackRow({
         }}
         title="加入混排队列"
         aria-label={`将 ${track.title} 加入混排队列`}
-        className="w-7 h-7 rounded-lg flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-white/10 shrink-0 cursor-pointer"
+        className="w-7 h-7 rounded-lg flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity acrylic-hover shrink-0 cursor-pointer"
         style={{ color: 'var(--text-secondary)' }}
       >
         <Plus className="w-3.5 h-3.5" />

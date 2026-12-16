@@ -6,7 +6,7 @@ interface AuthStore {
   loading: boolean;
   refreshAll(): Promise<void>;
   updateStatus(status: AuthStatus): void;
-  logout(provider: ProviderId): Promise<void>;
+  logout(provider: ProviderId): Promise<boolean>;
 }
 
 export const useAuthStore = create<AuthStore>((set) => ({
@@ -35,11 +35,17 @@ export const useAuthStore = create<AuthStore>((set) => ({
   },
 
   async logout(provider) {
-    const res = await window.qianliAPI.logout(provider);
-    if (res.ok && res.data) {
-      set((s) => ({
-        statuses: { ...s.statuses, [provider]: res.data! }
-      }));
+    try {
+      const res = await window.qianliAPI.logout(provider);
+      if (res.ok && res.data) {
+        set((s) => ({
+          statuses: { ...s.statuses, [provider]: res.data! }
+        }));
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
     }
   }
 }));

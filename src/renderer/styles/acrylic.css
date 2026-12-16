@@ -51,6 +51,7 @@ body,
   --badge-preview-bg: rgba(245, 158, 11, 0.16);
   --badge-preview-text: rgba(252, 211, 77, 0.95);
   --orb-opacity: 0.20;
+  --btn-hover: rgba(255, 255, 255, 0.10);
   --shadow-dock: 0 18px 48px rgba(0, 0, 0, 0.38);
 }
 
@@ -81,6 +82,7 @@ body,
   --badge-preview-bg: rgba(217, 119, 6, 0.12);
   --badge-preview-text: rgba(180, 83, 9, 0.95);
   --orb-opacity: 0.18;
+  --btn-hover: rgba(15, 23, 42, 0.08);
   --shadow-dock: 0 14px 40px rgba(15, 23, 42, 0.10);
 }
 
@@ -90,6 +92,10 @@ body,
 
 .app-no-drag {
   -webkit-app-region: no-drag;
+}
+
+.acrylic-hover:hover {
+  background: var(--btn-hover);
 }
 
 .acrylic-noise {

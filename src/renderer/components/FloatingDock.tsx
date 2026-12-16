@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlignLeft,
   ChevronUp,
@@ -52,10 +52,26 @@ export function FloatingDock() {
 
   const [draggingMs, setDraggingMs] = useState<number | null>(null);
   const isPointerDraggingRef = useRef(false);
+  const latestDragMsRef = useRef<number | null>(null);
   const prevVolumeRef = useRef(0.72);
   const [brokenCoverUid, setBrokenCoverUid] = useState<string | null>(null);
 
   const currentTrack = currentIndex >= 0 ? queue[currentIndex] : null;
+
+  useEffect(() => {
+    isPointerDraggingRef.current = false;
+    latestDragMsRef.current = null;
+    setDraggingMs(null);
+  }, [currentTrack?.uid]);
+
+  const commitDrag = (fallbackVal: number) => {
+    if (!isPointerDraggingRef.current) return;
+    isPointerDraggingRef.current = false;
+    const target = latestDragMsRef.current ?? fallbackVal;
+    latestDragMsRef.current = null;
+    setDraggingMs(null);
+    seek(target);
+  };
   const effectiveDuration = Math.max(durationMs, currentTrack?.durationMs ?? 0, 1);
   const displayTimeMs = draggingMs ?? currentTimeMs;
   const progressPct = Math.min(100, Math.max(0, (displayTimeMs / effectiveDuration) * 100));
@@ -89,7 +105,7 @@ export function FloatingDock() {
       }}
     >
       {/* 左区：当前曲目封面与元信息（点击展开沉浸歌词） */}
-      <div className="w-[30%] min-w-[200px] flex items-center gap-3 min-w-0">
+      <div className="w-[30%] min-w-[200px] flex items-center gap-3">
         <button
           type="button"
           disabled={!currentTrack}
@@ -175,7 +191,7 @@ export function FloatingDock() {
             onClick={cyclePlayMode}
             title={playModeTitle}
             aria-label={playModeTitle}
-            className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors hover:bg-white/10 cursor-pointer"
+            className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors acrylic-hover cursor-pointer"
             style={{ color: 'var(--text-secondary)' }}
           >
             {playMode === 'shuffle' ? (
@@ -193,7 +209,7 @@ export function FloatingDock() {
             disabled={queue.length === 0}
             title="上一首"
             aria-label="上一首"
-            className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+            className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors acrylic-hover disabled:opacity-35 cursor-pointer"
             style={{ color: 'var(--text-primary)' }}
           >
             <SkipBack className="w-4 h-4 fill-current" />
@@ -226,7 +242,7 @@ export function FloatingDock() {
             disabled={queue.length === 0}
             title="下一首"
             aria-label="下一首"
-            className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+            className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors acrylic-hover disabled:opacity-35 cursor-pointer"
             style={{ color: 'var(--text-primary)' }}
           >
             <SkipForward className="w-4 h-4 fill-current" />
@@ -238,7 +254,7 @@ export function FloatingDock() {
             disabled={!currentTrack}
             title="沉浸歌词"
             aria-label="沉浸歌词"
-            className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+            className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors acrylic-hover disabled:opacity-35 cursor-pointer"
             style={{
               color: lyricsOpen ? 'var(--text-primary)' : 'var(--text-secondary)',
               background: lyricsOpen ? 'var(--surface-2)' : 'transparent'
@@ -273,27 +289,39 @@ export function FloatingDock() {
               value={Math.min(displayTimeMs, effectiveDuration)}
               disabled={!currentTrack}
               aria-label="播放进度"
-              onPointerDown={() => {
+              onPointerDown={(e) => {
                 isPointerDraggingRef.current = true;
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // 忽略合成事件不支持 pointer capture
+                }
               }}
               onChange={(e) => {
                 const val = Number(e.target.value);
                 if (isPointerDraggingRef.current) {
+                  latestDragMsRef.current = val;
                   setDraggingMs(val);
                 } else {
                   seek(val);
                 }
               }}
               onPointerUp={(e) => {
-                if (isPointerDraggingRef.current) {
-                  isPointerDraggingRef.current = false;
-                  const val = Number((e.target as HTMLInputElement).value);
-                  setDraggingMs(null);
-                  seek(val);
+                try {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                } catch {
+                  // 忽略释放异常
                 }
+                commitDrag(Number(e.currentTarget.value));
+              }}
+              onLostPointerCapture={(e) => {
+                commitDrag(Number(e.currentTarget.value));
               }}
               onPointerCancel={() => {
                 isPointerDraggingRef.current = false;
+                latestDragMsRef.current = null;
                 setDraggingMs(null);
               }}
               className="acrylic-range w-full relative z-10"
@@ -317,7 +345,7 @@ export function FloatingDock() {
             onClick={handleToggleMute}
             title={volume === 0 ? '取消静音' : '静音'}
             aria-label={volume === 0 ? '取消静音' : '静音'}
-            className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors hover:bg-white/10 shrink-0 cursor-pointer"
+            className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors acrylic-hover shrink-0 cursor-pointer"
             style={{ color: 'var(--text-secondary)' }}
           >
             {volume === 0 ? (

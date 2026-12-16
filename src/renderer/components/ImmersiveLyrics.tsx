@@ -56,6 +56,7 @@ export function ImmersiveLyrics() {
   const [draggingMs, setDraggingMs] = useState<number | null>(null);
   const [brokenCoverUid, setBrokenCoverUid] = useState<string | null>(null);
   const isPointerDraggingRef = useRef(false);
+  const latestDragMsRef = useRef<number | null>(null);
   const lineRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const userScrollingRef = useRef(false);
   const scrollResumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -65,6 +66,21 @@ export function ImmersiveLyrics() {
     () => findActiveLyricIndex(lyrics, draggingMs ?? currentTimeMs),
     [lyrics, draggingMs, currentTimeMs]
   );
+
+  useEffect(() => {
+    isPointerDraggingRef.current = false;
+    latestDragMsRef.current = null;
+    setDraggingMs(null);
+  }, [currentTrack?.uid]);
+
+  const commitDrag = (fallbackVal: number) => {
+    if (!isPointerDraggingRef.current) return;
+    isPointerDraggingRef.current = false;
+    const target = latestDragMsRef.current ?? fallbackVal;
+    latestDragMsRef.current = null;
+    setDraggingMs(null);
+    seek(target);
+  };
 
   useEffect(() => {
     userScrollingRef.current = false;
@@ -160,7 +176,7 @@ export function ImmersiveLyrics() {
             type="button"
             onClick={() => void window.qianliAPI.minimizeWindow()}
             aria-label="最小化"
-            className="w-[46px] h-[44px] flex items-center justify-center transition-colors hover:bg-white/10 cursor-pointer"
+            className="w-[46px] h-[44px] flex items-center justify-center transition-colors acrylic-hover cursor-pointer"
             style={{ color: 'var(--text-secondary)' }}
           >
             <Minus className="w-3.5 h-3.5" />
@@ -169,7 +185,7 @@ export function ImmersiveLyrics() {
             type="button"
             onClick={() => void window.qianliAPI.toggleMaximizeWindow()}
             aria-label="最大化或还原"
-            className="w-[46px] h-[44px] flex items-center justify-center transition-colors hover:bg-white/10 cursor-pointer"
+            className="w-[46px] h-[44px] flex items-center justify-center transition-colors acrylic-hover cursor-pointer"
             style={{ color: 'var(--text-secondary)' }}
           >
             <Square className="w-3 h-3" />
@@ -270,27 +286,39 @@ export function ImmersiveLyrics() {
                 step={200}
                 value={Math.min(displayTimeMs, effectiveDuration)}
                 aria-label="播放进度"
-                onPointerDown={() => {
+                onPointerDown={(e) => {
                   isPointerDraggingRef.current = true;
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // 忽略合成事件不支持 pointer capture
+                  }
                 }}
                 onChange={(e) => {
                   const val = Number(e.target.value);
                   if (isPointerDraggingRef.current) {
+                    latestDragMsRef.current = val;
                     setDraggingMs(val);
                   } else {
                     seek(val);
                   }
                 }}
                 onPointerUp={(e) => {
-                  if (isPointerDraggingRef.current) {
-                    isPointerDraggingRef.current = false;
-                    const val = Number((e.target as HTMLInputElement).value);
-                    setDraggingMs(null);
-                    seek(val);
+                  try {
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
+                  } catch {
+                    // 忽略释放异常
                   }
+                  commitDrag(Number(e.currentTarget.value));
+                }}
+                onLostPointerCapture={(e) => {
+                  commitDrag(Number(e.currentTarget.value));
                 }}
                 onPointerCancel={() => {
                   isPointerDraggingRef.current = false;
+                  latestDragMsRef.current = null;
                   setDraggingMs(null);
                 }}
                 className="acrylic-range w-full relative z-10"
@@ -312,7 +340,7 @@ export function ImmersiveLyrics() {
               type="button"
               onClick={cyclePlayMode}
               title="切换播放模式"
-              className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-white/10 transition-colors cursor-pointer"
+              className="w-8 h-8 rounded-lg flex items-center justify-center acrylic-hover transition-colors cursor-pointer"
               style={{ color: 'var(--text-secondary)' }}
             >
               {playMode === 'shuffle' ? (
@@ -328,7 +356,7 @@ export function ImmersiveLyrics() {
               type="button"
               onClick={() => void prevTrack()}
               title="上一首"
-              className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-white/10 transition-colors cursor-pointer"
+              className="w-9 h-9 rounded-xl flex items-center justify-center acrylic-hover transition-colors cursor-pointer"
               style={{ color: 'var(--text-primary)' }}
             >
               <SkipBack className="w-5 h-5 fill-current" />
@@ -357,7 +385,7 @@ export function ImmersiveLyrics() {
               type="button"
               onClick={() => void nextTrack()}
               title="下一首"
-              className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-white/10 transition-colors cursor-pointer"
+              className="w-9 h-9 rounded-xl flex items-center justify-center acrylic-hover transition-colors cursor-pointer"
               style={{ color: 'var(--text-primary)' }}
             >
               <SkipForward className="w-5 h-5 fill-current" />
@@ -370,7 +398,7 @@ export function ImmersiveLyrics() {
                 setQueueOpen(true);
               }}
               title="查看混排队列"
-              className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-white/10 transition-colors cursor-pointer"
+              className="w-8 h-8 rounded-lg flex items-center justify-center acrylic-hover transition-colors cursor-pointer"
               style={{ color: 'var(--text-secondary)' }}
             >
               <ListMusic className="w-4 h-4" />

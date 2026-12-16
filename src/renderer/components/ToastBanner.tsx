@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import type { ProviderId } from '@shared/types';
 import { useAuthStore } from '@renderer/stores/auth-store';
@@ -8,6 +8,21 @@ export function ExpiredAuthBanner() {
   const statuses = useAuthStore((s) => s.statuses);
   const openAuthModal = useUiStore((s) => s.openAuthModal);
   const [dismissed, setDismissed] = useState<Partial<Record<ProviderId, boolean>>>({});
+
+  // 当任一平台过期态恢复正常后重置其忽略标记，确保后续再次过期可重新提示
+  useEffect(() => {
+    setDismissed((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const p of ['netease', 'qishui'] as ProviderId[]) {
+        if (!statuses[p].expired && next[p]) {
+          delete next[p];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [statuses.netease.expired, statuses.qishui.expired]);
 
   const expiredProviders = (['netease', 'qishui'] as ProviderId[]).filter(
     (p) => statuses[p].expired && !dismissed[p]
@@ -49,7 +64,7 @@ export function ExpiredAuthBanner() {
               type="button"
               onClick={() => setDismissed((d) => ({ ...d, [provider]: true }))}
               aria-label="忽略提示"
-              className="w-6 h-6 rounded-lg flex items-center justify-center hover:bg-white/10 cursor-pointer"
+              className="w-6 h-6 rounded-lg flex items-center justify-center acrylic-hover cursor-pointer"
               style={{ color: 'var(--text-muted)' }}
             >
               <X className="w-3.5 h-3.5" />

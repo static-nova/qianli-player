@@ -187,7 +187,7 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
                     onClick={() => void fetchPlaylists(provider)}
                     disabled={isLoading}
                     title={`刷新${meta.name}歌单`}
-                    className="p-1 rounded-md transition-colors hover:bg-white/10 disabled:opacity-50 cursor-pointer"
+                    className="p-1 rounded-md transition-colors acrylic-hover disabled:opacity-50 cursor-pointer"
                     style={{ color: 'var(--text-muted)' }}
                   >
                     {isLoading ? (
@@ -203,7 +203,7 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
                 <button
                   type="button"
                   onClick={() => openAuthModal(provider)}
-                  className="w-full px-2.5 py-2 rounded-lg text-left text-[11.5px] transition-colors hover:bg-white/5 cursor-pointer"
+                  className="w-full px-2.5 py-2 rounded-lg text-left text-[11.5px] transition-colors acrylic-hover cursor-pointer"
                   style={{ color: 'var(--text-muted)' }}
                 >
                   连接{meta.name}同步歌单…

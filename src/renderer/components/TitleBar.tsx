@@ -79,7 +79,7 @@ export function TitleBar() {
           onClick={() => void window.qianliAPI.minimizeWindow()}
           title="最小化"
           aria-label="最小化"
-          className="w-[46px] h-[44px] flex items-center justify-center transition-colors hover:bg-white/10 cursor-pointer"
+          className="w-[46px] h-[44px] flex items-center justify-center transition-colors acrylic-hover cursor-pointer"
           style={{ color: 'var(--text-secondary)' }}
         >
           <Minus className="w-3.5 h-3.5" />
@@ -89,7 +89,7 @@ export function TitleBar() {
           onClick={() => void window.qianliAPI.toggleMaximizeWindow()}
           title="最大化 / 还原"
           aria-label="最大化或还原"
-          className="w-[46px] h-[44px] flex items-center justify-center transition-colors hover:bg-white/10 cursor-pointer"
+          className="w-[46px] h-[44px] flex items-center justify-center transition-colors acrylic-hover cursor-pointer"
           style={{ color: 'var(--text-secondary)' }}
         >
           <Square className="w-3 h-3" />

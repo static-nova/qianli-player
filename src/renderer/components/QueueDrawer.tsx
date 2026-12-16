@@ -66,7 +66,7 @@ export function QueueDrawer() {
                 type="button"
                 onClick={clearQueue}
                 title="清空队列"
-                className="h-7 px-2 rounded-lg text-[11.5px] inline-flex items-center gap-1 transition-colors hover:bg-white/10 cursor-pointer"
+                className="h-7 px-2 rounded-lg text-[11.5px] inline-flex items-center gap-1 transition-colors acrylic-hover cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -78,7 +78,7 @@ export function QueueDrawer() {
               onClick={() => setQueueOpen(false)}
               title="关闭队列"
               aria-label="关闭队列"
-              className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors hover:bg-white/10 cursor-pointer"
+              className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors acrylic-hover cursor-pointer"
               style={{ color: 'var(--text-secondary)' }}
             >
               <X className="w-4 h-4" />
@@ -109,6 +109,7 @@ export function QueueDrawer() {
                   tabIndex={0}
                   onClick={() => void playIndex(idx)}
                   onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
                       void playIndex(idx);
@@ -209,7 +210,7 @@ export function QueueDrawer() {
                     }}
                     title="从队列移除"
                     aria-label={`从队列移除 ${track.title}`}
-                    className="w-6 h-6 rounded-md flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-white/10 shrink-0 cursor-pointer"
+                    className="w-6 h-6 rounded-md flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity acrylic-hover shrink-0 cursor-pointer"
                     style={{ color: 'var(--text-muted)' }}
                   >
                     <X className="w-3.5 h-3.5" />
