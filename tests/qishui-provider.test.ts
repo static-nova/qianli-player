@@ -149,6 +149,47 @@ describe('QishuiProvider & ProviderRegistry', () => {
     });
   });
 
+  describe('fetchLunaJson fallback & rate-limit handling', () => {
+    it('HTTP 429 时直接抛出 RATE_LIMITED 且不触发签名桥回退', async () => {
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 429
+      }) as unknown as typeof fetch;
+      const sessionManager = createMockSessionManager();
+      const provider = new QishuiProvider(createCredentialStore(), sessionManager);
+
+      await expect(provider.searchTracks('海风')).rejects.toMatchObject({
+        name: 'ProviderError',
+        code: 'RATE_LIMITED',
+        provider: 'qishui'
+      });
+      expect(sessionManager.fetchJsonViaBridge).not.toHaveBeenCalled();
+    });
+
+    it('直连失败时回退到 fetchJsonViaBridge，并在桥接也失败时抛出 NETWORK_ERROR', async () => {
+      globalThis.fetch = vi
+        .fn()
+        .mockRejectedValue(new DOMException('The operation was aborted', 'TimeoutError')) as unknown as typeof fetch;
+
+      const sessionManager = createMockSessionManager();
+      vi.mocked(sessionManager.fetchJsonViaBridge).mockResolvedValueOnce({
+        tracks: [{ id: '1001', name: '夜航船', artists: [{ name: '乐队' }], duration: 200000 }]
+      });
+
+      const provider = new QishuiProvider(createCredentialStore(), sessionManager);
+      const tracks = await provider.searchTracks('夜航船');
+      expect(sessionManager.fetchJsonViaBridge).toHaveBeenCalledTimes(1);
+      expect(tracks.map((t) => t.uid)).toEqual(['qishui:1001']);
+
+      vi.mocked(sessionManager.fetchJsonViaBridge).mockRejectedValueOnce(new Error('bridge failed'));
+      await expect(provider.searchTracks('夜航船')).rejects.toMatchObject({
+        name: 'ProviderError',
+        code: 'NETWORK_ERROR',
+        provider: 'qishui'
+      });
+    });
+  });
+
   describe('ProviderRegistry.search', () => {
     const makeTrack = (provider: 'netease' | 'qishui', id: string): UnifiedTrack => ({
       uid: `${provider}:${id}`,

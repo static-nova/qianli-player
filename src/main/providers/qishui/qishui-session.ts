@@ -7,6 +7,8 @@ const BRIDGE_IDLE_MS = 5 * 60 * 1000;
 
 export class QishuiSessionManager {
   private bridgeWindow: BrowserWindow | null = null;
+  private bridgeReadyPromise: Promise<BrowserWindow> | null = null;
+  private bridgeGen = 0;
   private bridgeIdleTimer: NodeJS.Timeout | null = null;
 
   getSession() {
@@ -59,6 +61,7 @@ export class QishuiSessionManager {
     const ses = this.getSession();
     return new Promise<boolean>((resolve) => {
       let settled = false;
+      let settleTimer: NodeJS.Timeout | null = null;
       const win = new BrowserWindow({
         width: 520,
         height: 680,
@@ -76,6 +79,10 @@ export class QishuiSessionManager {
       const finish = (loggedIn: boolean) => {
         if (settled) return;
         settled = true;
+        if (settleTimer) {
+          clearTimeout(settleTimer);
+          settleTimer = null;
+        }
         ses.cookies.removeListener('changed', onCookieChange);
         if (!win.isDestroyed()) win.close();
         resolve(loggedIn);
@@ -83,7 +90,8 @@ export class QishuiSessionManager {
 
       const onCookieChange = (_e: Electron.Event, cookie: Electron.Cookie): void => {
         if (/^(sessionid|sessionid_ss|sid_tt)$/i.test(cookie.name) && cookie.value) {
-          setTimeout(() => finish(true), 800);
+          if (settleTimer) clearTimeout(settleTimer);
+          settleTimer = setTimeout(() => finish(true), 800);
         }
       };
 
@@ -104,7 +112,10 @@ export class QishuiSessionManager {
     this.resetBridgeIdleTimer();
     const script = `
       (async () => {
-        const res = await fetch(${JSON.stringify(url)}, { credentials: 'include' });
+        const res = await fetch(${JSON.stringify(url)}, {
+          credentials: 'include',
+          signal: AbortSignal.timeout(10000)
+        });
         const text = await res.text();
         return { ok: res.ok, status: res.status, text };
       })();
@@ -121,6 +132,8 @@ export class QishuiSessionManager {
   }
 
   destroyBridge(): void {
+    this.bridgeGen++;
+    this.bridgeReadyPromise = null;
     if (this.bridgeIdleTimer) {
       clearTimeout(this.bridgeIdleTimer);
       this.bridgeIdleTimer = null;
@@ -135,24 +148,43 @@ export class QishuiSessionManager {
     if (this.bridgeWindow && !this.bridgeWindow.isDestroyed()) {
       return this.bridgeWindow;
     }
-    const win = new BrowserWindow({
-      show: false,
-      width: 960,
-      height: 640,
-      webPreferences: {
-        partition: QISHUI_PARTITION,
-        contextIsolation: true,
-        nodeIntegration: false,
-        backgroundThrottling: false
-      }
-    });
-    this.bridgeWindow = win;
-    win.on('closed', () => {
-      if (this.bridgeWindow === win) this.bridgeWindow = null;
-    });
-    await win.loadURL(QISHUI_WEB_ORIGIN);
-    this.resetBridgeIdleTimer();
-    return win;
+    if (!this.bridgeReadyPromise) {
+      const gen = ++this.bridgeGen;
+      this.bridgeReadyPromise = (async () => {
+        const win = new BrowserWindow({
+          show: false,
+          width: 960,
+          height: 640,
+          webPreferences: {
+            partition: QISHUI_PARTITION,
+            contextIsolation: true,
+            nodeIntegration: false,
+            backgroundThrottling: false
+          }
+        });
+        win.on('closed', () => {
+          if (this.bridgeWindow === win) this.bridgeWindow = null;
+        });
+        try {
+          await win.loadURL(QISHUI_WEB_ORIGIN);
+          if (win.isDestroyed() || this.bridgeGen !== gen) {
+            throw new Error('Qishui bridge initialization aborted');
+          }
+          this.bridgeWindow = win;
+          this.resetBridgeIdleTimer();
+          return win;
+        } catch (err) {
+          if (!win.isDestroyed()) win.destroy();
+          if (this.bridgeWindow === win) this.bridgeWindow = null;
+          throw err;
+        } finally {
+          if (this.bridgeGen === gen) {
+            this.bridgeReadyPromise = null;
+          }
+        }
+      })();
+    }
+    return this.bridgeReadyPromise;
   }
 
   private resetBridgeIdleTimer(): void {
