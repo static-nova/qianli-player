@@ -242,4 +242,78 @@ describe('player-store & audio-engine', () => {
     expect(audioEl.src).toBe('http://127.0.0.1:9999/stream/2');
     expect(onFatalError).not.toHaveBeenCalled();
   });
+
+  it('getTrackStream 成功但 <audio> 连续失败 3 次时触发熔断并停止跳歌', async () => {
+    const tracks = [
+      makeTrack('netease:1', 'netease'),
+      makeTrack('netease:2', 'netease'),
+      makeTrack('qishui:3', 'qishui'),
+      makeTrack('qishui:4', 'qishui')
+    ];
+    const mockApi = createMockQianliAPI();
+    vi.stubGlobal('window', { qianliAPI: mockApi });
+
+    let capturedCallbacks: Parameters<typeof audioEngine.init>[0] | null = null;
+    const initSpy = vi.spyOn(audioEngine, 'init').mockImplementation((cbs) => {
+      capturedCallbacks = cbs;
+    });
+    const prepareSpy = vi.spyOn(audioEngine, 'prepareLoad').mockImplementation(() => {});
+    const volumeSpy = vi.spyOn(audioEngine, 'setVolume').mockImplementation(() => {});
+    const loadAndPlaySpy = vi.spyOn(audioEngine, 'loadAndPlay').mockImplementation(async () => {
+      capturedCallbacks?.onFatalError('音频流加载失败');
+    });
+
+    try {
+      await usePlayerStore.getState().init();
+      await usePlayerStore.getState().playTrack(tracks[0], tracks);
+
+      await vi.waitFor(() => {
+        expect(usePlayerStore.getState().consecutiveFailures).toBe(3);
+      });
+
+      // 第 3 次失败后熔断停止，不会继续请求第 4 首曲目
+      expect(mockApi.getTrackStream).toHaveBeenCalledTimes(3);
+      expect(usePlayerStore.getState().currentIndex).toBe(2);
+      expect(useUiStore.getState().toast?.message).toContain('连续失败已暂停');
+
+      // 实际进入播放状态（onPlayingChange(true)）后清零失败计数
+      capturedCallbacks!.onPlayingChange(true);
+      expect(usePlayerStore.getState().consecutiveFailures).toBe(0);
+    } finally {
+      initSpy.mockRestore();
+      prepareSpy.mockRestore();
+      volumeSpy.mockRestore();
+      loadAndPlaySpy.mockRestore();
+    }
+  });
+
+  it('isLoadingStream 为 true 时 togglePlay 提前返回，且恢复队列越界 currentIndex 会安全钳制', async () => {
+    const t1 = makeTrack('netease:10', 'netease');
+    const t2 = makeTrack('qishui:20', 'qishui');
+    const mockApi = createMockQianliAPI({
+      loadState: vi.fn(async () => ({
+        ok: true,
+        data: {
+          queue: [t1, t2],
+          currentIndex: 99,
+          playMode: 'list' as const,
+          volume: 0.72,
+          theme: 'dark' as const
+        }
+      }))
+    });
+    vi.stubGlobal('window', { qianliAPI: mockApi });
+
+    await usePlayerStore.getState().init();
+    expect(usePlayerStore.getState().currentIndex).toBe(1);
+
+    const toggleSpy = vi.spyOn(audioEngine, 'togglePlay').mockImplementation(() => {});
+    try {
+      usePlayerStore.setState({ isLoadingStream: true, hasLoadedCurrentTrack: true });
+      usePlayerStore.getState().togglePlay();
+      expect(toggleSpy).not.toHaveBeenCalled();
+    } finally {
+      toggleSpy.mockRestore();
+    }
+  });
 });

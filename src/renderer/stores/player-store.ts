@@ -88,7 +88,11 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       onEnded: () => {
         void get().nextTrack();
       },
-      onPlayingChange: (isPlaying) => set({ isPlaying }),
+      onPlayingChange: (isPlaying) =>
+        set((s) => ({
+          isPlaying,
+          ...(isPlaying ? { consecutiveFailures: 0 } : {})
+        })),
       onStreamExpiredRecovery: async () => {
         const expectedSeq = requestSeq;
         const current = get().queue[get().currentIndex];
@@ -108,9 +112,20 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     if (loaded.ok && loaded.data) {
       const saved = loaded.data;
       useUiStore.getState().setTheme(saved.theme ?? 'dark');
+      const savedQueue = Array.isArray(saved.queue) ? saved.queue : [];
+      const rawIndex =
+        typeof saved.currentIndex === 'number' && Number.isFinite(saved.currentIndex)
+          ? saved.currentIndex
+          : -1;
+      const restoredIndex =
+        savedQueue.length === 0
+          ? -1
+          : rawIndex >= 0
+            ? Math.min(Math.max(0, rawIndex), savedQueue.length - 1)
+            : -1;
       set({
-        queue: saved.queue ?? [],
-        currentIndex: saved.currentIndex ?? -1,
+        queue: savedQueue,
+        currentIndex: restoredIndex,
         playMode: saved.playMode ?? 'list',
         volume: typeof saved.volume === 'number' ? saved.volume : 0.72,
         hasLoadedCurrentTrack: false
@@ -194,7 +209,6 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     set({
       isPreviewOnly: streamRes.data.isPreviewOnly,
       isLoadingStream: false,
-      consecutiveFailures: 0,
       hasLoadedCurrentTrack: true
     });
 
@@ -267,13 +281,13 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
 
   togglePlay() {
     const { queue, currentIndex, hasLoadedCurrentTrack, isLoadingStream } = get();
-    if (queue.length === 0) return;
+    if (queue.length === 0 || isLoadingStream) return;
     if (currentIndex < 0) {
       void get().playIndex(0);
       return;
     }
     // 仅在队列刚恢复、尚未向 <audio> 加载音源时触发首次拉流，避免 0s 处暂停后误重新加载
-    if (!hasLoadedCurrentTrack && !isLoadingStream) {
+    if (!hasLoadedCurrentTrack) {
       void get().playIndex(currentIndex);
       return;
     }
