@@ -7,7 +7,10 @@ export interface ShareTarget {
   url: string;
 }
 
-const URL_RE = /https?:\/\/[^\s<>"{}|\\^`[\]]+/i;
+const URL_RE = /https?:\/\/[^\s<>"{}|\\^`[\]\u3000-\u303F\u4E00-\u9FFF\uFF00-\uFFEF]+/i;
+
+export const NETEASE_SONG_ID_RE = /song\?(?:[^#]*&)?id=(\d+)/i;
+export const NETEASE_PLAYLIST_ID_RE = /playlist\?(?:[^#]*&)?id=(\d+)/i;
 
 function matchesDomain(host: string, domain: string): boolean {
   return host === domain || host.endsWith(`.${domain}`);
@@ -29,14 +32,14 @@ export function detectShareTarget(input: string): ShareTarget | null {
   }
 
   const host = parsed.hostname.toLowerCase();
-  const fullPath = `${parsed.pathname}${parsed.hash}${parsed.search}`;
+  const fullPath = `${parsed.pathname}${parsed.search}${parsed.hash}`;
 
   if (matchesDomain(host, 'music.163.com')) {
-    const songMatch = fullPath.match(/song\?[^#]*id=(\d+)/i);
+    const songMatch = fullPath.match(NETEASE_SONG_ID_RE);
     if (songMatch) {
       return { provider: 'netease', kind: 'track', id: songMatch[1], url: rawUrl };
     }
-    const playlistMatch = fullPath.match(/playlist\?[^#]*id=(\d+)/i);
+    const playlistMatch = fullPath.match(NETEASE_PLAYLIST_ID_RE);
     if (playlistMatch) {
       return { provider: 'netease', kind: 'playlist', id: playlistMatch[1], url: rawUrl };
     }

@@ -70,4 +70,10 @@ describe('AudioProxyServer', () => {
     expect(() => proxy.registerStream('file:///etc/passwd')).toThrow();
     expect(() => proxy.registerStream('javascript:alert(1)')).toThrow();
   });
+
+  it('拒绝非有限数值的 ttlMs（NaN / Infinity）', () => {
+    expect(() => proxy.registerStream(upstreamUrl, undefined, Number.NaN)).toThrow('Invalid stream TTL');
+    expect(() => proxy.registerStream(upstreamUrl, undefined, Number.POSITIVE_INFINITY)).toThrow('Invalid stream TTL');
+    expect(() => proxy.registerStream(upstreamUrl, undefined, Number.NEGATIVE_INFINITY)).toThrow('Invalid stream TTL');
+  });
 });

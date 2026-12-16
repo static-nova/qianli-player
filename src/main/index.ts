@@ -61,6 +61,9 @@ if (!gotLock) {
         isQuitting = true;
       }
     );
+  }).catch((err) => {
+    console.error('[qianli] startup failed:', err);
+    app.quit();
   });
 
   app.on('before-quit', () => {

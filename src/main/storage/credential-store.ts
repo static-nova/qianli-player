@@ -44,11 +44,14 @@ export class CredentialStore {
     if (!fs.existsSync(this.filePath)) return;
     try {
       const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf-8')) as EncryptedVault;
-      const canDecrypt = raw.encrypted && safeStorage.isEncryptionAvailable();
+      if (raw.encrypted && !safeStorage.isEncryptionAvailable()) {
+        this.cache = {};
+        return;
+      }
       for (const key of PROVIDERS) {
         const value = raw.data?.[key];
         if (!value) continue;
-        this.cache[key] = canDecrypt
+        this.cache[key] = raw.encrypted
           ? safeStorage.decryptString(Buffer.from(value, 'base64'))
           : Buffer.from(value, 'base64').toString('utf-8');
       }

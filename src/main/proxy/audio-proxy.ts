@@ -59,6 +59,9 @@ export class AudioProxyServer {
     ttlMs: number = DEFAULT_TTL_MS
   ): { streamUrl: string; expiresAt: number } {
     if (!this.port) throw new Error('AudioProxyServer is not started');
+    if (!Number.isFinite(ttlMs)) {
+      throw new Error('Invalid stream TTL');
+    }
 
     // 仅允许 http/https 上游目标，防止 file:// 等协议走私
     let parsedUrl: URL;

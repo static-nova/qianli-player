@@ -69,7 +69,7 @@ describe('NeteaseProvider', () => {
       });
 
       const fetchOk = vi.fn().mockResolvedValue({
-        url: 'https://y.music.163.com/m/song?id=186016'
+        url: 'https://y.music.163.com/m/song?userid=999&id=186016'
       });
       globalThis.fetch = fetchOk as unknown as typeof fetch;
       ncmMocks.song_detail.mockResolvedValue({
@@ -96,6 +96,7 @@ describe('NeteaseProvider', () => {
           signal: expect.any(AbortSignal)
         })
       );
+      expect(ncmMocks.song_detail).toHaveBeenCalledWith(expect.objectContaining({ ids: '186016' }));
       expect(result.track?.uid).toBe('netease:186016');
     });
   });

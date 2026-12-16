@@ -1,5 +1,6 @@
 import * as ncmApi from '@neteasecloudmusicapienhanced/api';
 import { parseLrc } from '@shared/lyrics';
+import { detectShareTarget } from '@shared/share-url';
 import type {
   AuthStatus,
   LyricLine,
@@ -192,14 +193,14 @@ export class NeteaseProvider implements MusicProvider {
       }
 
       const finalUrl = finalParsed.toString();
-      const songMatch = finalUrl.match(/song\?[^#]*id=(\d+)/i);
-      const plMatch = finalUrl.match(/playlist\?[^#]*id=(\d+)/i);
-      if (songMatch) {
-        targetKind = 'track';
-        targetId = songMatch[1];
-      } else if (plMatch) {
-        targetKind = 'playlist';
-        targetId = plMatch[1];
+      const detected = detectShareTarget(finalUrl);
+      if (
+        detected?.provider === 'netease' &&
+        (detected.kind === 'track' || detected.kind === 'playlist') &&
+        detected.id
+      ) {
+        targetKind = detected.kind;
+        targetId = detected.id;
       } else {
         throw new ProviderError('INVALID_SHARE_URL', '无法解析该网易云短链', 'netease');
       }

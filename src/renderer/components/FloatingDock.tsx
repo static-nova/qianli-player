@@ -72,7 +72,7 @@ export function FloatingDock() {
     setDraggingMs(null);
     seek(target);
   };
-  const effectiveDuration = Math.max(durationMs, currentTrack?.durationMs ?? 0, 1);
+  const effectiveDuration = durationMs > 0 ? durationMs : currentTrack?.durationMs || 1;
   const displayTimeMs = draggingMs ?? currentTimeMs;
   const progressPct = Math.min(100, Math.max(0, (displayTimeMs / effectiveDuration) * 100));
 

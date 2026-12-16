@@ -49,4 +49,24 @@ describe('detectShareTarget', () => {
     expect(detectShareTarget('晴天 周杰伦')).toBeNull();
     expect(detectShareTarget('https://example.com/song?id=123')).toBeNull();
   });
+
+  it('锚定 id= 参数且在紧邻中文字符边界处正确截断 URL', () => {
+    expect(detectShareTarget('https://music.163.com/#/song?userid=999&id=186016')).toEqual({
+      provider: 'netease',
+      kind: 'track',
+      id: '186016',
+      url: 'https://music.163.com/#/song?userid=999&id=186016'
+    });
+    expect(detectShareTarget('https://music.163.com/#/playlist?userid=999&id=24381616')).toEqual({
+      provider: 'netease',
+      kind: 'playlist',
+      id: '24381616',
+      url: 'https://music.163.com/#/playlist?userid=999&id=24381616'
+    });
+    expect(detectShareTarget('听歌https://163cn.tv/abc123快听')).toEqual({
+      provider: 'netease',
+      kind: 'shortlink',
+      url: 'https://163cn.tv/abc123'
+    });
+  });
 });
