@@ -16,6 +16,57 @@ import { mapNeteasePlaylist, mapNeteaseTrack } from './netease-mapper';
 
 type NcmFn = (params: Record<string, unknown>) => Promise<{ status: number; body: Record<string, any> }>;
 
+const COOKIE_ATTR_KEYS = new Set([
+  'max-age',
+  'expires',
+  'path',
+  'domain',
+  'samesite',
+  'secure',
+  'httponly',
+  'priority'
+]);
+
+/** 清洗 Set-Cookie 属性字段（Max-Age/Expires/Path 等），仅保留有效 Cookie 键值对。 */
+export function sanitizeNeteaseCookie(raw: string): string {
+  if (!raw?.trim()) return '';
+  const map = new Map<string, string>();
+  for (const part of raw.split(';')) {
+    const trimmed = part.trim();
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    const val = trimmed.slice(eq + 1).trim();
+    if (!key || COOKIE_ATTR_KEYS.has(key.toLowerCase())) continue;
+    map.set(key, val);
+  }
+  return Array.from(map.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+}
+
+function toNeteaseProviderError(err: unknown): ProviderError {
+  if (err instanceof ProviderError) return err;
+  const obj = typeof err === 'object' && err !== null ? (err as Record<string, any>) : null;
+  const body = obj?.body && typeof obj.body === 'object' ? (obj.body as Record<string, any>) : null;
+  const bodyCode = Number(body?.code ?? obj?.code);
+  const status = Number(obj?.status);
+  const rawMsg =
+    (typeof body?.message === 'string' && body.message) ||
+    (typeof body?.msg === 'string' && body.msg) ||
+    (err instanceof Error && err.message) ||
+    (typeof obj?.message === 'string' && obj.message) ||
+    '';
+
+  if (bodyCode === 301) {
+    return new ProviderError('AUTH_EXPIRED', '网易云登录状态已失效，请重新扫码登录', 'netease');
+  }
+  if (bodyCode === -460 || bodyCode === 405 || bodyCode === 429 || status === 429) {
+    return new ProviderError('RATE_LIMITED', rawMsg || '网易云接口触发风控或限流，请稍后再试', 'netease');
+  }
+  return new ProviderError('NETWORK_ERROR', `网易云请求失败：${rawMsg || '网络异常'}`, 'netease');
+}
+
 function isAllowedNeteaseShareHost(hostname: string): boolean {
   const host = hostname.toLowerCase();
   return host === '163cn.tv' || host === 'music.163.com' || host.endsWith('.music.163.com');
@@ -28,7 +79,7 @@ export class NeteaseProvider implements MusicProvider {
   constructor(private readonly credentials: CredentialStore) {}
 
   private cookie(): string {
-    return this.credentials.getCookie('netease');
+    return sanitizeNeteaseCookie(this.credentials.getCookie('netease'));
   }
 
   private async callApi(name: string, params: Record<string, unknown> = {}): Promise<Record<string, any>> {
@@ -37,21 +88,25 @@ export class NeteaseProvider implements MusicProvider {
       throw new ProviderError('UNKNOWN_ERROR', `网易云接口 ${name} 不可用`, 'netease');
     }
     try {
-      const payload: Record<string, unknown> = {
-        ...params,
-        realIP: '116.25.146.177'
-      };
+      const payload: Record<string, unknown> = { ...params };
       if (params.noCookie !== true) {
-        payload.cookie = this.cookie();
+        const cleanCookie = this.cookie();
+        if (cleanCookie) {
+          payload.cookie = cleanCookie;
+        }
       }
       const res = await fn(payload);
-      if (res.body?.code === 301) {
+      const code = Number(res.body?.code);
+      if (code === 301) {
         throw new ProviderError('AUTH_EXPIRED', '网易云登录状态已失效，请重新扫码登录', 'netease');
+      }
+      if (code === -460 || code === 405 || code === 429) {
+        const msg = String(res.body?.message ?? res.body?.msg ?? '网易云接口触发风控或限流，请稍后再试');
+        throw new ProviderError('RATE_LIMITED', msg, 'netease');
       }
       return res.body ?? {};
     } catch (err) {
-      if (err instanceof ProviderError) throw err;
-      throw new ProviderError('NETWORK_ERROR', `网易云请求失败：${(err as Error).message}`, 'netease');
+      throw toNeteaseProviderError(err);
     }
   }
 
@@ -103,7 +158,7 @@ export class NeteaseProvider implements MusicProvider {
     if (code === 801) return { status: 'waiting' };
     if (code === 802) return { status: 'scanned' };
     if (code === 803 && res.cookie) {
-      this.credentials.setCookie('netease', String(res.cookie));
+      this.credentials.setCookie('netease', sanitizeNeteaseCookie(String(res.cookie)));
       const authStatus = await this.getAuthStatus();
       return { status: 'confirmed', authStatus };
     }
@@ -111,7 +166,7 @@ export class NeteaseProvider implements MusicProvider {
   }
 
   async setManualCookie(cookie: string): Promise<AuthStatus> {
-    this.credentials.setCookie('netease', cookie);
+    this.credentials.setCookie('netease', sanitizeNeteaseCookie(cookie));
     return this.getAuthStatus();
   }
 
@@ -218,21 +273,52 @@ export class NeteaseProvider implements MusicProvider {
     return { provider: 'netease', playlist: mapNeteasePlaylist(body.playlist, 1) };
   }
 
+  private mapRawStreamItem(item: Record<string, any> | null | undefined): RawStreamResult | null {
+    if (!item?.url) return null;
+    const trial = item.freeTrialInfo && typeof item.freeTrialInfo === 'object' ? item.freeTrialInfo : null;
+    return {
+      url: String(item.url).replace(/^http:\/\//i, 'https://'),
+      headers: { Referer: 'https://music.163.com/' },
+      isPreviewOnly: Boolean(trial && (Number(trial.end) > 0 || Number(trial.start) > 0)),
+      previewStartMs: trial?.start != null ? Number(trial.start) * 1000 : undefined,
+      previewEndMs: trial?.end != null ? Number(trial.end) * 1000 : undefined,
+      bitrate: Number(item.br ?? 0) || undefined
+    };
+  }
+
   async resolveRawStream(trackId: string): Promise<RawStreamResult> {
-    for (const level of ['exhigh', 'standard']) {
-      const body = await this.callApi('song_url_v1', { id: trackId, level });
-      const item = Array.isArray(body.data) ? body.data[0] : null;
-      if (item?.url) {
-        const trial = item.freeTrialInfo;
-        return {
-          url: String(item.url).replace(/^http:\/\//i, 'https://'),
-          headers: { Referer: 'https://music.163.com/' },
-          isPreviewOnly: Boolean(trial && (trial.end > 0 || trial.start > 0)),
-          previewStartMs: trial?.start != null ? Number(trial.start) * 1000 : undefined,
-          previewEndMs: trial?.end != null ? Number(trial.end) * 1000 : undefined,
-          bitrate: Number(item.br ?? 0) || undefined
-        };
+    let lastError: ProviderError | null = null;
+
+    // 1. 优先 song_url_v1 + weapi（规避 @neteasecloudmusicapienhanced/api 默认 xeapi 缺少公钥报错）
+    for (const level of ['exhigh', 'standard'] as const) {
+      try {
+        const body = await this.callApi('song_url_v1', { id: trackId, level, crypto: 'weapi' });
+        const item = Array.isArray(body.data) ? body.data[0] : null;
+        const resolved = this.mapRawStreamItem(item);
+        if (resolved) return resolved;
+      } catch (err) {
+        const pe = toNeteaseProviderError(err);
+        if (pe.code === 'AUTH_EXPIRED') throw pe;
+        lastError = pe;
       }
+    }
+
+    // 2. 兜底回退经典 song_url（/api/song/enhance/player/url）
+    for (const br of [320000, 128000] as const) {
+      try {
+        const body = await this.callApi('song_url', { id: trackId, br });
+        const item = Array.isArray(body.data) ? body.data[0] : null;
+        const resolved = this.mapRawStreamItem(item);
+        if (resolved) return resolved;
+      } catch (err) {
+        const pe = toNeteaseProviderError(err);
+        if (pe.code === 'AUTH_EXPIRED') throw pe;
+        lastError = pe;
+      }
+    }
+
+    if (lastError && (lastError.code === 'RATE_LIMITED' || lastError.code === 'NETWORK_ERROR')) {
+      throw lastError;
     }
     throw new ProviderError('UNAVAILABLE_TRACK', '该网易云曲目暂无可用播放版权或音源', 'netease');
   }

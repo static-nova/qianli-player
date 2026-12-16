@@ -7,7 +7,8 @@ const ncmMocks = vi.hoisted(() => ({
   login_qr_check: vi.fn(),
   song_detail: vi.fn(),
   playlist_detail: vi.fn(),
-  song_url_v1: vi.fn()
+  song_url_v1: vi.fn(),
+  song_url: vi.fn()
 }));
 
 vi.mock('@neteasecloudmusicapienhanced/api', () => ncmMocks);
@@ -122,11 +123,11 @@ describe('NeteaseProvider', () => {
       const stream = await provider.resolveRawStream('186016');
       expect(ncmMocks.song_url_v1).toHaveBeenNthCalledWith(
         1,
-        expect.objectContaining({ id: '186016', level: 'exhigh' })
+        expect.objectContaining({ id: '186016', level: 'exhigh', crypto: 'weapi' })
       );
       expect(ncmMocks.song_url_v1).toHaveBeenNthCalledWith(
         2,
-        expect.objectContaining({ id: '186016', level: 'standard' })
+        expect.objectContaining({ id: '186016', level: 'standard', crypto: 'weapi' })
       );
       expect(stream).toEqual({
         url: 'https://m7.music.126.net/demo.mp3',
@@ -135,6 +136,60 @@ describe('NeteaseProvider', () => {
         previewStartMs: 0,
         previewEndMs: 30_000,
         bitrate: 128000
+      });
+    });
+
+    it('当 song_url_v1 抛出 xeapi 或风控错误时自动回退到 song_url 获取可播流', async () => {
+      const provider = new NeteaseProvider(createCredentialStore('MUSIC_U=abc; Max-Age=2147483647; Path=/; __csrf=xyz; HTTPOnly'));
+      ncmMocks.song_url_v1.mockRejectedValue(new Error('xeapi public key is missing'));
+      ncmMocks.song_url.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          data: [
+            {
+              url: 'http://m802.music.126.net/fallback.mp3',
+              br: 320000,
+              freeTrialInfo: null
+            }
+          ]
+        }
+      });
+
+      const stream = await provider.resolveRawStream('347230');
+      expect(ncmMocks.song_url).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: '347230',
+          br: 320000,
+          cookie: 'MUSIC_U=abc; __csrf=xyz'
+        })
+      );
+      expect(stream).toEqual({
+        url: 'https://m802.music.126.net/fallback.mp3',
+        headers: { Referer: 'https://music.163.com/' },
+        isPreviewOnly: false,
+        previewStartMs: undefined,
+        previewEndMs: undefined,
+        bitrate: 320000
+      });
+    });
+
+    it('将非 Error 对象的 -460 风控拒绝正确映射为 RATE_LIMITED 并携带真实消息', async () => {
+      const provider = new NeteaseProvider(createCredentialStore());
+      ncmMocks.song_url_v1.mockRejectedValue({
+        status: 400,
+        body: { code: -460, message: '检测到您的网络环境存在风险，请稍后再试' }
+      });
+      ncmMocks.song_url.mockRejectedValue({
+        status: 400,
+        body: { code: -460, message: '检测到您的网络环境存在风险，请稍后再试' }
+      });
+
+      await expect(provider.resolveRawStream('347230')).rejects.toMatchObject({
+        name: 'ProviderError',
+        code: 'RATE_LIMITED',
+        provider: 'netease',
+        message: expect.stringContaining('检测到您的网络环境存在风险')
       });
     });
   });
