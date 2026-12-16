@@ -1,9 +1,11 @@
 import path from 'node:path';
 import { BrowserWindow, nativeTheme, shell } from 'electron';
 import type { ThemeMode } from '@shared/types';
+import { getAppWindowIcon } from './app-icon';
 
 export function createMainWindow(initialTheme: ThemeMode = 'dark'): BrowserWindow {
   nativeTheme.themeSource = initialTheme;
+  const appIcon = getAppWindowIcon();
 
   const win = new BrowserWindow({
     width: 1140,
@@ -12,6 +14,7 @@ export function createMainWindow(initialTheme: ThemeMode = 'dark'): BrowserWindo
     minHeight: 640,
     show: false,
     title: '浅璃 · Glaze',
+    ...(appIcon.isEmpty() ? {} : { icon: appIcon }),
     backgroundColor: '#00000000',
     backgroundMaterial: 'acrylic',
     titleBarStyle: 'hidden',

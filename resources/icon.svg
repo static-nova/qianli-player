@@ -1,0 +1,23 @@
+<svg width="512" height="512" viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="glaze-base" x1="0" y1="0" x2="120" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F2F7FB"/>
+    </linearGradient>
+    <linearGradient id="glaze-note" x1="36" y1="26" x2="84" y2="94" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="55%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <radialGradient id="glaze-halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="4" y="4" width="112" height="112" rx="28" fill="url(#glaze-base)" stroke="#0F172A" stroke-opacity="0.08" stroke-width="1.2"/>
+  <circle cx="52" cy="76" r="26" fill="url(#glaze-halo)"/>
+  <ellipse cx="48" cy="76" rx="12.5" ry="9.5" transform="rotate(-18 48 76)" fill="#38BDF8" fill-opacity="0.18"/>
+  <ellipse cx="48" cy="76" rx="10.5" ry="7.8" transform="rotate(-18 48 76)" stroke="url(#glaze-note)" stroke-width="3.4"/>
+  <path d="M57.6 73.2V34.5C57.6 33.4 58.6 32.6 59.7 32.9C69.2 35.6 77.5 41.2 80.5 49.6C81.8 53.2 80.2 56.8 77.2 58.4" stroke="url(#glaze-note)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M57.6 44.5C65.5 46.8 71.8 50.8 74.2 56.2" stroke="#7DD3FC" stroke-width="2.2" stroke-linecap="round" stroke-opacity="0.88"/>
+</svg>

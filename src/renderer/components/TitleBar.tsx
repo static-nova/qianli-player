@@ -23,13 +23,60 @@ export function TitleBar() {
       {/* 左侧品牌标识与当前上下文 */}
       <div className="flex items-center gap-3 min-w-0">
         <div className="flex items-center gap-2 shrink-0">
-          <span
-            className="w-2.5 h-2.5 rounded-[4px] rotate-45 inline-block"
-            style={{
-              background: 'linear-gradient(135deg, rgba(125,211,252,0.95), rgba(244,114,182,0.85))',
-              boxShadow: '0 0 10px rgba(125,211,252,0.35)'
-            }}
-          />
+          <svg
+            className="w-5 h-5 shrink-0"
+            viewBox="0 0 120 120"
+            fill="none"
+            aria-hidden="true"
+            style={{ filter: 'drop-shadow(0 1px 3px rgba(15, 23, 42, 0.16))' }}
+          >
+            <defs>
+              <linearGradient id="tb-glaze-base" x1="0" y1="0" x2="120" y2="120" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#FFFFFF" />
+                <stop offset="100%" stopColor="#EFF6FC" />
+              </linearGradient>
+              <linearGradient id="tb-glaze-note" x1="36" y1="26" x2="84" y2="94" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#38BDF8" />
+                <stop offset="55%" stopColor="#0EA5E9" />
+                <stop offset="100%" stopColor="#0284C7" />
+              </linearGradient>
+            </defs>
+            <rect
+              x="4"
+              y="4"
+              width="112"
+              height="112"
+              rx="28"
+              fill="url(#tb-glaze-base)"
+              stroke="#0F172A"
+              strokeOpacity="0.10"
+              strokeWidth="2"
+            />
+            <ellipse
+              cx="48"
+              cy="76"
+              rx="11.5"
+              ry="8.6"
+              transform="rotate(-18 48 76)"
+              fill="#38BDF8"
+              fillOpacity="0.22"
+              stroke="url(#tb-glaze-note)"
+              strokeWidth="5.4"
+            />
+            <path
+              d="M57.8 73.2V34.2C57.8 33.1 58.8 32.3 60 32.6C69.6 35.4 77.8 41 81 49.6C82.2 53.2 80.6 56.8 77.6 58.4"
+              stroke="url(#tb-glaze-note)"
+              strokeWidth="5.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M57.8 45C65.2 47.2 71 51 73.5 55.8"
+              stroke="#7DD3FC"
+              strokeWidth="3"
+              strokeLinecap="round"
+            />
+          </svg>
           <span
             className="text-[13px] font-semibold tracking-[0.04em]"
             style={{ color: 'var(--text-primary)' }}
