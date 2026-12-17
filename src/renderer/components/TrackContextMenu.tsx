@@ -170,7 +170,7 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
     };
     const onWindowChange = () => handleClose();
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.repeat) {
         e.preventDefault();
         e.stopPropagation();
         handleClose();

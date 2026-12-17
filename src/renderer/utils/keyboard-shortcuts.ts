@@ -12,7 +12,9 @@ export type AppShortcutAction =
 export type ShortcutKeyboardEventLike = Pick<
   KeyboardEvent,
   'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'target'
->;
+> & {
+  repeat?: boolean;
+};
 
 interface ElementTargetLike {
   tagName?: unknown;
@@ -90,15 +92,16 @@ function isInteractiveSpaceTarget(target: EventTarget | null): boolean {
 export function resolveAppShortcutAction(e: ShortcutKeyboardEventLike): AppShortcutAction | null {
   const keyLower = typeof e.key === 'string' ? e.key.toLowerCase() : '';
   const code = typeof e.code === 'string' ? e.code : '';
+  const isRepeat = Boolean(e.repeat);
 
-  // Ctrl/Meta + K 在输入框内也放行，用于快速跳转并聚焦搜索
+  // Ctrl/Meta + K 在输入框内也放行，用于快速跳转并聚焦搜索（长按重复忽略）
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (keyLower === 'k' || code === 'KeyK')) {
-    return 'open-search';
+    return isRepeat ? null : 'open-search';
   }
 
-  // Escape 在输入框内也放行（具体视图如需先清空输入可自行 stopPropagation）
+  // Escape 在输入框内也放行（长按重复忽略，防止瞬间级联关闭多层浮层）
   if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'Escape' || code === 'Escape')) {
-    return 'close-overlay';
+    return isRepeat ? null : 'close-overlay';
   }
 
   // 输入框/编辑区内禁止触发任何单键播控或歌词快捷键
@@ -112,7 +115,7 @@ export function resolveAppShortcutAction(e: ShortcutKeyboardEventLike): AppShort
   }
 
   if (code === 'Space' || e.key === ' ' || e.key === 'Spacebar') {
-    if (isInteractiveSpaceTarget(e.target)) {
+    if (isRepeat || isInteractiveSpaceTarget(e.target)) {
       return null;
     }
     return 'toggle-play';
@@ -122,8 +125,8 @@ export function resolveAppShortcutAction(e: ShortcutKeyboardEventLike): AppShort
   if (e.key === 'ArrowLeft' || code === 'ArrowLeft') return 'seek-backward';
   if (e.key === 'ArrowUp' || code === 'ArrowUp') return 'volume-up';
   if (e.key === 'ArrowDown' || code === 'ArrowDown') return 'volume-down';
-  if (code === 'KeyM' || keyLower === 'm') return 'toggle-mute';
-  if (code === 'KeyL' || keyLower === 'l') return 'toggle-lyrics';
+  if (code === 'KeyM' || keyLower === 'm') return isRepeat ? null : 'toggle-mute';
+  if (code === 'KeyL' || keyLower === 'l') return isRepeat ? null : 'toggle-lyrics';
 
   return null;
 }

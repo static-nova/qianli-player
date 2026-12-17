@@ -80,6 +80,9 @@ export function QueueDrawer() {
     );
   }, [items.length, shouldVirtualize]);
 
+  const syncVisibleRangeRef = useRef(syncVisibleRange);
+  syncVisibleRangeRef.current = syncVisibleRange;
+
   // 订阅滚动与容器尺寸变化，驱动虚拟化窗口
   useEffect(() => {
     if (!rendered) return;
@@ -111,7 +114,7 @@ export function QueueDrawer() {
     };
   }, [rendered, syncVisibleRange]);
 
-  // 仅在抽屉打开或当前播放曲目切换时自动居中定位，避免删除或拖拽排序时跳动滚动条
+  // 仅在抽屉打开或当前播放曲目切换时自动居中定位，避免删除/新增曲目或拖拽排序时跳动滚动条
   useEffect(() => {
     if (!queueOpen || !rendered) return;
     const container = listRef.current;
@@ -123,8 +126,8 @@ export function QueueDrawer() {
     const targetTop =
       activeDisplayIdx * QUEUE_ROW_PITCH - (container.clientHeight - QUEUE_ROW_PITCH) / 2;
     container.scrollTop = Math.max(0, targetTop);
-    syncVisibleRange();
-  }, [queueOpen, rendered, currentTrackUid, syncVisibleRange]);
+    syncVisibleRangeRef.current();
+  }, [queueOpen, rendered, currentTrackUid]);
 
   const clearDragState = useCallback(() => {
     draggingQueueIndexRef.current = null;

@@ -187,4 +187,51 @@ describe('resolveAppShortcutAction', () => {
       )
     ).toBeNull();
   });
+
+  it('ignores repeated keydown for discrete actions while allowing continuous seek/volume actions', () => {
+    const bodyTarget = makeFakeTarget({ tagName: 'BODY' });
+
+    // 非连续动作长按重复（repeat: true）必须被忽略，防止播控抖动、闪烁或 Escape 级联关闭多层浮层
+    expect(
+      resolveAppShortcutAction(makeEvent({ key: ' ', code: 'Space', repeat: true, target: bodyTarget }))
+    ).toBeNull();
+    expect(
+      resolveAppShortcutAction(makeEvent({ key: 'm', code: 'KeyM', repeat: true, target: bodyTarget }))
+    ).toBeNull();
+    expect(
+      resolveAppShortcutAction(makeEvent({ key: 'l', code: 'KeyL', repeat: true, target: bodyTarget }))
+    ).toBeNull();
+    expect(
+      resolveAppShortcutAction(
+        makeEvent({ key: 'k', code: 'KeyK', ctrlKey: true, repeat: true, target: bodyTarget })
+      )
+    ).toBeNull();
+    expect(
+      resolveAppShortcutAction(
+        makeEvent({ key: 'Escape', code: 'Escape', repeat: true, target: bodyTarget })
+      )
+    ).toBeNull();
+
+    // 连续调节动作长按重复（repeat: true）保留生效
+    expect(
+      resolveAppShortcutAction(
+        makeEvent({ key: 'ArrowRight', code: 'ArrowRight', repeat: true, target: bodyTarget })
+      )
+    ).toBe('seek-forward');
+    expect(
+      resolveAppShortcutAction(
+        makeEvent({ key: 'ArrowLeft', code: 'ArrowLeft', repeat: true, target: bodyTarget })
+      )
+    ).toBe('seek-backward');
+    expect(
+      resolveAppShortcutAction(
+        makeEvent({ key: 'ArrowUp', code: 'ArrowUp', repeat: true, target: bodyTarget })
+      )
+    ).toBe('volume-up');
+    expect(
+      resolveAppShortcutAction(
+        makeEvent({ key: 'ArrowDown', code: 'ArrowDown', repeat: true, target: bodyTarget })
+      )
+    ).toBe('volume-down');
+  });
 });
