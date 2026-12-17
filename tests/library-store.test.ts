@@ -1,10 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { QianliAPI } from '@shared/ipc-channels';
 import type {
+  AlbumDetailData,
   AppResult,
+  ArtistDetailData,
+  CloudTracksPage,
   HotSearchItem,
+  RecentTrackEntry,
   SearchPageResult,
   SearchSuggestResult,
+  ToplistItem,
   UnifiedAlbum,
   UnifiedArtist,
   UnifiedPlaylist,
@@ -82,6 +87,17 @@ function createMockApi(overrides: Partial<QianliAPI> = {}): QianliAPI {
       data: { keywords: [], songs: [], artists: [], albums: [], playlists: [] }
     })),
     getHotSearches: vi.fn(async () => ({ ok: true, data: [] })),
+    getArtistDetail: vi.fn(async () => ({ ok: false })),
+    getAlbumDetail: vi.fn(async () => ({ ok: false })),
+    getToplists: vi.fn(async () => ({ ok: true, data: [] })),
+    getPersonalFm: vi.fn(async () => ({ ok: true, data: [] })),
+    trashPersonalFm: vi.fn(async () => ({ ok: true, data: true })),
+    getUserCloud: vi.fn(async () => ({
+      ok: true,
+      data: { tracks: [], count: 0, sizeBytes: 0, maxSizeBytes: 0, hasMore: false }
+    })),
+    getRecentPlayed: vi.fn(async () => ({ ok: true, data: [] })),
+    scrobbleTrack: vi.fn(async () => ({ ok: true, data: true })),
     resolveShareUrl: vi.fn(async () => ({ ok: false })),
     getTrackStream: vi.fn(async () => ({ ok: false })),
     getTrackLyrics: vi.fn(async () => ({ ok: true, data: [] })),
@@ -111,6 +127,20 @@ describe('library-store', () => {
       loadingMoreTracks: false,
       homeDiscover: null,
       loadingHome: false,
+      activeArtist: null,
+      loadingArtist: false,
+      activeAlbum: null,
+      loadingAlbum: false,
+      toplists: [],
+      loadingToplists: false,
+      fmTracks: [],
+      loadingFm: false,
+      cloudTracks: [],
+      cloudMeta: { count: 0, sizeBytes: 0, maxSizeBytes: 0, hasMore: false },
+      loadingCloud: false,
+      loadingMoreCloud: false,
+      recentTracks: [],
+      loadingRecent: false,
       searchKeyword: '',
       searchType: 'song',
       searchResults: [],
@@ -568,6 +598,156 @@ describe('library-store', () => {
     resolveSlowSuggest({ ok: true, data: slowSuggest });
     await slowTask;
     expect(useLibraryStore.getState().searchSuggest).toEqual(fastSuggest);
+  });
+
+  it('openArtist 与 openAlbum 具备 seq 竞态保护，防止慢响应覆盖后打开的页面', async () => {
+    let resolveSlowArtist!: (v: AppResult<ArtistDetailData>) => void;
+    let resolveSlowAlbum!: (v: AppResult<AlbumDetailData>) => void;
+
+    const fastArtist: ArtistDetailData = {
+      artist: { uid: 'netease:2', id: '2', provider: 'netease', name: '快歌手', avatarUrl: '' },
+      briefDesc: '快简介',
+      hotTracks: [makeTrack('20')],
+      albums: []
+    };
+    const slowArtist: ArtistDetailData = {
+      artist: { uid: 'netease:1', id: '1', provider: 'netease', name: '慢歌手', avatarUrl: '' },
+      briefDesc: '慢简介',
+      hotTracks: [makeTrack('10')],
+      albums: []
+    };
+
+    const fastAlbum: AlbumDetailData = {
+      album: { uid: 'netease:22', id: '22', provider: 'netease', name: '快专辑', artist: '歌手', coverUrl: '' },
+      description: '快专辑简介',
+      tracks: [makeTrack('220')]
+    };
+    const slowAlbum: AlbumDetailData = {
+      album: { uid: 'netease:11', id: '11', provider: 'netease', name: '慢专辑', artist: '歌手', coverUrl: '' },
+      description: '慢专辑简介',
+      tracks: [makeTrack('110')]
+    };
+
+    const getArtistDetail = vi.fn((id: string) => {
+      if (id === '1') {
+        return new Promise<AppResult<ArtistDetailData>>((resolve) => {
+          resolveSlowArtist = resolve;
+        });
+      }
+      return Promise.resolve<AppResult<ArtistDetailData>>({ ok: true, data: fastArtist });
+    });
+
+    const getAlbumDetail = vi.fn((id: string) => {
+      if (id === '11') {
+        return new Promise<AppResult<AlbumDetailData>>((resolve) => {
+          resolveSlowAlbum = resolve;
+        });
+      }
+      return Promise.resolve<AppResult<AlbumDetailData>>({ ok: true, data: fastAlbum });
+    });
+
+    vi.stubGlobal('window', { qianliAPI: createMockApi({ getArtistDetail, getAlbumDetail }) });
+
+    const pSlowA = useLibraryStore.getState().openArtist('1');
+    expect(useUiStore.getState().activeView).toBe('artist');
+    const pFastA = useLibraryStore.getState().openArtist('2');
+    await pFastA;
+    expect(useLibraryStore.getState().activeArtist?.artist.id).toBe('2');
+
+    resolveSlowArtist({ ok: true, data: slowArtist });
+    await pSlowA;
+    expect(useLibraryStore.getState().activeArtist?.artist.id).toBe('2');
+
+    const pSlowAl = useLibraryStore.getState().openAlbum('11');
+    expect(useUiStore.getState().activeView).toBe('album');
+    const pFastAl = useLibraryStore.getState().openAlbum('22');
+    await pFastAl;
+    expect(useLibraryStore.getState().activeAlbum?.album.id).toBe('22');
+
+    resolveSlowAlbum({ ok: true, data: slowAlbum });
+    await pSlowAl;
+    expect(useLibraryStore.getState().activeAlbum?.album.id).toBe('22');
+  });
+
+  it('recordLocalRecent 去重上限 100 条并在已登录时与云端 recent 合并按时间倒序', async () => {
+    const storageMap = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: vi.fn((k: string) => storageMap.get(k) ?? null),
+      setItem: vi.fn((k: string, v: string) => {
+        storageMap.set(k, v);
+      }),
+      removeItem: vi.fn((k: string) => {
+        storageMap.delete(k);
+      })
+    });
+
+    for (let i = 1; i <= 105; i++) {
+      useLibraryStore.getState().recordLocalRecent(makeTrack(String(i)));
+    }
+    expect(useLibraryStore.getState().recentTracks).toHaveLength(100);
+    expect(useLibraryStore.getState().recentTracks[0].track.id).toBe('105');
+
+    // 重复播放旧曲目时去重前置
+    useLibraryStore.getState().recordLocalRecent(makeTrack('50'));
+    expect(useLibraryStore.getState().recentTracks).toHaveLength(100);
+    expect(useLibraryStore.getState().recentTracks[0].track.id).toBe('50');
+
+    // 已登录时合并云端记录，相同 uid 保留较新时间戳并按倒序
+    useAuthStore.setState({ statuses: { netease: { provider: 'netease', loggedIn: true } } });
+    const futureTs = Date.now() + 50_000;
+    const cloudEntries: RecentTrackEntry[] = [
+      { track: makeTrack('999'), playedAt: futureTs },
+      { track: makeTrack('50'), playedAt: futureTs + 1000 }
+    ];
+    vi.stubGlobal('window', {
+      qianliAPI: createMockApi({
+        getRecentPlayed: vi.fn(async () => ({ ok: true, data: cloudEntries }))
+      })
+    });
+
+    await useLibraryStore.getState().fetchRecentPlayed();
+    const recent = useLibraryStore.getState().recentTracks;
+    expect(recent).toHaveLength(100);
+    expect(recent[0]).toMatchObject({ track: expect.objectContaining({ id: '50' }), playedAt: futureTs + 1000 });
+    expect(recent[1]).toMatchObject({ track: expect.objectContaining({ id: '999' }), playedAt: futureTs });
+  });
+
+  it('FM 续拉去重、trashFmTrack 自动触发续拉，以及 clearPrivateLibrary 清空云盘与 FM', async () => {
+    const getPersonalFm = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, data: [makeTrack('1'), makeTrack('2'), makeTrack('3')] })
+      .mockResolvedValueOnce({ ok: true, data: [makeTrack('3'), makeTrack('4'), makeTrack('5')] });
+    const trashPersonalFm = vi.fn(async () => ({ ok: true, data: true }));
+    const getUserCloud = vi.fn(async (): Promise<AppResult<CloudTracksPage>> => ({
+      ok: true,
+      data: { tracks: [makeTrack('801')], count: 1, sizeBytes: 100, maxSizeBytes: 1000, hasMore: false }
+    }));
+
+    vi.stubGlobal('window', {
+      qianliAPI: createMockApi({ getPersonalFm, trashPersonalFm, getUserCloud })
+    });
+
+    await useLibraryStore.getState().fetchPersonalFm(false);
+    expect(useLibraryStore.getState().fmTracks.map((t) => t.id)).toEqual(['1', '2', '3']);
+
+    // 跳过第 1 首后仅剩 2 首，自动静默续拉并去重追加
+    await useLibraryStore.getState().trashFmTrack('1');
+    await vi.waitFor(() => {
+      expect(useLibraryStore.getState().fmTracks.map((t) => t.id)).toEqual(['2', '3', '4', '5']);
+    });
+
+    await useLibraryStore.getState().fetchUserCloud(true);
+    expect(useLibraryStore.getState().cloudTracks).toHaveLength(1);
+
+    useLibraryStore.getState().clearPrivateLibrary('netease');
+    expect(useLibraryStore.getState().fmTracks).toEqual([]);
+    expect(useLibraryStore.getState().cloudTracks).toEqual([]);
+    expect(useLibraryStore.getState().cloudMeta).toEqual({
+      count: 0,
+      sizeBytes: 0,
+      maxSizeBytes: 0,
+      hasMore: false
+    });
   });
 });
 

@@ -1,11 +1,15 @@
 import { create } from 'zustand';
 import type {
+  AlbumDetailData,
+  ArtistDetailData,
   HomeDiscoverData,
   HotSearchItem,
   ProviderId,
+  RecentTrackEntry,
   SearchSuggestResult,
   SearchType,
   ShareResolveResult,
+  ToplistItem,
   UnifiedAlbum,
   UnifiedArtist,
   UnifiedPlaylist,
@@ -17,8 +21,11 @@ import { useUiStore } from './ui-store';
 
 export const PLAYLIST_PAGE_SIZE = 200;
 export const SEARCH_PAGE_SIZE = 30;
+export const CLOUD_PAGE_SIZE = 50;
 export const MAX_SEARCH_HISTORY = 12;
+export const MAX_RECENT_TRACKS = 100;
 export const SEARCH_HISTORY_STORAGE_KEY = 'qianli:search-history';
+export const RECENT_PLAYS_STORAGE_KEY = 'qianli:recent-plays';
 
 interface LibraryStore {
   playlists: Record<ProviderId, UnifiedPlaylist[]>;
@@ -34,6 +41,21 @@ interface LibraryStore {
 
   homeDiscover: HomeDiscoverData | null;
   loadingHome: boolean;
+
+  activeArtist: ArtistDetailData | null;
+  loadingArtist: boolean;
+  activeAlbum: AlbumDetailData | null;
+  loadingAlbum: boolean;
+  toplists: ToplistItem[];
+  loadingToplists: boolean;
+  fmTracks: UnifiedTrack[];
+  loadingFm: boolean;
+  cloudTracks: UnifiedTrack[];
+  cloudMeta: { count: number; sizeBytes: number; maxSizeBytes: number; hasMore: boolean };
+  loadingCloud: boolean;
+  loadingMoreCloud: boolean;
+  recentTracks: RecentTrackEntry[];
+  loadingRecent: boolean;
 
   searchKeyword: string;
   /** 保留只读字段以兼容 useActiveQueue */
@@ -73,6 +95,16 @@ interface LibraryStore {
   removeSearchHistoryItem(word: string): void;
   clearSearchHistory(): void;
   clearResolvedShare(): void;
+
+  openArtist(artistId: string): Promise<void>;
+  openAlbum(albumId: string): Promise<void>;
+  fetchToplists(force?: boolean): Promise<void>;
+  fetchPersonalFm(append?: boolean): Promise<void>;
+  trashFmTrack(trackId: string): Promise<void>;
+  fetchUserCloud(reset?: boolean): Promise<void>;
+  loadMoreCloudTracks(): Promise<void>;
+  fetchRecentPlayed(): Promise<void>;
+  recordLocalRecent(track: UnifiedTrack): void;
 }
 
 let playlistsListReqSeq = 0;
@@ -85,6 +117,12 @@ let searchMoreReqSeq = 0;
 let hotSearchReqSeq = 0;
 let searchSuggestReqSeq = 0;
 let homeReqSeq = 0;
+let artistReqSeq = 0;
+let albumReqSeq = 0;
+let toplistsReqSeq = 0;
+let fmReqSeq = 0;
+let cloudReqSeq = 0;
+let recentReqSeq = 0;
 let activeSearchKeyword = '';
 
 const MAX_PLAYLIST_AUTO_PAGES = 50;
@@ -125,6 +163,62 @@ function pushSearchHistory(history: string[], word: string): string[] {
   const trimmed = word.trim();
   if (!trimmed) return history;
   return [trimmed, ...history.filter((item) => item !== trimmed)].slice(0, MAX_SEARCH_HISTORY);
+}
+
+function loadLocalRecentTracks(): RecentTrackEntry[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(RECENT_PLAYS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const result: RecentTrackEntry[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const entry = item as Partial<RecentTrackEntry>;
+      const track = entry.track;
+      if (!track || typeof track !== 'object' || !track.uid || !track.id || seen.has(track.uid)) {
+        continue;
+      }
+      const playedAt =
+        typeof entry.playedAt === 'number' && Number.isFinite(entry.playedAt) && entry.playedAt > 0
+          ? Math.floor(entry.playedAt)
+          : 0;
+      seen.add(track.uid);
+      result.push({ track, playedAt });
+      if (result.length >= MAX_RECENT_TRACKS) break;
+    }
+    return result.sort((a, b) => b.playedAt - a.playedAt);
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalRecentTracks(entries: RecentTrackEntry[]): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(RECENT_PLAYS_STORAGE_KEY, JSON.stringify(entries.slice(0, MAX_RECENT_TRACKS)));
+  } catch {
+    // 忽略本地存储配额或环境异常
+  }
+}
+
+function mergeRecentTrackEntries(
+  localEntries: RecentTrackEntry[],
+  cloudEntries: RecentTrackEntry[]
+): RecentTrackEntry[] {
+  const map = new Map<string, RecentTrackEntry>();
+  for (const item of [...localEntries, ...cloudEntries]) {
+    if (!item?.track?.uid) continue;
+    const prev = map.get(item.track.uid);
+    if (!prev || item.playedAt >= prev.playedAt) {
+      map.set(item.track.uid, item);
+    }
+  }
+  return Array.from(map.values())
+    .sort((a, b) => b.playedAt - a.playedAt)
+    .slice(0, MAX_RECENT_TRACKS);
 }
 
 /** 按歌名、歌手、专辑对歌单内曲目执行大小写不敏感的多关键词筛选。 */
@@ -181,6 +275,21 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
 
   homeDiscover: null,
   loadingHome: false,
+
+  activeArtist: null,
+  loadingArtist: false,
+  activeAlbum: null,
+  loadingAlbum: false,
+  toplists: [],
+  loadingToplists: false,
+  fmTracks: [],
+  loadingFm: false,
+  cloudTracks: [],
+  cloudMeta: { count: 0, sizeBytes: 0, maxSizeBytes: 0, hasMore: false },
+  loadingCloud: false,
+  loadingMoreCloud: false,
+  recentTracks: loadLocalRecentTracks(),
+  loadingRecent: false,
 
   searchKeyword: '',
   searchFilter: 'all',
@@ -259,6 +368,9 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     playlistsListReqSeq++;
     likedReqSeq++;
     playlistReqSeq++;
+    fmReqSeq++;
+    cloudReqSeq++;
+    recentReqSeq++;
     set((s) => {
       const shouldClearActive = !s.activePlaylist || s.activePlaylist.provider === provider;
       return {
@@ -267,6 +379,14 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
         loadingPlaylists: { ...s.loadingPlaylists, [provider]: false },
         likingTrackUid: null,
         collectingTrackUid: null,
+        fmTracks: [],
+        loadingFm: false,
+        cloudTracks: [],
+        cloudMeta: { count: 0, sizeBytes: 0, maxSizeBytes: 0, hasMore: false },
+        loadingCloud: false,
+        loadingMoreCloud: false,
+        recentTracks: loadLocalRecentTracks(),
+        loadingRecent: false,
         ...(shouldClearActive
           ? {
               activePlaylist: null,
@@ -780,5 +900,239 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
 
   clearResolvedShare() {
     set({ resolvedShare: null });
+  },
+
+  async openArtist(artistId) {
+    const id = artistId.trim();
+    if (!id) return;
+    const mySeq = ++artistReqSeq;
+    useUiStore.getState().setActiveView('artist');
+    set((s) => ({
+      activeArtist: s.activeArtist?.artist.id === id ? s.activeArtist : null,
+      loadingArtist: true
+    }));
+    try {
+      const res = await window.qianliAPI.getArtistDetail(id);
+      if (mySeq !== artistReqSeq) return;
+      if (res.ok && res.data) {
+        set({ activeArtist: res.data, loadingArtist: false });
+      } else {
+        set({ loadingArtist: false });
+        useUiStore.getState().showToast(res.error?.message ?? '加载歌手详情失败');
+      }
+    } catch {
+      if (mySeq !== artistReqSeq) return;
+      set({ loadingArtist: false });
+      useUiStore.getState().showToast('加载歌手详情失败');
+    }
+  },
+
+  async openAlbum(albumId) {
+    const id = albumId.trim();
+    if (!id) return;
+    const mySeq = ++albumReqSeq;
+    useUiStore.getState().setActiveView('album');
+    set((s) => ({
+      activeAlbum: s.activeAlbum?.album.id === id ? s.activeAlbum : null,
+      loadingAlbum: true
+    }));
+    try {
+      const res = await window.qianliAPI.getAlbumDetail(id);
+      if (mySeq !== albumReqSeq) return;
+      if (res.ok && res.data) {
+        set({ activeAlbum: res.data, loadingAlbum: false });
+      } else {
+        set({ loadingAlbum: false });
+        useUiStore.getState().showToast(res.error?.message ?? '加载专辑详情失败');
+      }
+    } catch {
+      if (mySeq !== albumReqSeq) return;
+      set({ loadingAlbum: false });
+      useUiStore.getState().showToast('加载专辑详情失败');
+    }
+  },
+
+  async fetchToplists(force = false) {
+    if (!force && get().toplists.length > 0) return;
+    const mySeq = ++toplistsReqSeq;
+    set({ loadingToplists: true });
+    try {
+      const res = await window.qianliAPI.getToplists();
+      if (mySeq !== toplistsReqSeq) return;
+      if (res.ok && Array.isArray(res.data)) {
+        set({ toplists: res.data, loadingToplists: false });
+      } else {
+        set({ loadingToplists: false });
+        useUiStore.getState().showToast(res.error?.message ?? '加载排行榜失败');
+      }
+    } catch {
+      if (mySeq !== toplistsReqSeq) return;
+      set({ loadingToplists: false });
+      useUiStore.getState().showToast('加载排行榜失败');
+    }
+  },
+
+  async fetchPersonalFm(append = false) {
+    const mySeq = ++fmReqSeq;
+    if (!append || get().fmTracks.length === 0) {
+      set({ loadingFm: true });
+    }
+    try {
+      const res = await window.qianliAPI.getPersonalFm();
+      if (mySeq !== fmReqSeq) return;
+      if (res.ok && Array.isArray(res.data)) {
+        const nextFm = append ? mergeUniqueTracks(get().fmTracks, res.data).merged : res.data;
+        set({ fmTracks: nextFm, loadingFm: false });
+      } else {
+        set({ loadingFm: false });
+        if (!append && res.error?.code !== 'AUTH_REQUIRED') {
+          useUiStore.getState().showToast(res.error?.message ?? '加载私人 FM 失败');
+        }
+      }
+    } catch {
+      if (mySeq !== fmReqSeq) return;
+      set({ loadingFm: false });
+      if (!append) {
+        useUiStore.getState().showToast('加载私人 FM 失败');
+      }
+    }
+  },
+
+  async trashFmTrack(trackId) {
+    const prevTracks = get().fmTracks;
+    const remaining = prevTracks.filter((t) => t.id !== trackId);
+    set({ fmTracks: remaining });
+    try {
+      const res = await window.qianliAPI.trashPersonalFm(trackId);
+      if (!res.ok) {
+        useUiStore.getState().showToast(res.error?.message ?? '操作失败');
+      }
+    } catch {
+      useUiStore.getState().showToast('操作失败');
+    }
+    if (get().fmTracks.length <= 2) {
+      void get().fetchPersonalFm(true);
+    }
+  },
+
+  async fetchUserCloud(reset = true) {
+    const mySeq = ++cloudReqSeq;
+    set({
+      loadingCloud: true,
+      loadingMoreCloud: false,
+      ...(reset
+        ? {
+            cloudTracks: [],
+            cloudMeta: { count: 0, sizeBytes: 0, maxSizeBytes: 0, hasMore: false }
+          }
+        : {})
+    });
+    try {
+      const res = await window.qianliAPI.getUserCloud(CLOUD_PAGE_SIZE, 0);
+      if (mySeq !== cloudReqSeq) return;
+      if (res.ok && res.data) {
+        set({
+          cloudTracks: res.data.tracks,
+          cloudMeta: {
+            count: res.data.count,
+            sizeBytes: res.data.sizeBytes,
+            maxSizeBytes: res.data.maxSizeBytes,
+            hasMore: res.data.hasMore
+          },
+          loadingCloud: false
+        });
+      } else {
+        set({ loadingCloud: false });
+        if (res.error?.code !== 'AUTH_REQUIRED') {
+          useUiStore.getState().showToast(res.error?.message ?? '加载音乐云盘失败');
+        }
+      }
+    } catch {
+      if (mySeq !== cloudReqSeq) return;
+      set({ loadingCloud: false });
+      useUiStore.getState().showToast('加载音乐云盘失败');
+    }
+  },
+
+  async loadMoreCloudTracks() {
+    const { loadingCloud, loadingMoreCloud, cloudMeta, cloudTracks } = get();
+    if (loadingCloud || loadingMoreCloud || !cloudMeta.hasMore) return;
+    const mySeq = cloudReqSeq;
+    set({ loadingMoreCloud: true });
+    try {
+      const res = await window.qianliAPI.getUserCloud(CLOUD_PAGE_SIZE, cloudTracks.length);
+      if (mySeq !== cloudReqSeq) return;
+      if (res.ok && res.data) {
+        const { merged, addedCount } = mergeUniqueTracks(get().cloudTracks, res.data.tracks);
+        set({
+          cloudTracks: merged,
+          cloudMeta: {
+            count: res.data.count,
+            sizeBytes: res.data.sizeBytes,
+            maxSizeBytes: res.data.maxSizeBytes,
+            hasMore: res.data.hasMore && addedCount > 0
+          },
+          loadingMoreCloud: false
+        });
+      } else {
+        set({ loadingMoreCloud: false });
+        useUiStore.getState().showToast(res.error?.message ?? '加载更多云盘曲目失败');
+      }
+    } catch {
+      if (mySeq !== cloudReqSeq) return;
+      set({ loadingMoreCloud: false });
+      useUiStore.getState().showToast('加载更多云盘曲目失败');
+    }
+  },
+
+  recordLocalRecent(track) {
+    if (!track || !track.uid || !track.id) return;
+    const entry: RecentTrackEntry = { track, playedAt: Date.now() };
+    const localNext = [
+      entry,
+      ...loadLocalRecentTracks().filter((item) => item.track.uid !== track.uid)
+    ].slice(0, MAX_RECENT_TRACKS);
+    saveLocalRecentTracks(localNext);
+
+    const stateNext = [
+      entry,
+      ...get().recentTracks.filter((item) => item.track.uid !== track.uid)
+    ].slice(0, MAX_RECENT_TRACKS);
+    set({ recentTracks: stateNext });
+  },
+
+  async fetchRecentPlayed() {
+    const mySeq = ++recentReqSeq;
+    const localEntries = loadLocalRecentTracks();
+    const neteaseStatus = useAuthStore.getState().statuses.netease;
+    const loggedIn = Boolean(neteaseStatus.loggedIn && !neteaseStatus.expired);
+
+    if (!loggedIn) {
+      set({
+        recentTracks: mergeRecentTrackEntries(localEntries, get().recentTracks),
+        loadingRecent: false
+      });
+      return;
+    }
+
+    set({
+      recentTracks: mergeRecentTrackEntries(localEntries, get().recentTracks),
+      loadingRecent: true
+    });
+    try {
+      const res = await window.qianliAPI.getRecentPlayed(MAX_RECENT_TRACKS);
+      if (mySeq !== recentReqSeq) return;
+      if (res.ok && Array.isArray(res.data)) {
+        set({
+          recentTracks: mergeRecentTrackEntries(loadLocalRecentTracks(), res.data),
+          loadingRecent: false
+        });
+      } else {
+        set({ loadingRecent: false });
+      }
+    } catch {
+      if (mySeq !== recentReqSeq) return;
+      set({ loadingRecent: false });
+    }
   }
 }));

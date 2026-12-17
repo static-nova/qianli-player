@@ -150,9 +150,11 @@ export function mapNeteaseArtist(raw: Record<string, any> | null | undefined): U
       ? item.alias
       : Array.isArray(item.tns)
         ? item.tns.find((x: unknown) => typeof x === 'string' && x.trim())
-        : typeof item.trans === 'string'
-          ? item.trans
-          : '';
+        : Array.isArray(item.transNames)
+          ? item.transNames.find((x: unknown) => typeof x === 'string' && x.trim())
+          : typeof item.trans === 'string'
+            ? item.trans
+            : '';
   const alias = typeof rawAlias === 'string' ? rawAlias.trim() : '';
 
   const albumCount = toSafeNonNegNumber(item.albumSize ?? item.albumCount);
@@ -163,7 +165,7 @@ export function mapNeteaseArtist(raw: Record<string, any> | null | undefined): U
     id,
     provider: 'netease',
     name,
-    avatarUrl: toHttpsCover(item.picUrl || item.img1v1Url || item.avatar),
+    avatarUrl: toHttpsCover(item.picUrl || item.cover || item.avatar || item.img1v1Url),
     ...(alias ? { alias } : {}),
     ...(albumCount > 0 ? { albumCount } : {}),
     ...(musicCount > 0 ? { musicCount } : {})

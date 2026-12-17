@@ -1,16 +1,22 @@
 import { useCallback, useEffect, useState } from 'react';
+import { AlbumView } from '@renderer/components/AlbumView';
+import { ArtistView } from '@renderer/components/ArtistView';
 import { AuthModal } from '@renderer/components/AuthModal';
+import { CloudView } from '@renderer/components/CloudView';
 import { DailyView } from '@renderer/components/DailyView';
 import { FloatingDock } from '@renderer/components/FloatingDock';
+import { FmView } from '@renderer/components/FmView';
 import { HomeView } from '@renderer/components/HomeView';
 import { ImmersiveLyrics } from '@renderer/components/ImmersiveLyrics';
 import { PlaylistView } from '@renderer/components/PlaylistView';
 import { QueueDrawer } from '@renderer/components/QueueDrawer';
+import { RecentView } from '@renderer/components/RecentView';
 import { SearchView } from '@renderer/components/SearchView';
 import { SettingsModal } from '@renderer/components/SettingsModal';
 import { Sidebar } from '@renderer/components/Sidebar';
 import { TitleBar } from '@renderer/components/TitleBar';
 import { ExpiredAuthBanner, ToastBanner } from '@renderer/components/ToastBanner';
+import { ToplistView } from '@renderer/components/ToplistView';
 import {
   closeTrackContextMenu,
   TrackContextMenu,
@@ -375,6 +381,18 @@ export function App() {
                 <HomeView />
               ) : activeView === 'daily' ? (
                 <DailyView />
+              ) : activeView === 'fm' ? (
+                <FmView />
+              ) : activeView === 'toplist' ? (
+                <ToplistView />
+              ) : activeView === 'cloud' ? (
+                <CloudView />
+              ) : activeView === 'recent' ? (
+                <RecentView />
+              ) : activeView === 'artist' ? (
+                <ArtistView />
+              ) : activeView === 'album' ? (
+                <AlbumView />
               ) : activeView === 'search' ? (
                 <SearchView focusSeq={searchFocusSeq} />
               ) : (

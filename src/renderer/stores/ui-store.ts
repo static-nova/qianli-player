@@ -9,7 +9,17 @@ import type {
   WindowTransitionPhase
 } from '@shared/types';
 
-export type ActiveView = 'home' | 'daily' | 'playlist' | 'search';
+export type ActiveView =
+  | 'home'
+  | 'daily'
+  | 'fm'
+  | 'toplist'
+  | 'cloud'
+  | 'recent'
+  | 'playlist'
+  | 'artist'
+  | 'album'
+  | 'search';
 
 interface ToastState {
   id: number;

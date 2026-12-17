@@ -34,6 +34,7 @@ import {
   slicePersistedQueue,
   type NextIndexReason
 } from './queue-logic';
+import { useLibraryStore } from './library-store';
 import { useUiStore } from './ui-store';
 
 interface PlayerStore {
@@ -196,6 +197,32 @@ let preloadedNext: PreloadedNextTrack | null = null;
 let preloadInFlightKey: string | null = null;
 let autoTransitionTriggeredForSeq = -1;
 let loadedTrackUid: string | null = null;
+let recordedRecentForSeq = -1;
+let scrobbledForSeq = -1;
+let scrobbleTrackSeq = -1;
+let scrobbleAccumulatedMs = 0;
+let scrobbleLastTimeMs: number | null = null;
+
+function resetScrobbleCounter(seq: number) {
+  scrobbleTrackSeq = seq;
+  scrobbleAccumulatedMs = 0;
+  scrobbleLastTimeMs = null;
+}
+
+function reportScrobbleOnce(seq: number, track: UnifiedTrack | null | undefined, timeSec: number) {
+  if (!track || !track.id || scrobbledForSeq === seq) return;
+  if (typeof window === 'undefined' || !window.qianliAPI?.scrobbleTrack) return;
+  scrobbledForSeq = seq;
+  const activePlaylistId = useLibraryStore.getState().activePlaylist?.id;
+  const sourceId =
+    activePlaylistId && /^\d{1,24}$/.test(activePlaylistId)
+      ? activePlaylistId
+      : track.albumId && /^\d{1,24}$/.test(track.albumId)
+        ? track.albumId
+        : '0';
+  const safeTime = Math.max(1, Math.floor(Number.isFinite(timeSec) ? timeSec : 1));
+  void window.qianliAPI.scrobbleTrack(track.id, sourceId, safeTime).catch(() => {});
+}
 
 function invalidatePreload() {
   preloadedNext = null;
@@ -264,16 +291,25 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     crossfadeMs: number,
     mode: TransitionMode = 'auto'
   ): Promise<void> {
+    const prevState = get();
+    const outgoingTrack =
+      prevState.currentIndex >= 0 ? prevState.queue[prevState.currentIndex] : null;
+    if (outgoingTrack && scrobbledForSeq !== requestSeq) {
+      reportScrobbleOnce(
+        requestSeq,
+        outgoingTrack,
+        Math.max(1, Math.floor((prevState.currentTimeMs || outgoingTrack.durationMs) / 1000))
+      );
+    }
     const mySeq = ++requestSeq;
+    resetScrobbleCounter(mySeq);
     pendingRestoreSeekMs = 0;
     loadedTrackUid = preloaded.track.uid;
     const isPreviewOnly = Boolean(preloaded.stream.isPreviewOnly);
     const previewStartMs = isPreviewOnly ? (preloaded.stream.previewStartMs ?? 0) : 0;
     const previewEndMs = isPreviewOnly ? (preloaded.stream.previewEndMs ?? 0) : 0;
     activeStreamQuality = preloaded.stream.quality ?? preloaded.quality;
-    const prevState = get();
-    const outgoingUid =
-      prevState.currentIndex >= 0 ? prevState.queue[prevState.currentIndex]?.uid : null;
+    const outgoingUid = outgoingTrack?.uid ?? null;
     const nextHistory =
       outgoingUid && outgoingUid !== preloaded.track.uid
         ? pushPlayHistory(prevState.playHistory, outgoingUid)
@@ -493,6 +529,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     preloadInFlightKey = null;
 
     const mySeq = ++requestSeq;
+    resetScrobbleCounter(mySeq);
     pendingRestoreSeekMs = 0;
 
     const isSameTrackSwitch = loadedTrackUid !== null && loadedTrackUid === track.uid;
@@ -730,6 +767,19 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
             currentTimeMs,
             durationMs: durMs > 0 ? durMs : s.durationMs
           }));
+          if (get().isPlaying && scrobbleTrackSeq === requestSeq && scrobbledForSeq !== requestSeq) {
+            if (scrobbleLastTimeMs !== null) {
+              const delta = currentTimeMs - scrobbleLastTimeMs;
+              if (delta > 0 && delta <= 2500) {
+                scrobbleAccumulatedMs += delta;
+              }
+            }
+            scrobbleLastTimeMs = currentTimeMs;
+            if (scrobbleAccumulatedMs >= 30_000) {
+              const cur = get().queue[get().currentIndex];
+              reportScrobbleOnce(requestSeq, cur, Math.floor(scrobbleAccumulatedMs / 1000));
+            }
+          }
           if (useUiStore.getState().settings.rememberProgress) {
             const now = Date.now();
             if (now - lastProgressPersistAt >= 15_000) {
@@ -743,7 +793,16 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           maybeHandleSmartAutoTransition(snapshot.currentTimeMs, snapshot.durationMs, snapshot);
         },
         onEnded: () => {
-          const { nextIndex: nextIdx, nextShuffleOrder } = resolveForwardIndex(get(), 'ended');
+          const curState = get();
+          const curTrack = curState.currentIndex >= 0 ? curState.queue[curState.currentIndex] : null;
+          if (curTrack && scrobbledForSeq !== requestSeq) {
+            reportScrobbleOnce(
+              requestSeq,
+              curTrack,
+              Math.max(1, Math.floor((curState.currentTimeMs || curTrack.durationMs) / 1000))
+            );
+          }
+          const { nextIndex: nextIdx, nextShuffleOrder } = resolveForwardIndex(curState, 'ended');
           if (nextIdx >= 0) {
             void playIndexInternal(nextIdx, {
               resetFailures: true,
@@ -754,12 +813,21 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         },
         onPlayingChange: (isPlaying) => {
           set({ isPlaying });
+          if (!isPlaying) {
+            scrobbleLastTimeMs = null;
+          }
           if (!isPlaying && useUiStore.getState().settings.rememberProgress) {
             schedulePersist();
           }
         },
         onPlaybackStarted: () => {
           set({ consecutiveFailures: 0 });
+          const curState = get();
+          const curTrack = curState.currentIndex >= 0 ? curState.queue[curState.currentIndex] : null;
+          if (curTrack && recordedRecentForSeq !== requestSeq) {
+            recordedRecentForSeq = requestSeq;
+            useLibraryStore.getState().recordLocalRecent(curTrack);
+          }
         },
         onTransitionStateChange: (isTransitioning) => {
           set({ isTransitioning });

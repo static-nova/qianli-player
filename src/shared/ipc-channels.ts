@@ -1,7 +1,10 @@
 import type {
+  AlbumDetailData,
   AppResult,
+  ArtistDetailData,
   AudioQuality,
   AuthStatus,
+  CloudTracksPage,
   HomeDiscoverData,
   HotSearchItem,
   InitialWindowAppearance,
@@ -10,6 +13,7 @@ import type {
   ProviderId,
   QrLoginPollResult,
   QrLoginSession,
+  RecentTrackEntry,
   SearchPageResult,
   SearchSuggestResult,
   SearchType,
@@ -18,6 +22,7 @@ import type {
   SystemSettingsPayload,
   SystemSettingsResult,
   ThemeMode,
+  ToplistItem,
   UnifiedPlaylist,
   UnifiedTrack,
   WindowStateSnapshot
@@ -48,6 +53,15 @@ export const IPC_CHANNELS = {
   SEARCH_SUGGEST: 'search:suggest',
   SEARCH_HOT: 'search:hot',
   SHARE_RESOLVE: 'share:resolve',
+
+  ARTIST_GET_DETAIL: 'artist:get-detail',
+  ALBUM_GET_DETAIL: 'album:get-detail',
+  DISCOVER_GET_TOPLISTS: 'discover:get-toplists',
+  FM_GET_NEXT: 'fm:get-next',
+  FM_TRASH: 'fm:trash',
+  CLOUD_GET_TRACKS: 'cloud:get-tracks',
+  RECENT_GET_SONGS: 'recent:get-songs',
+  TRACK_SCROBBLE: 'track:scrobble',
 
   TRACK_GET_STREAM: 'track:get-stream',
   TRACK_GET_LYRICS: 'track:get-lyrics',
@@ -103,6 +117,15 @@ export interface QianliAPI {
   getSearchSuggestions(keyword: string): Promise<AppResult<SearchSuggestResult>>;
   getHotSearches(): Promise<AppResult<HotSearchItem[]>>;
   resolveShareUrl(url: string): Promise<AppResult<ShareResolveResult>>;
+
+  getArtistDetail(artistId: string): Promise<AppResult<ArtistDetailData>>;
+  getAlbumDetail(albumId: string): Promise<AppResult<AlbumDetailData>>;
+  getToplists(): Promise<AppResult<ToplistItem[]>>;
+  getPersonalFm(): Promise<AppResult<UnifiedTrack[]>>;
+  trashPersonalFm(trackId: string): Promise<AppResult<boolean>>;
+  getUserCloud(limit?: number, offset?: number): Promise<AppResult<CloudTracksPage>>;
+  getRecentPlayed(limit?: number): Promise<AppResult<RecentTrackEntry[]>>;
+  scrobbleTrack(trackId: string, sourceId: string, timeSec: number): Promise<AppResult<boolean>>;
 
   getTrackStream(provider: ProviderId, trackId: string, quality?: AudioQuality): Promise<AppResult<StreamResolution>>;
   getTrackLyrics(provider: ProviderId, trackId: string): Promise<AppResult<LyricLine[]>>;

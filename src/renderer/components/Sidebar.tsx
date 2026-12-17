@@ -3,15 +3,19 @@ import {
   CalendarDays,
   ChevronLeft,
   ChevronRight,
+  Cloud,
   Disc3,
   Heart,
+  History,
   Home,
   Loader2,
   PanelLeftClose,
   PanelLeftOpen,
+  Radio,
   RefreshCw,
   Search,
-  Settings
+  Settings,
+  Trophy
 } from 'lucide-react';
 import type { UnifiedPlaylist } from '@shared/types';
 import { useAuthStore } from '@renderer/stores/auth-store';
@@ -122,7 +126,7 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
     if (statuses.netease.loggedIn) void fetchPlaylists('netease');
   };
 
-  const navItems = [
+  const discoverItems = [
     {
       id: 'home' as const,
       label: '主页',
@@ -138,11 +142,42 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
       onClick: () => setActiveView('daily')
     },
     {
+      id: 'fm' as const,
+      label: '私人 FM',
+      icon: Radio,
+      active: activeView === 'fm',
+      onClick: () => setActiveView('fm')
+    },
+    {
+      id: 'toplist' as const,
+      label: '排行榜',
+      icon: Trophy,
+      active: activeView === 'toplist',
+      onClick: () => setActiveView('toplist')
+    }
+  ];
+
+  const mineItems = [
+    {
       id: 'liked' as const,
       label: '我喜欢的音乐',
       icon: Heart,
       active: activeView === 'playlist' && Boolean(activePlaylist?.isLiked),
       onClick: () => void openLikedPlaylist()
+    },
+    {
+      id: 'recent' as const,
+      label: '最近播放',
+      icon: History,
+      active: activeView === 'recent',
+      onClick: () => setActiveView('recent')
+    },
+    {
+      id: 'cloud' as const,
+      label: '音乐云盘',
+      icon: Cloud,
+      active: activeView === 'cloud',
+      onClick: () => setActiveView('cloud')
     }
   ];
 
@@ -296,29 +331,73 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
         )}
       </div>
 
-      {/* 主导航 */}
-      <nav className={`shrink-0 space-y-0.5 ${sidebarCollapsed ? 'px-2' : 'px-2.5'}`}>
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={item.onClick}
-              data-active={item.active ? 'true' : 'false'}
-              title={item.label}
-              className={`qianli-nav-item qianli-ripple w-full h-9 rounded-xl flex items-center cursor-pointer ${
-                sidebarCollapsed ? 'justify-center px-0' : 'gap-2.5 px-3'
-              }`}
+      {/* 主导航：发现 + 我的 */}
+      <nav className={`shrink-0 space-y-2 ${sidebarCollapsed ? 'px-2' : 'px-2.5'}`}>
+        <div className="space-y-0.5">
+          {!sidebarCollapsed && (
+            <div
+              className="px-2.5 pb-0.5 text-[10.5px] font-medium tracking-wide"
+              style={{ color: 'var(--text-muted)' }}
             >
-              <Icon
-                className="w-[16px] h-[16px] shrink-0"
-                style={{ color: item.active ? 'var(--text-primary)' : undefined }}
-              />
-              {!sidebarCollapsed && <span className="text-[12.5px] truncate">{item.label}</span>}
-            </button>
-          );
-        })}
+              发现
+            </div>
+          )}
+          {discoverItems.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={item.onClick}
+                data-active={item.active ? 'true' : 'false'}
+                title={item.label}
+                className={`qianli-nav-item qianli-ripple w-full h-8 rounded-xl flex items-center cursor-pointer ${
+                  sidebarCollapsed ? 'justify-center px-0' : 'gap-2.5 px-3'
+                }`}
+              >
+                <Icon
+                  className="w-[15.5px] h-[15.5px] shrink-0"
+                  style={{ color: item.active ? 'var(--text-primary)' : undefined }}
+                />
+                {!sidebarCollapsed && <span className="text-[12.5px] truncate">{item.label}</span>}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="space-y-0.5">
+          {!sidebarCollapsed ? (
+            <div
+              className="px-2.5 pb-0.5 text-[10.5px] font-medium tracking-wide"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              我的
+            </div>
+          ) : (
+            <div className="mx-1.5 my-1 h-px" style={{ background: 'var(--divider)' }} />
+          )}
+          {mineItems.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={item.onClick}
+                data-active={item.active ? 'true' : 'false'}
+                title={item.label}
+                className={`qianli-nav-item qianli-ripple w-full h-8 rounded-xl flex items-center cursor-pointer ${
+                  sidebarCollapsed ? 'justify-center px-0' : 'gap-2.5 px-3'
+                }`}
+              >
+                <Icon
+                  className="w-[15.5px] h-[15.5px] shrink-0"
+                  style={{ color: item.active ? 'var(--text-primary)' : undefined }}
+                />
+                {!sidebarCollapsed && <span className="text-[12.5px] truncate">{item.label}</span>}
+              </button>
+            );
+          })}
+        </div>
       </nav>
 
       {/* 分割线 */}

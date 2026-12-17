@@ -467,6 +467,67 @@ export function registerIpcHandlers(deps: {
     })
   );
 
+  ipcMain.handle(IPC_CHANNELS.ARTIST_GET_DETAIL, (e, artistId: unknown) =>
+    wrapResult(async () => {
+      checkSender(e);
+      const validArtistId = assertNumericId(artistId, 'artistId');
+      return registry.getArtistDetail(validArtistId);
+    })
+  );
+  ipcMain.handle(IPC_CHANNELS.ALBUM_GET_DETAIL, (e, albumId: unknown) =>
+    wrapResult(async () => {
+      checkSender(e);
+      const validAlbumId = assertNumericId(albumId, 'albumId');
+      return registry.getAlbumDetail(validAlbumId);
+    })
+  );
+  ipcMain.handle(IPC_CHANNELS.DISCOVER_GET_TOPLISTS, (e) =>
+    wrapResult(async () => {
+      checkSender(e);
+      return registry.getToplists();
+    })
+  );
+  ipcMain.handle(IPC_CHANNELS.FM_GET_NEXT, (e) =>
+    wrapResult(async () => {
+      checkSender(e);
+      return registry.getPersonalFm();
+    })
+  );
+  ipcMain.handle(IPC_CHANNELS.FM_TRASH, (e, trackId: unknown) =>
+    wrapResult(async () => {
+      checkSender(e);
+      const validTrackId = assertNumericId(trackId, 'trackId');
+      return registry.trashPersonalFm(validTrackId);
+    })
+  );
+  ipcMain.handle(IPC_CHANNELS.CLOUD_GET_TRACKS, (e, limit?: unknown, offset?: unknown) =>
+    wrapResult(async () => {
+      checkSender(e);
+      const validLimit = assertBoundedInt(limit, 50, 1, 200, 'limit');
+      const validOffset = assertBoundedInt(offset, 0, 0, 100_000, 'offset');
+      return registry.getUserCloud(validLimit, validOffset);
+    })
+  );
+  ipcMain.handle(IPC_CHANNELS.RECENT_GET_SONGS, (e, limit?: unknown) =>
+    wrapResult(async () => {
+      checkSender(e);
+      const validLimit = assertBoundedInt(limit, 100, 1, 300, 'limit');
+      return registry.getRecentPlayed(validLimit);
+    })
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.TRACK_SCROBBLE,
+    (e, trackId: unknown, sourceId?: unknown, timeSec?: unknown) =>
+      wrapResult(async () => {
+        checkSender(e);
+        const validTrackId = assertNumericId(trackId, 'trackId');
+        const validSourceId =
+          sourceId === undefined || sourceId === '' ? '0' : assertNumericId(sourceId, 'sourceId');
+        const validTimeSec = assertBoundedInt(timeSec, 30, 1, 86_400, 'timeSec');
+        return registry.scrobbleTrack(validTrackId, validSourceId, validTimeSec);
+      })
+  );
+
   ipcMain.handle(
     IPC_CHANNELS.TRACK_GET_STREAM,
     (e, provider: unknown, trackId: unknown, quality?: unknown) =>

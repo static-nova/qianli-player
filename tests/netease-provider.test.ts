@@ -26,7 +26,19 @@ const ncmMocks = vi.hoisted(() => ({
   cloudsearch: vi.fn(),
   search_suggest: vi.fn(),
   search_hot_detail: vi.fn(),
-  search_hot: vi.fn()
+  search_hot: vi.fn(),
+  artist_detail: vi.fn(),
+  artists: vi.fn(),
+  artist_top_song: vi.fn(),
+  artist_album: vi.fn(),
+  album: vi.fn(),
+  toplist_detail: vi.fn(),
+  toplist: vi.fn(),
+  personal_fm: vi.fn(),
+  fm_trash: vi.fn(),
+  user_cloud: vi.fn(),
+  record_recent_song: vi.fn(),
+  scrobble: vi.fn()
 }));
 
 vi.mock('@neteasecloudmusicapienhanced/api', () => ncmMocks);
@@ -888,6 +900,225 @@ describe('NeteaseProvider', () => {
         { searchWord: '稻香', score: 50000, iconType: 1 },
         { searchWord: '七里香', score: 40000 }
       ]);
+    });
+  });
+
+  describe('artist, album, toplist, personal FM, cloud, recent & scrobble', () => {
+    it('getArtistDetail 并行请求详情/热门50首/专辑并在 artist_detail 失败时兜底 artists', async () => {
+      const provider = new NeteaseProvider(createCredentialStore(''));
+      ncmMocks.artist_detail.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          data: {
+            artist: {
+              id: 6452,
+              name: '周杰伦',
+              cover: 'http://p1.music.126.net/jay.jpg',
+              briefDesc: '华语流行歌手',
+              albumSize: 15,
+              musicSize: 200
+            }
+          }
+        }
+      });
+      ncmMocks.artist_top_song.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          songs: [{ id: 186016, name: '晴天', ar: [{ id: 6452, name: '周杰伦' }], al: { id: 18907, name: '叶惠美' }, dt: 269000 }]
+        }
+      });
+      ncmMocks.artist_album.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          hotAlbums: [{ id: 18907, name: '叶惠美', artist: { id: 6452, name: '周杰伦' }, picUrl: 'http://p1.music.126.net/al.jpg' }]
+        }
+      });
+
+      const detail = await provider.getArtistDetail('6452');
+      expect(detail.artist.name).toBe('周杰伦');
+      expect(detail.artist.avatarUrl).toBe('https://p1.music.126.net/jay.jpg?param=400y400');
+      expect(detail.briefDesc).toBe('华语流行歌手');
+      expect(detail.hotTracks).toHaveLength(1);
+      expect(detail.albums).toHaveLength(1);
+      expect(ncmMocks.artist_album).toHaveBeenCalledWith(expect.objectContaining({ id: '6452', limit: 30 }));
+
+      // 兜底 artists
+      ncmMocks.artist_detail.mockRejectedValueOnce(new Error('detail fail'));
+      ncmMocks.artist_top_song.mockResolvedValueOnce({ status: 200, body: { code: 200, songs: [] } });
+      ncmMocks.artist_album.mockResolvedValueOnce({ status: 200, body: { code: 200, hotAlbums: [] } });
+      ncmMocks.artists.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          artist: { id: 6452, name: '周杰伦', picUrl: 'http://p1.music.126.net/jay2.jpg', briefDesc: '兜底简介' },
+          hotSongs: [{ id: 100, name: '稻香', ar: [{ id: 6452, name: '周杰伦' }], al: { id: 10, name: '魔杰座' }, dt: 220000 }]
+        }
+      });
+
+      const fallbackDetail = await provider.getArtistDetail('6452');
+      expect(fallbackDetail.briefDesc).toBe('兜底简介');
+      expect(fallbackDetail.hotTracks.map((t) => t.id)).toEqual(['100']);
+    });
+
+    it('getAlbumDetail 映射专辑元信息、简介与曲目，专辑不存在时抛 UNAVAILABLE_TRACK', async () => {
+      const provider = new NeteaseProvider(createCredentialStore(''));
+      ncmMocks.album.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          album: {
+            id: 18907,
+            name: '叶惠美',
+            description: '2003年经典专辑',
+            artist: { id: 6452, name: '周杰伦' },
+            picUrl: 'http://p1.music.126.net/al.jpg',
+            publishTime: 1059580800000,
+            size: 11
+          },
+          songs: [
+            { id: 186016, name: '晴天', ar: [{ id: 6452, name: '周杰伦' }], al: { id: 18907, name: '叶惠美' }, dt: 269000 }
+          ]
+        }
+      });
+
+      const albumDetail = await provider.getAlbumDetail('18907');
+      expect(albumDetail.album.name).toBe('叶惠美');
+      expect(albumDetail.description).toBe('2003年经典专辑');
+      expect(albumDetail.tracks).toHaveLength(1);
+
+      ncmMocks.album.mockResolvedValueOnce({ status: 200, body: { code: 200 } });
+      await expect(provider.getAlbumDetail('999')).rejects.toMatchObject({ code: 'UNAVAILABLE_TRACK' });
+    });
+
+    it('getToplists 优先调用 toplist_detail 并提取前 3 首预览，失败时降级 toplist', async () => {
+      const provider = new NeteaseProvider(createCredentialStore(''));
+      ncmMocks.toplist_detail.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          list: [
+            {
+              id: 19723756,
+              name: '飙升榜',
+              coverImgUrl: 'http://p1.music.126.net/top1.jpg',
+              updateFrequency: '每天更新',
+              tracks: [
+                { first: '歌1', second: '歌手1' },
+                { first: '歌2', second: '歌手2' },
+                { first: '歌3', second: '歌手3' },
+                { first: '歌4', second: '歌手4' }
+              ]
+            }
+          ]
+        }
+      });
+
+      const toplists = await provider.getToplists();
+      expect(toplists).toHaveLength(1);
+      expect(toplists[0].updateFrequency).toBe('每天更新');
+      expect(toplists[0].previewTracks).toHaveLength(3);
+      expect(toplists[0].playlist.isMine).toBe(false);
+
+      ncmMocks.toplist_detail.mockRejectedValueOnce(new Error('detail fail'));
+      ncmMocks.toplist.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          list: [{ id: 3778678, name: '热歌榜', coverImgUrl: 'http://p1.music.126.net/top2.jpg' }]
+        }
+      });
+
+      const fallback = await provider.getToplists();
+      expect(fallback[0].playlist.name).toBe('热歌榜');
+      expect(fallback[0].previewTracks).toEqual([]);
+    });
+
+    it('getPersonalFm / trashPersonalFm / getUserCloud / getRecentPlayed 校验登录态并映射数据', async () => {
+      const guest = new NeteaseProvider(createCredentialStore(''));
+      await expect(guest.getPersonalFm()).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+      await expect(guest.trashPersonalFm('1')).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+      await expect(guest.getUserCloud()).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+      await expect(guest.getRecentPlayed()).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+      expect(await guest.scrobbleTrack('1', '0', 30)).toBe(false);
+      expect(ncmMocks.scrobble).not.toHaveBeenCalled();
+
+      const authed = new NeteaseProvider(createCredentialStore('MUSIC_U=tok'));
+      ncmMocks.personal_fm.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          data: [{ id: 501, name: '漫游歌', artists: [{ id: 1, name: '歌手' }], album: { id: 2, name: '专辑' }, duration: 180000 }]
+        }
+      });
+      const fm = await authed.getPersonalFm();
+      expect(fm).toHaveLength(1);
+      expect(fm[0].id).toBe('501');
+
+      ncmMocks.fm_trash.mockResolvedValueOnce({ status: 200, body: { code: 200 } });
+      expect(await authed.trashPersonalFm('501')).toBe(true);
+      expect(ncmMocks.fm_trash).toHaveBeenCalledWith(expect.objectContaining({ id: '501' }));
+
+      ncmMocks.user_cloud.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          count: 100,
+          size: 1024,
+          maxSize: 1048576,
+          hasMore: true,
+          data: [
+            {
+              songId: 801,
+              songName: '云盘兜底名',
+              artist: '云盘歌手',
+              album: '云盘专辑',
+              simpleSong: { id: 801, dt: 200000 }
+            }
+          ]
+        }
+      });
+      const cloud = await authed.getUserCloud(50, 0);
+      expect(cloud.count).toBe(100);
+      expect(cloud.sizeBytes).toBe(1024);
+      expect(cloud.maxSizeBytes).toBe(1048576);
+      expect(cloud.hasMore).toBe(true);
+      expect(cloud.tracks[0]).toMatchObject({
+        id: '801',
+        title: '云盘兜底名',
+        artists: ['云盘歌手'],
+        album: '云盘专辑'
+      });
+
+      ncmMocks.record_recent_song.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          data: {
+            list: [
+              {
+                playTime: 1700000000000,
+                data: { id: 901, name: '最近播放', ar: [{ id: 1, name: '歌手' }], al: { id: 2, name: '专辑' }, dt: 210000 }
+              }
+            ]
+          }
+        }
+      });
+      const recent = await authed.getRecentPlayed(100);
+      expect(recent).toHaveLength(1);
+      expect(recent[0].playedAt).toBe(1700000000000);
+      expect(recent[0].track.id).toBe('901');
+
+      ncmMocks.scrobble.mockResolvedValueOnce({ status: 200, body: { code: 200 } });
+      expect(await authed.scrobbleTrack('901', '123', 45.7)).toBe(true);
+      expect(ncmMocks.scrobble).toHaveBeenCalledWith(
+        expect.objectContaining({ id: '901', sourceid: '123', time: 45 })
+      );
+
+      ncmMocks.scrobble.mockRejectedValueOnce(new Error('network error'));
+      expect(await authed.scrobbleTrack('901', '', 10)).toBe(false);
     });
   });
 });

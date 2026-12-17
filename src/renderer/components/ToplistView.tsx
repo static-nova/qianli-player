@@ -1,0 +1,259 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Disc3, Loader2, Play, RefreshCw, Trophy } from 'lucide-react';
+import { useLibraryStore } from '@renderer/stores/library-store';
+
+function formatPlayCount(count?: number): string {
+  if (!count || count <= 0) return '';
+  if (count >= 100_000_000) return `${(count / 100_000_000).toFixed(1)}亿`;
+  if (count >= 10_000) return `${(count / 10_000).toFixed(count >= 1_000_000 ? 0 : 1)}万`;
+  return String(count);
+}
+
+export function ToplistView() {
+  const toplists = useLibraryStore((s) => s.toplists);
+  const loadingToplists = useLibraryStore((s) => s.loadingToplists);
+  const fetchToplists = useLibraryStore((s) => s.fetchToplists);
+  const selectPlaylist = useLibraryStore((s) => s.selectPlaylist);
+  const playPlaylistDirect = useLibraryStore((s) => s.playPlaylistDirect);
+
+  const [brokenCovers, setBrokenCovers] = useState<Record<string, boolean>>({});
+  const markBroken = (uid: string) => {
+    setBrokenCovers((prev) => (prev[uid] ? prev : { ...prev, [uid]: true }));
+  };
+
+  useEffect(() => {
+    void fetchToplists();
+  }, [fetchToplists]);
+
+  const officialCharts = useMemo(
+    () => toplists.filter((item) => item.previewTracks.length > 0),
+    [toplists]
+  );
+  const globalCharts = useMemo(
+    () => toplists.filter((item) => item.previewTracks.length === 0),
+    [toplists]
+  );
+
+  return (
+    <div className="h-full overflow-y-auto thin-scroll px-6 xl:px-9 pt-2 pb-[112px]">
+      <div className="w-full max-w-[1440px] mx-auto">
+        {/* 头部 */}
+        <div className="flex items-end justify-between gap-4 mb-5">
+          <div>
+            <div className="flex items-center gap-1.5 text-[11px] font-medium mb-1" style={{ color: 'var(--text-muted)' }}>
+              <Trophy className="w-3.5 h-3.5" style={{ color: 'var(--badge-netease-text)' }} />
+              <span>网易云音乐官方及全球热门榜单</span>
+            </div>
+            <h1 className="text-[22px] xl:text-[24px] font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+              排行榜
+            </h1>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void fetchToplists(true)}
+            disabled={loadingToplists}
+            className="qianli-press qianli-ripple h-8 px-3 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-50 cursor-pointer shrink-0"
+            style={{
+              background: 'var(--surface-1)',
+              border: '1px solid var(--divider)',
+              color: 'var(--text-secondary)'
+            }}
+          >
+            {loadingToplists ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+            <span>刷新</span>
+          </button>
+        </div>
+
+        {loadingToplists && toplists.length === 0 ? (
+          <div className="py-20 flex flex-col items-center justify-center gap-2.5">
+            <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--text-secondary)' }} />
+            <span className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+              正在同步云音乐排行榜…
+            </span>
+          </div>
+        ) : toplists.length === 0 ? (
+          <div className="py-20 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
+            暂未获取到排行榜数据，请点击右上角「刷新」重试
+          </div>
+        ) : (
+          <div className="space-y-7">
+            {/* 官方榜 */}
+            {officialCharts.length > 0 && (
+              <section>
+                <h2 className="text-[15px] font-bold tracking-tight mb-3" style={{ color: 'var(--text-primary)' }}>
+                  官方榜
+                </h2>
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                  {officialCharts.map((item) => {
+                    const pl = item.playlist;
+                    const showImg = Boolean(pl.coverUrl) && !brokenCovers[pl.uid];
+                    return (
+                      <div
+                        key={pl.uid}
+                        onClick={() => void selectPlaylist(pl)}
+                        className="qianli-card-lift group p-3.5 rounded-2xl flex items-center gap-4 cursor-pointer acrylic-hover min-w-0"
+                        style={{
+                          background: 'var(--surface-1)',
+                          border: '1px solid var(--divider)'
+                        }}
+                      >
+                        <div
+                          className="relative w-[104px] h-[104px] rounded-xl overflow-hidden shrink-0 flex items-center justify-center shadow-md"
+                          style={{
+                            background: 'var(--surface-2)',
+                            border: '1px solid var(--border-subtle)'
+                          }}
+                        >
+                          {showImg ? (
+                            <img
+                              src={pl.coverUrl}
+                              alt={pl.name}
+                              loading="lazy"
+                              onError={() => markBroken(pl.uid)}
+                              className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+                            />
+                          ) : (
+                            <Disc3 className="w-8 h-8 opacity-35" style={{ color: 'var(--text-secondary)' }} />
+                          )}
+                          {item.updateFrequency && (
+                            <span className="absolute top-1.5 left-1.5 px-1.5 py-[1px] rounded-md text-[9.5px] font-medium text-white bg-black/45 backdrop-blur-md">
+                              {item.updateFrequency}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void playPlaylistDirect(pl);
+                            }}
+                            title={`立即播放 ${pl.name}`}
+                            aria-label={`立即播放 ${pl.name}`}
+                            data-ripple="accent"
+                            className="qianli-card-fab qianli-ripple absolute bottom-2 right-2 w-8 h-8 rounded-full flex items-center justify-center shadow-lg cursor-pointer"
+                            style={{
+                              background: 'var(--accent-btn-bg)',
+                              color: 'var(--accent-btn-text)'
+                            }}
+                          >
+                            <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                          </button>
+                        </div>
+
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <h3 className="text-[14.5px] font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                              {pl.name}
+                            </h3>
+                            {pl.playCount ? (
+                              <span className="text-[10.5px] tabular-nums shrink-0" style={{ color: 'var(--text-muted)' }}>
+                                {formatPlayCount(pl.playCount)}
+                              </span>
+                            ) : null}
+                          </div>
+
+                          <div className="space-y-1">
+                            {item.previewTracks.slice(0, 3).map((pt, idx) => (
+                              <div
+                                key={`${pl.uid}-${idx}`}
+                                className="text-[12px] truncate flex items-center gap-1.5"
+                                style={{ color: 'var(--text-secondary)' }}
+                              >
+                                <span
+                                  className="text-[11px] font-bold tabular-nums w-3 shrink-0"
+                                  style={{ color: idx === 0 ? 'var(--badge-netease-text)' : 'var(--text-muted)' }}
+                                >
+                                  {idx + 1}
+                                </span>
+                                <span className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>
+                                  {pt.first}
+                                </span>
+                                {pt.second && (
+                                  <span className="truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                    - {pt.second}
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* 全球榜 / 精选榜 */}
+            {globalCharts.length > 0 && (
+              <section>
+                <h2 className="text-[15px] font-bold tracking-tight mb-3" style={{ color: 'var(--text-primary)' }}>
+                  {officialCharts.length > 0 ? '全球榜与特色榜' : '全部榜单'}
+                </h2>
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
+                  {globalCharts.map((item) => {
+                    const pl = item.playlist;
+                    const showImg = Boolean(pl.coverUrl) && !brokenCovers[pl.uid];
+                    const badgeText = item.updateFrequency || formatPlayCount(pl.playCount);
+                    return (
+                      <div
+                        key={pl.uid}
+                        onClick={() => void selectPlaylist(pl)}
+                        className="qianli-card-lift group cursor-pointer min-w-0"
+                      >
+                        <div
+                          className="relative aspect-square rounded-[14px] overflow-hidden mb-2 flex items-center justify-center shadow-md"
+                          style={{
+                            background: 'var(--surface-2)',
+                            border: '1px solid var(--border-subtle)'
+                          }}
+                        >
+                          {showImg ? (
+                            <img
+                              src={pl.coverUrl}
+                              alt={pl.name}
+                              loading="lazy"
+                              onError={() => markBroken(pl.uid)}
+                              className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+                            />
+                          ) : (
+                            <Disc3 className="w-9 h-9 opacity-35" style={{ color: 'var(--text-secondary)' }} />
+                          )}
+                          {badgeText && (
+                            <span className="absolute top-2 right-2 px-1.5 py-[2px] rounded-full text-[9.5px] font-semibold text-white bg-black/45 backdrop-blur-md tabular-nums">
+                              {badgeText}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void playPlaylistDirect(pl);
+                            }}
+                            title={`立即播放 ${pl.name}`}
+                            aria-label={`立即播放 ${pl.name}`}
+                            data-ripple="accent"
+                            className="qianli-card-fab qianli-ripple absolute bottom-2.5 right-2.5 w-9 h-9 rounded-full flex items-center justify-center shadow-lg cursor-pointer"
+                            style={{
+                              background: 'var(--accent-btn-bg)',
+                              color: 'var(--accent-btn-text)'
+                            }}
+                          >
+                            <Play className="w-4 h-4 fill-current ml-0.5" />
+                          </button>
+                        </div>
+                        <div className="text-[12.5px] font-medium leading-[1.36] line-clamp-2" style={{ color: 'var(--text-primary)' }}>
+                          {pl.name}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -8,7 +8,7 @@ export type NextIndexReason = 'ended' | 'manual' | 'error';
 export interface ActiveProviderContext {
   currentTrack: UnifiedTrack | null;
   activePlaylistProvider: ProviderId | null;
-  activeView: 'home' | 'daily' | 'playlist' | 'search';
+  activeView: string;
   searchFilter: ProviderId | 'all';
   loggedInProviders: ProviderId[];
   queue: UnifiedTrack[];

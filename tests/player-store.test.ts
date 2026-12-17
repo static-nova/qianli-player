@@ -11,6 +11,7 @@ import {
   resolveActiveQueueProvider,
   slicePersistedQueue
 } from '@renderer/stores/queue-logic';
+import { useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { AudioEngine, audioEngine } from '@renderer/audio/audio-engine';
@@ -148,6 +149,17 @@ function createMockQianliAPI(overrides: Partial<MockQianliAPI> = {}): MockQianli
       data: { keywords: [], songs: [], artists: [], albums: [], playlists: [] }
     })),
     getHotSearches: vi.fn(async () => ({ ok: true, data: [] })),
+    getArtistDetail: vi.fn(async () => ({ ok: false })),
+    getAlbumDetail: vi.fn(async () => ({ ok: false })),
+    getToplists: vi.fn(async () => ({ ok: true, data: [] })),
+    getPersonalFm: vi.fn(async () => ({ ok: true, data: [] })),
+    trashPersonalFm: vi.fn(async () => ({ ok: true, data: true })),
+    getUserCloud: vi.fn(async () => ({
+      ok: true,
+      data: { tracks: [], count: 0, sizeBytes: 0, maxSizeBytes: 0, hasMore: false }
+    })),
+    getRecentPlayed: vi.fn(async () => ({ ok: true, data: [] })),
+    scrobbleTrack: vi.fn(async () => ({ ok: true, data: true })),
     resolveShareUrl: vi.fn(async () => ({ ok: false })),
     getTrackStream: vi.fn(async (_provider, id) => ({
       ok: true,
@@ -1307,6 +1319,52 @@ describe('player-store & audio-engine', () => {
       loadSpy.mockRestore();
       preloadUrlSpy.mockRestore();
       randomSpy.mockRestore();
+    }
+  });
+
+  it('onPlaybackStarted 记录本地最近播放，累计播放 >= 30s 仅触发一次防重 scrobbleTrack', async () => {
+    const scrobbleTrack = vi.fn(async () => ({ ok: true, data: true }));
+    const mockApi = createMockQianliAPI({ scrobbleTrack });
+    vi.stubGlobal('window', { qianliAPI: mockApi });
+
+    const track: UnifiedTrack = { ...makeTrack('netease:7001'), albumId: '8888' };
+    let capturedCallbacks: Parameters<typeof audioEngine.init>[0] | null = null;
+    const initSpy = vi.spyOn(audioEngine, 'init').mockImplementation((cbs) => {
+      capturedCallbacks = cbs;
+    });
+    const prepareSpy = vi.spyOn(audioEngine, 'prepareLoad').mockImplementation(() => {});
+    const volumeSpy = vi.spyOn(audioEngine, 'setVolume').mockImplementation(() => {});
+    const loadSpy = vi.spyOn(audioEngine, 'loadAndPlay').mockImplementation(async () => {});
+
+    try {
+      await usePlayerStore.getState().init();
+      await usePlayerStore.getState().playTrack(track, [track]);
+      usePlayerStore.setState({ isPlaying: true, hasLoadedCurrentTrack: true });
+
+      capturedCallbacks!.onPlaybackStarted?.();
+      expect(useLibraryStore.getState().recentTracks[0]?.track.id).toBe('7001');
+
+      // 模拟每秒 1000ms 正常推进至 31s（先跳越一个 >2500ms 的 seek 应被忽略，不计入有效播放秒数）
+      capturedCallbacks!.onTimeUpdate(0, 200_000);
+      capturedCallbacks!.onTimeUpdate(10_000, 200_000); // >2500ms 拖拽 seek 不计入
+      expect(scrobbleTrack).not.toHaveBeenCalled();
+
+      for (let sec = 11; sec <= 42; sec++) {
+        capturedCallbacks!.onTimeUpdate(sec * 1000, 200_000);
+      }
+
+      expect(scrobbleTrack).toHaveBeenCalledTimes(1);
+      expect(scrobbleTrack).toHaveBeenCalledWith('7001', '8888', 30);
+
+      // 同一播放序列后续时间更新与播完不再重复打卡
+      capturedCallbacks!.onTimeUpdate(45_000, 200_000);
+      capturedCallbacks!.onEnded();
+      expect(scrobbleTrack).toHaveBeenCalledTimes(1);
+    } finally {
+      initSpy.mockRestore();
+      prepareSpy.mockRestore();
+      volumeSpy.mockRestore();
+      loadSpy.mockRestore();
     }
   });
 });

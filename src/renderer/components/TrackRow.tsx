@@ -8,6 +8,7 @@ interface TrackRowProps {
   isCurrent: boolean;
   isPlaying: boolean;
   isLiked?: boolean;
+  metaLabel?: string;
   onPlay: (track: UnifiedTrack) => void;
   onEnqueue: (track: UnifiedTrack) => void;
   onToggleLike?: (track: UnifiedTrack) => void;
@@ -29,6 +30,7 @@ export const TrackRow = memo(function TrackRow({
   isCurrent,
   isPlaying,
   isLiked = false,
+  metaLabel,
   onPlay,
   onEnqueue,
   onToggleLike,
@@ -209,7 +211,16 @@ export const TrackRow = memo(function TrackRow({
         </button>
       </div>
 
-      {/* 时长 */}
+      {/* 时长与可选元标签 */}
+      {metaLabel && (
+        <span
+          className="hidden sm:inline-block text-[11px] tabular-nums shrink-0"
+          style={{ color: 'var(--text-muted)' }}
+        >
+          {metaLabel}
+        </span>
+      )}
+
       <span
         className="w-11 text-right text-[12px] tabular-nums shrink-0"
         style={{ color: 'var(--text-muted)' }}

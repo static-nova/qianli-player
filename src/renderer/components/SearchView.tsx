@@ -98,6 +98,8 @@ export function SearchView({ focusSeq }: SearchViewProps) {
   const clearResolvedShare = useLibraryStore((s) => s.clearResolvedShare);
   const selectPlaylist = useLibraryStore((s) => s.selectPlaylist);
   const playPlaylistDirect = useLibraryStore((s) => s.playPlaylistDirect);
+  const openArtist = useLibraryStore((s) => s.openArtist);
+  const openAlbum = useLibraryStore((s) => s.openAlbum);
 
   const currentTrackUid = usePlayerStore((s) =>
     s.currentIndex >= 0 ? s.queue[s.currentIndex]?.uid ?? null : null
@@ -1028,7 +1030,9 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                     return (
                       <div
                         key={album.uid}
-                        onClick={() => triggerKeywordSearch(album.name, 'song')}
+                        onClick={() =>
+                          album.id ? void openAlbum(album.id) : triggerKeywordSearch(album.name, 'song')
+                        }
                         className="qianli-card-lift group cursor-pointer min-w-0"
                       >
                         <div
@@ -1093,7 +1097,9 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                   return (
                     <div
                       key={artist.uid}
-                      onClick={() => triggerKeywordSearch(artist.name, 'song')}
+                      onClick={() =>
+                        artist.id ? void openArtist(artist.id) : triggerKeywordSearch(artist.name, 'song')
+                      }
                       className="qianli-card-lift group cursor-pointer min-w-0 flex flex-col items-center text-center p-3 rounded-2xl transition-colors acrylic-hover"
                       style={{
                         background: 'var(--surface-1)',

@@ -71,6 +71,20 @@ const api: QianliAPI = {
   getHotSearches: () => ipcRenderer.invoke(IPC_CHANNELS.SEARCH_HOT),
   resolveShareUrl: (url: string) => ipcRenderer.invoke(IPC_CHANNELS.SHARE_RESOLVE, url),
 
+  getArtistDetail: (artistId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ARTIST_GET_DETAIL, artistId),
+  getAlbumDetail: (albumId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ALBUM_GET_DETAIL, albumId),
+  getToplists: () => ipcRenderer.invoke(IPC_CHANNELS.DISCOVER_GET_TOPLISTS),
+  getPersonalFm: () => ipcRenderer.invoke(IPC_CHANNELS.FM_GET_NEXT),
+  trashPersonalFm: (trackId: string) => ipcRenderer.invoke(IPC_CHANNELS.FM_TRASH, trackId),
+  getUserCloud: (limit?: number, offset?: number) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CLOUD_GET_TRACKS, limit, offset),
+  getRecentPlayed: (limit?: number) =>
+    ipcRenderer.invoke(IPC_CHANNELS.RECENT_GET_SONGS, limit),
+  scrobbleTrack: (trackId: string, sourceId: string, timeSec: number) =>
+    ipcRenderer.invoke(IPC_CHANNELS.TRACK_SCROBBLE, trackId, sourceId, timeSec),
+
   getTrackStream: (provider: ProviderId, trackId: string, quality?: AudioQuality) =>
     ipcRenderer.invoke(IPC_CHANNELS.TRACK_GET_STREAM, provider, trackId, quality),
   getTrackLyrics: (provider: ProviderId, trackId: string) =>

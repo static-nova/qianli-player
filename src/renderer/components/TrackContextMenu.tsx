@@ -106,6 +106,8 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
   const addTrackToPlaylist = useLibraryStore((s) => s.addTrackToPlaylist);
   const setSearchKeyword = useLibraryStore((s) => s.setSearchKeyword);
   const executeSearch = useLibraryStore((s) => s.executeSearch);
+  const openArtist = useLibraryStore((s) => s.openArtist);
+  const openAlbum = useLibraryStore((s) => s.openAlbum);
 
   const playTrack = usePlayerStore((s) => s.playTrack);
   const playNextInQueue = usePlayerStore((s) => s.playNextInQueue);
@@ -257,17 +259,31 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
   };
 
   const handleViewArtist = () => {
-    if (!primaryArtist) return;
+    const artistId = track.artistIds?.[0];
+    if (!primaryArtist && !artistId) return;
     handleClose();
-    if (activeMenu.onViewArtist) activeMenu.onViewArtist(primaryArtist, track);
-    else jumpToSearch(primaryArtist);
+    if (activeMenu.onViewArtist) {
+      activeMenu.onViewArtist(primaryArtist, track);
+    } else if (artistId) {
+      setQueueOpen(false);
+      void openArtist(artistId);
+    } else {
+      jumpToSearch(primaryArtist);
+    }
   };
 
   const handleViewAlbum = () => {
-    if (!albumName) return;
+    const albumId = track.albumId;
+    if (!albumName && !albumId) return;
     handleClose();
-    if (activeMenu.onViewAlbum) activeMenu.onViewAlbum(albumName, track);
-    else jumpToSearch(albumName);
+    if (activeMenu.onViewAlbum) {
+      activeMenu.onViewAlbum(albumName, track);
+    } else if (albumId) {
+      setQueueOpen(false);
+      void openAlbum(albumId);
+    } else {
+      jumpToSearch(albumName);
+    }
   };
 
   const handleCopyTitle = async () => {
@@ -562,7 +578,7 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
         <button
           type="button"
           role="menuitem"
-          disabled={!primaryArtist}
+          disabled={!primaryArtist && !track.artistIds?.[0]}
           onClick={handleViewArtist}
           className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12px] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
           style={{ color: 'var(--text-primary)' }}
@@ -574,7 +590,7 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
         <button
           type="button"
           role="menuitem"
-          disabled={!albumName}
+          disabled={!albumName && !track.albumId}
           onClick={handleViewAlbum}
           className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12px] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
           style={{ color: 'var(--text-primary)' }}

@@ -913,6 +913,126 @@ describe('IPC Validation & registerIpcHandlers', () => {
     expect(okHot.ok).toBe(true);
     expect(okHot.data).toEqual([{ searchWord: '晴天', score: 100 }]);
   });
+
+  it('validates Task 4 IPC channels (artist, album, toplist, FM, cloud, recent, scrobble) sender & params', async () => {
+    const mockWebContents = { send: vi.fn() };
+    const mockWindow = {
+      isDestroyed: () => false,
+      webContents: mockWebContents
+    };
+    const getArtistDetail = vi.fn(async (id: string) => ({
+      artist: { uid: `netease:${id}`, id, provider: 'netease', name: '歌手', avatarUrl: '' },
+      briefDesc: '',
+      hotTracks: [],
+      albums: []
+    }));
+    const getAlbumDetail = vi.fn(async (id: string) => ({
+      album: { uid: `netease:${id}`, id, provider: 'netease', name: '专辑', artist: '歌手', coverUrl: '' },
+      description: '',
+      tracks: []
+    }));
+    const getToplists = vi.fn(async () => []);
+    const getPersonalFm = vi.fn(async () => []);
+    const trashPersonalFm = vi.fn(async () => true);
+    const getUserCloud = vi.fn(async () => ({
+      tracks: [],
+      count: 0,
+      sizeBytes: 0,
+      maxSizeBytes: 0,
+      hasMore: false
+    }));
+    const getRecentPlayed = vi.fn(async () => []);
+    const scrobbleTrack = vi.fn(async () => true);
+
+    registerIpcHandlers({
+      getWindow: () => mockWindow as unknown as Electron.BrowserWindow,
+      registry: {
+        getArtistDetail,
+        getAlbumDetail,
+        getToplists,
+        getPersonalFm,
+        trashPersonalFm,
+        getUserCloud,
+        getRecentPlayed,
+        scrobbleTrack
+      } as never,
+      audioProxy: { registerStream: vi.fn() } as never,
+      stateStore: new StateStore(tmpDir),
+      allowedUrlCheck: (url) => url.startsWith('http://localhost:5173/')
+    });
+
+    const validEvent = {
+      sender: mockWebContents,
+      senderFrame: { url: 'http://localhost:5173/index.html' }
+    };
+    const untrustedEvent = {
+      sender: mockWebContents,
+      senderFrame: { url: 'https://evil.example/' }
+    };
+
+    const artistH = electronMock.invokeHandlers.get(IPC_CHANNELS.ARTIST_GET_DETAIL)!;
+    const albumH = electronMock.invokeHandlers.get(IPC_CHANNELS.ALBUM_GET_DETAIL)!;
+    const toplistH = electronMock.invokeHandlers.get(IPC_CHANNELS.DISCOVER_GET_TOPLISTS)!;
+    const fmNextH = electronMock.invokeHandlers.get(IPC_CHANNELS.FM_GET_NEXT)!;
+    const fmTrashH = electronMock.invokeHandlers.get(IPC_CHANNELS.FM_TRASH)!;
+    const cloudH = electronMock.invokeHandlers.get(IPC_CHANNELS.CLOUD_GET_TRACKS)!;
+    const recentH = electronMock.invokeHandlers.get(IPC_CHANNELS.RECENT_GET_SONGS)!;
+    const scrobbleH = electronMock.invokeHandlers.get(IPC_CHANNELS.TRACK_SCROBBLE)!;
+
+    for (const fn of [artistH, albumH, toplistH, fmNextH, fmTrashH, cloudH, recentH, scrobbleH]) {
+      expect(fn).toBeTypeOf('function');
+    }
+
+    // 非法来源全部拦截
+    expect(((await artistH(untrustedEvent, '6452')) as { ok: boolean }).ok).toBe(false);
+    expect(((await albumH(untrustedEvent, '18907')) as { ok: boolean }).ok).toBe(false);
+    expect(((await toplistH(untrustedEvent)) as { ok: boolean }).ok).toBe(false);
+    expect(((await fmNextH(untrustedEvent)) as { ok: boolean }).ok).toBe(false);
+    expect(((await fmTrashH(untrustedEvent, '186016')) as { ok: boolean }).ok).toBe(false);
+    expect(((await cloudH(untrustedEvent, 50, 0)) as { ok: boolean }).ok).toBe(false);
+    expect(((await recentH(untrustedEvent, 100)) as { ok: boolean }).ok).toBe(false);
+    expect(((await scrobbleH(untrustedEvent, '186016', '0', 30)) as { ok: boolean }).ok).toBe(false);
+
+    // 非法数字 ID 与越界 limit/offset/timeSec 全部拦截
+    expect(((await artistH(validEvent, '../123')) as { ok: boolean }).ok).toBe(false);
+    expect(((await albumH(validEvent, 'abc')) as { ok: boolean }).ok).toBe(false);
+    expect(((await fmTrashH(validEvent, '')) as { ok: boolean }).ok).toBe(false);
+    expect(((await cloudH(validEvent, 0, 0)) as { ok: boolean }).ok).toBe(false);
+    expect(((await cloudH(validEvent, 201, 0)) as { ok: boolean }).ok).toBe(false);
+    expect(((await cloudH(validEvent, 50, -1)) as { ok: boolean }).ok).toBe(false);
+    expect(((await recentH(validEvent, 0)) as { ok: boolean }).ok).toBe(false);
+    expect(((await recentH(validEvent, 301)) as { ok: boolean }).ok).toBe(false);
+    expect(((await scrobbleH(validEvent, 'bad', '0', 30)) as { ok: boolean }).ok).toBe(false);
+    expect(((await scrobbleH(validEvent, '186016', '../bad', 30)) as { ok: boolean }).ok).toBe(false);
+    expect(((await scrobbleH(validEvent, '186016', '0', 0)) as { ok: boolean }).ok).toBe(false);
+    expect(getArtistDetail).not.toHaveBeenCalled();
+    expect(scrobbleTrack).not.toHaveBeenCalled();
+
+    // 合法参数透传
+    expect(((await artistH(validEvent, '6452')) as { ok: boolean }).ok).toBe(true);
+    expect(getArtistDetail).toHaveBeenCalledWith('6452');
+
+    expect(((await albumH(validEvent, '18907')) as { ok: boolean }).ok).toBe(true);
+    expect(getAlbumDetail).toHaveBeenCalledWith('18907');
+
+    expect(((await toplistH(validEvent)) as { ok: boolean }).ok).toBe(true);
+    expect(getToplists).toHaveBeenCalledTimes(1);
+
+    expect(((await fmNextH(validEvent)) as { ok: boolean }).ok).toBe(true);
+    expect(getPersonalFm).toHaveBeenCalledTimes(1);
+
+    expect(((await fmTrashH(validEvent, '186016')) as { ok: boolean }).ok).toBe(true);
+    expect(trashPersonalFm).toHaveBeenCalledWith('186016');
+
+    expect(((await cloudH(validEvent, 50, 100)) as { ok: boolean }).ok).toBe(true);
+    expect(getUserCloud).toHaveBeenCalledWith(50, 100);
+
+    expect(((await recentH(validEvent, 80)) as { ok: boolean }).ok).toBe(true);
+    expect(getRecentPlayed).toHaveBeenCalledWith(80);
+
+    expect(((await scrobbleH(validEvent, '186016', '18907', 42)) as { ok: boolean }).ok).toBe(true);
+    expect(scrobbleTrack).toHaveBeenCalledWith('186016', '18907', 42);
+  });
 });
 
 describe('Production Build CSP Meta Injection', () => {

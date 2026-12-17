@@ -1,15 +1,20 @@
 import { detectShareTarget } from '@shared/share-url';
 import type {
+  AlbumDetailData,
+  ArtistDetailData,
   AudioQuality,
   AuthStatus,
+  CloudTracksPage,
   HomeDiscoverData,
   HotSearchItem,
   LyricLine,
   ProviderId,
+  RecentTrackEntry,
   SearchPageResult,
   SearchSuggestResult,
   SearchType,
   ShareResolveResult,
+  ToplistItem,
   UnifiedPlaylist,
   UnifiedTrack
 } from '@shared/types';
@@ -99,5 +104,37 @@ export class ProviderRegistry {
 
   getHomeDiscover(): Promise<HomeDiscoverData> {
     return this.netease.getHomeDiscover();
+  }
+
+  getArtistDetail(artistId: string): Promise<ArtistDetailData> {
+    return this.netease.getArtistDetail(artistId);
+  }
+
+  getAlbumDetail(albumId: string): Promise<AlbumDetailData> {
+    return this.netease.getAlbumDetail(albumId);
+  }
+
+  getToplists(): Promise<ToplistItem[]> {
+    return this.netease.getToplists();
+  }
+
+  getPersonalFm(): Promise<UnifiedTrack[]> {
+    return this.netease.getPersonalFm();
+  }
+
+  trashPersonalFm(trackId: string): Promise<boolean> {
+    return this.netease.trashPersonalFm(trackId);
+  }
+
+  getUserCloud(limit?: number, offset?: number): Promise<CloudTracksPage> {
+    return this.netease.getUserCloud(limit, offset);
+  }
+
+  getRecentPlayed(limit?: number): Promise<RecentTrackEntry[]> {
+    return this.netease.getRecentPlayed(limit);
+  }
+
+  scrobbleTrack(trackId: string, sourceId: string, timeSec: number): Promise<boolean> {
+    return this.netease.scrobbleTrack(trackId, sourceId, timeSec);
   }
 }

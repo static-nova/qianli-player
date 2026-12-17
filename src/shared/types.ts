@@ -166,6 +166,38 @@ export interface HomeDiscoverData {
   updatedAt: number;
 }
 
+export interface ArtistDetailData {
+  artist: UnifiedArtist;
+  briefDesc: string;
+  hotTracks: UnifiedTrack[];
+  albums: UnifiedAlbum[];
+}
+
+export interface AlbumDetailData {
+  album: UnifiedAlbum;
+  description: string;
+  tracks: UnifiedTrack[];
+}
+
+export interface ToplistItem {
+  playlist: UnifiedPlaylist;
+  updateFrequency?: string;
+  previewTracks: Array<{ first: string; second: string }>;
+}
+
+export interface CloudTracksPage {
+  tracks: UnifiedTrack[];
+  count: number;
+  sizeBytes: number;
+  maxSizeBytes: number;
+  hasMore: boolean;
+}
+
+export interface RecentTrackEntry {
+  track: UnifiedTrack;
+  playedAt: number;
+}
+
 export interface LyricLine {
   timeMs: number;
   text: string;

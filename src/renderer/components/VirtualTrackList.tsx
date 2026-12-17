@@ -18,6 +18,7 @@ interface VirtualTrackListProps {
   onToggleLike?: (track: UnifiedTrack) => void;
   onCollectTrack?: (track: UnifiedTrack, e: MouseEvent<HTMLButtonElement>) => void;
   onTrackContextMenu?: (track: UnifiedTrack, e: MouseEvent<HTMLDivElement>) => void;
+  getTrackMetaLabel?: (track: UnifiedTrack) => string | undefined;
   rowPitch?: number;
   overscan?: number;
   onEndReached?: () => void;
@@ -34,6 +35,7 @@ export function VirtualTrackList({
   onToggleLike,
   onCollectTrack,
   onTrackContextMenu,
+  getTrackMetaLabel,
   rowPitch = DEFAULT_ROW_PITCH,
   overscan = DEFAULT_OVERSCAN,
   onEndReached
@@ -138,6 +140,7 @@ export function VirtualTrackList({
             isCurrent={currentTrackUid === track.uid}
             isPlaying={isPlaying}
             isLiked={likedIdSet?.has(track.id) ?? false}
+            metaLabel={getTrackMetaLabel?.(track)}
             onPlay={onPlayTrack}
             onEnqueue={onEnqueueTrack}
             onToggleLike={onToggleLike}
@@ -173,6 +176,7 @@ export function VirtualTrackList({
               isCurrent={currentTrackUid === track.uid}
               isPlaying={isPlaying}
               isLiked={likedIdSet?.has(track.id) ?? false}
+              metaLabel={getTrackMetaLabel?.(track)}
               onPlay={onPlayTrack}
               onEnqueue={onEnqueueTrack}
               onToggleLike={onToggleLike}

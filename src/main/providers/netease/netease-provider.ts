@@ -7,17 +7,22 @@ import {
 import { parseLrc } from '@shared/lyrics';
 import { detectShareTarget } from '@shared/share-url';
 import type {
+  AlbumDetailData,
+  ArtistDetailData,
   AudioQuality,
   AuthStatus,
+  CloudTracksPage,
   HomeDiscoverData,
   HotSearchItem,
   LyricLine,
   QrLoginPollResult,
   QrLoginSession,
+  RecentTrackEntry,
   SearchPageResult,
   SearchSuggestResult,
   SearchType,
   ShareResolveResult,
+  ToplistItem,
   UnifiedPlaylist,
   UnifiedTrack
 } from '@shared/types';
@@ -1140,5 +1145,289 @@ export class NeteaseProvider implements MusicProvider {
       curatedPlaylists,
       updatedAt: Date.now()
     };
+  }
+
+  async getArtistDetail(artistId: string): Promise<ArtistDetailData> {
+    const [detailSettled, topSongsSettled, albumsSettled] = await Promise.allSettled([
+      this.callApi('artist_detail', { id: artistId }),
+      this.callApi('artist_top_song', { id: artistId }),
+      this.callApi('artist_album', { id: artistId, limit: 30 })
+    ]);
+
+    if (detailSettled.status === 'rejected') {
+      const reason = detailSettled.reason;
+      if (
+        reason instanceof ProviderError &&
+        (reason.code === 'AUTH_EXPIRED' || reason.code === 'RATE_LIMITED')
+      ) {
+        throw reason;
+      }
+    }
+
+    let rawArtist: Record<string, any> | null =
+      detailSettled.status === 'fulfilled' &&
+      detailSettled.value?.data?.artist &&
+      typeof detailSettled.value.data.artist === 'object'
+        ? (detailSettled.value.data.artist as Record<string, any>)
+        : null;
+
+    let rawTopSongs: Record<string, any>[] =
+      topSongsSettled.status === 'fulfilled' && Array.isArray(topSongsSettled.value?.songs)
+        ? (topSongsSettled.value.songs as Record<string, any>[])
+        : [];
+
+    const rawAlbums: Record<string, any>[] =
+      albumsSettled.status === 'fulfilled'
+        ? Array.isArray(albumsSettled.value?.hotAlbums)
+          ? (albumsSettled.value.hotAlbums as Record<string, any>[])
+          : Array.isArray(albumsSettled.value?.albums)
+            ? (albumsSettled.value.albums as Record<string, any>[])
+            : []
+        : [];
+
+    if (!rawArtist) {
+      const fallbackBody = await this.callApi('artists', { id: artistId });
+      if (fallbackBody.artist && typeof fallbackBody.artist === 'object') {
+        rawArtist = fallbackBody.artist as Record<string, any>;
+      }
+      if (rawTopSongs.length === 0 && Array.isArray(fallbackBody.hotSongs)) {
+        rawTopSongs = fallbackBody.hotSongs as Record<string, any>[];
+      }
+    }
+
+    if (!rawArtist) {
+      throw new ProviderError('UNAVAILABLE_TRACK', '未找到对应歌手信息', 'netease');
+    }
+
+    return {
+      artist: mapNeteaseArtist(rawArtist),
+      briefDesc: typeof rawArtist.briefDesc === 'string' ? rawArtist.briefDesc.trim() : '',
+      hotTracks: rawTopSongs.map((s) => mapNeteaseTrack(s)).filter((t) => Boolean(t.id)),
+      albums: rawAlbums.map((al) => mapNeteaseAlbum(al)).filter((al) => Boolean(al.id))
+    };
+  }
+
+  async getAlbumDetail(albumId: string): Promise<AlbumDetailData> {
+    const body = await this.callApi('album', { id: albumId });
+    const rawAlbum =
+      body.album && typeof body.album === 'object' ? (body.album as Record<string, any>) : null;
+    if (!rawAlbum) {
+      throw new ProviderError('UNAVAILABLE_TRACK', '未找到对应专辑或专辑不可访问', 'netease');
+    }
+
+    const songs = Array.isArray(body.songs) ? (body.songs as Record<string, any>[]) : [];
+    const privileges = Array.isArray(body.privileges) ? (body.privileges as Record<string, any>[]) : [];
+    const privMap = new Map<string, Record<string, any>>();
+    for (const p of privileges) {
+      if (p && typeof p === 'object' && p.id != null) {
+        privMap.set(String(p.id), p);
+      }
+    }
+
+    const tracks = songs
+      .map((s) =>
+        mapNeteaseTrack({
+          ...s,
+          privilege: privMap.get(String(s?.id ?? '')) ?? s?.privilege
+        })
+      )
+      .filter((t) => Boolean(t.id));
+
+    return {
+      album: mapNeteaseAlbum(rawAlbum),
+      description: typeof rawAlbum.description === 'string' ? rawAlbum.description.trim() : '',
+      tracks
+    };
+  }
+
+  async getToplists(): Promise<ToplistItem[]> {
+    let rawList: Record<string, any>[] = [];
+    try {
+      const body = await this.callApi('toplist_detail');
+      if (Array.isArray(body.list)) {
+        rawList = body.list as Record<string, any>[];
+      }
+    } catch (err) {
+      if (err instanceof ProviderError && (err.code === 'AUTH_EXPIRED' || err.code === 'RATE_LIMITED')) {
+        throw err;
+      }
+    }
+
+    if (rawList.length === 0) {
+      const fallbackBody = await this.callApi('toplist');
+      rawList = Array.isArray(fallbackBody.list) ? (fallbackBody.list as Record<string, any>[]) : [];
+    }
+
+    return rawList
+      .map((item): ToplistItem | null => {
+        if (!item || typeof item !== 'object') return null;
+        const playlist = mapNeteaseDiscoverPlaylist(item);
+        if (!playlist.id) return null;
+        const updateFrequency =
+          typeof item.updateFrequency === 'string' && item.updateFrequency.trim()
+            ? item.updateFrequency.trim()
+            : undefined;
+        const rawPreview = Array.isArray(item.tracks) ? (item.tracks as Record<string, any>[]) : [];
+        const previewTracks = rawPreview
+          .slice(0, 3)
+          .map((t) => ({
+            first: typeof t?.first === 'string' ? t.first.trim() : String(t?.first ?? '').trim(),
+            second: typeof t?.second === 'string' ? t.second.trim() : String(t?.second ?? '').trim()
+          }))
+          .filter((t) => Boolean(t.first));
+
+        return {
+          playlist,
+          ...(updateFrequency ? { updateFrequency } : {}),
+          previewTracks
+        };
+      })
+      .filter((x): x is ToplistItem => x !== null);
+  }
+
+  async getPersonalFm(): Promise<UnifiedTrack[]> {
+    if (!hasNeteaseMusicU(this.cookie())) {
+      throw new ProviderError('AUTH_REQUIRED', '请先登录网易云账号后再使用私人 FM', 'netease');
+    }
+    const body = await this.callApi('personal_fm', { timestamp: Date.now() });
+    const list = Array.isArray(body.data) ? (body.data as Record<string, any>[]) : [];
+    return list.map((item) => mapNeteaseTrack(item)).filter((t) => Boolean(t.id));
+  }
+
+  async trashPersonalFm(trackId: string): Promise<boolean> {
+    if (!hasNeteaseMusicU(this.cookie())) {
+      throw new ProviderError('AUTH_REQUIRED', '请先登录网易云账号后再操作私人 FM', 'netease');
+    }
+    const body = await this.callApi('fm_trash', { id: trackId });
+    const code = Number(body.code ?? 200);
+    if (code !== 200) {
+      throw new ProviderError(
+        'UNKNOWN_ERROR',
+        String(body.message ?? body.msg ?? '移出私人 FM 失败'),
+        'netease'
+      );
+    }
+    return true;
+  }
+
+  async getUserCloud(limit = 50, offset = 0): Promise<CloudTracksPage> {
+    if (!hasNeteaseMusicU(this.cookie())) {
+      throw new ProviderError('AUTH_REQUIRED', '请先登录网易云账号后再查看音乐云盘', 'netease');
+    }
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    const safeOffset = Math.max(0, Math.floor(offset));
+    const body = await this.callApi('user_cloud', { limit: safeLimit, offset: safeOffset });
+    const rawList = Array.isArray(body.data) ? (body.data as Record<string, any>[]) : [];
+
+    const tracks = rawList
+      .map((entry): UnifiedTrack | null => {
+        if (!entry || typeof entry !== 'object') return null;
+        const simple =
+          entry.simpleSong && typeof entry.simpleSong === 'object'
+            ? (entry.simpleSong as Record<string, any>)
+            : {};
+        const id = simple.id ?? entry.songId;
+        if (id == null) return null;
+
+        const fallbackAr =
+          Array.isArray(simple.ar) && simple.ar.length > 0
+            ? simple.ar
+            : Array.isArray(simple.artists) && simple.artists.length > 0
+              ? simple.artists
+              : typeof entry.artist === 'string' && entry.artist.trim()
+                ? [{ name: entry.artist.trim() }]
+                : [];
+
+        const rawAl =
+          simple.al && typeof simple.al === 'object'
+            ? (simple.al as Record<string, any>)
+            : simple.album && typeof simple.album === 'object'
+              ? (simple.album as Record<string, any>)
+              : {};
+        const fallbackAlName =
+          (typeof rawAl.name === 'string' && rawAl.name.trim()) ||
+          (typeof entry.album === 'string' && entry.album.trim()) ||
+          '';
+
+        const songName =
+          (typeof simple.name === 'string' && simple.name.trim()) ||
+          (typeof entry.songName === 'string' && entry.songName.trim()) ||
+          (typeof entry.fileName === 'string' && entry.fileName.trim()) ||
+          '未知云盘歌曲';
+
+        return mapNeteaseTrack({
+          ...simple,
+          id,
+          name: songName,
+          ar: fallbackAr,
+          al: {
+            ...rawAl,
+            name: fallbackAlName
+          },
+          privilege: simple.privilege ?? entry.privilege
+        });
+      })
+      .filter((t): t is UnifiedTrack => t !== null && Boolean(t.id));
+
+    const toNonNegInt = (val: unknown): number => {
+      const n = Number(val);
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    };
+
+    const count = toNonNegInt(body.count);
+    const sizeBytes = toNonNegInt(body.size);
+    const maxSizeBytes = toNonNegInt(body.maxSize);
+    const hasMore =
+      typeof body.hasMore === 'boolean'
+        ? body.hasMore
+        : count > 0 && safeOffset + tracks.length < count && tracks.length > 0;
+
+    return {
+      tracks,
+      count,
+      sizeBytes,
+      maxSizeBytes,
+      hasMore
+    };
+  }
+
+  async getRecentPlayed(limit = 100): Promise<RecentTrackEntry[]> {
+    if (!hasNeteaseMusicU(this.cookie())) {
+      throw new ProviderError('AUTH_REQUIRED', '请先登录网易云账号后再查看最近播放', 'netease');
+    }
+    const safeLimit = Math.max(1, Math.min(300, Math.floor(limit)));
+    const body = await this.callApi('record_recent_song', { limit: safeLimit });
+    const rawList = Array.isArray(body.data?.list) ? (body.data.list as Record<string, any>[]) : [];
+
+    return rawList
+      .map((entry): RecentTrackEntry | null => {
+        if (!entry || typeof entry !== 'object') return null;
+        const songData =
+          entry.data && typeof entry.data === 'object' ? (entry.data as Record<string, any>) : null;
+        if (!songData) return null;
+        const track = mapNeteaseTrack(songData);
+        if (!track.id) return null;
+        const rawTime = Number(entry.playTime ?? 0);
+        const playedAt = Number.isFinite(rawTime) && rawTime > 0 ? Math.floor(rawTime) : 0;
+        return { track, playedAt };
+      })
+      .filter((item): item is RecentTrackEntry => item !== null);
+  }
+
+  async scrobbleTrack(trackId: string, sourceId: string, timeSec: number): Promise<boolean> {
+    if (!hasNeteaseMusicU(this.cookie())) {
+      return false;
+    }
+    const safeTime = Math.max(1, Math.floor(Number.isFinite(timeSec) ? timeSec : 1));
+    try {
+      await this.callApi('scrobble', {
+        id: trackId,
+        sourceid: sourceId || '0',
+        time: safeTime
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }
 }

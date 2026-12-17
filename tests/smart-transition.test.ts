@@ -146,6 +146,17 @@ function createMockAPI(overrides: Partial<QianliAPI> = {}): QianliAPI {
       data: { keywords: [], songs: [], artists: [], albums: [], playlists: [] }
     })),
     getHotSearches: vi.fn(async () => ({ ok: true, data: [] })),
+    getArtistDetail: vi.fn(async () => ({ ok: false })),
+    getAlbumDetail: vi.fn(async () => ({ ok: false })),
+    getToplists: vi.fn(async () => ({ ok: true, data: [] })),
+    getPersonalFm: vi.fn(async () => ({ ok: true, data: [] })),
+    trashPersonalFm: vi.fn(async () => ({ ok: true, data: true })),
+    getUserCloud: vi.fn(async () => ({
+      ok: true,
+      data: { tracks: [], count: 0, sizeBytes: 0, maxSizeBytes: 0, hasMore: false }
+    })),
+    getRecentPlayed: vi.fn(async () => ({ ok: true, data: [] })),
+    scrobbleTrack: vi.fn(async () => ({ ok: true, data: true })),
     resolveShareUrl: vi.fn(async () => ({ ok: false })),
     getTrackStream: vi.fn(async (_provider, id) => ({
       ok: true,
