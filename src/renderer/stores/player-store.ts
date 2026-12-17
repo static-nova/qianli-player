@@ -396,6 +396,11 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       return;
     }
 
+    const capturedSeq = requestSeq;
+    const capturedQuality = state.audioQuality;
+    const inFlightKey = `${capturedSeq}:${capturedQuality}`;
+    if (preloadInFlightKey === inFlightKey) return;
+
     const { nextIndex: nextIdx, nextShuffleOrder } = resolveForwardIndex(state, 'ended');
     if (
       state.playMode === 'shuffle' &&
@@ -408,14 +413,10 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     const nextTrack = state.queue[nextIdx];
     if (!nextTrack) return;
 
-    const capturedSeq = requestSeq;
-    const capturedQuality = state.audioQuality;
     const capturedShuffleOrder =
       state.playMode === 'shuffle' && nextShuffleOrder !== state.shuffleOrder
         ? nextShuffleOrder
         : undefined;
-    const inFlightKey = `${capturedSeq}:${nextTrack.uid}:${capturedQuality}`;
-    if (preloadInFlightKey === inFlightKey) return;
     preloadInFlightKey = inFlightKey;
 
     void Promise.all([

@@ -1215,4 +1215,89 @@ describe('player-store & audio-engine', () => {
       clearPreloadSpy.mockRestore();
     }
   });
+
+  it('shuffle 轮次最后一首进入预载窗口时，连续 timeupdate 仅触发一次预载请求', async () => {
+    const tracks = [0, 1, 2, 3].map((i) => makeTrack(`netease:${i}`));
+    let resolvePreloadStream!: (
+      val: Awaited<ReturnType<QianliAPI['getTrackStream']>>
+    ) => void;
+    const preloadStreamPromise = new Promise<
+      Awaited<ReturnType<QianliAPI['getTrackStream']>>
+    >((resolve) => {
+      resolvePreloadStream = resolve;
+    });
+
+    const getTrackStream = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          streamUrl: 'http://127.0.0.1:9999/stream/0',
+          isPreviewOnly: false,
+          expiresAt: Date.now() + 60_000
+        }
+      })
+      .mockImplementation(() => preloadStreamPromise);
+    const getTrackLyrics = vi.fn(async () => ({ ok: true, data: [] }));
+    const mockApi = createMockQianliAPI({ getTrackStream, getTrackLyrics });
+    vi.stubGlobal('window', { qianliAPI: mockApi });
+
+    let capturedCallbacks: Parameters<typeof audioEngine.init>[0] | null = null;
+    const initSpy = vi.spyOn(audioEngine, 'init').mockImplementation((cbs) => {
+      capturedCallbacks = cbs;
+    });
+    const prepareSpy = vi.spyOn(audioEngine, 'prepareLoad').mockImplementation(() => {});
+    const volumeSpy = vi.spyOn(audioEngine, 'setVolume').mockImplementation(() => {});
+    const loadSpy = vi.spyOn(audioEngine, 'loadAndPlay').mockImplementation(async () => {});
+    const preloadUrlSpy = vi.spyOn(audioEngine, 'preloadUrl').mockImplementation(() => {});
+    // 每 3 个随机数分别确定性洗出首元素 1、2、3，验证修复前会绕过 inFlightKey 去重并发起多次请求
+    const randomValues = [0.0, 0.0, 0.0, 0.99, 0.0, 0.99, 0.0, 0.99, 0.99];
+    let randIdx = 0;
+    const randomSpy = vi.spyOn(Math, 'random').mockImplementation(() => {
+      const val = randomValues[randIdx % randomValues.length];
+      randIdx++;
+      return val;
+    });
+
+    try {
+      await usePlayerStore.getState().init();
+      useUiStore.getState().updateSettings({ smartTransition: true, smartTransitionDuration: 5 });
+      await usePlayerStore.getState().playTrack(tracks[0], tracks);
+      // 模拟当前曲目（index 0）处于本轮洗牌最后一位且正在播放
+      usePlayerStore.setState({
+        playMode: 'shuffle',
+        shuffleOrder: [1, 2, 3, 0],
+        isPlaying: true,
+        hasLoadedCurrentTrack: true
+      });
+
+      expect(getTrackStream).toHaveBeenCalledTimes(1);
+
+      // 在预载窗口内连续触发多次 timeupdate，且首个预载请求尚未返回
+      for (let tick = 0; tick < 5; tick++) {
+        capturedCallbacks!.onTimeUpdate(168_000 + tick * 250, 180_000);
+      }
+
+      // 仅应发起 1 次预载流请求（总计 2 次：首曲 + 1 次预载）
+      expect(getTrackStream).toHaveBeenCalledTimes(2);
+      expect(getTrackLyrics).toHaveBeenCalledTimes(2);
+
+      resolvePreloadStream({
+        ok: true,
+        data: {
+          streamUrl: 'http://127.0.0.1:9999/stream/next',
+          isPreviewOnly: false,
+          expiresAt: Date.now() + 60_000
+        }
+      });
+      await Promise.resolve();
+    } finally {
+      initSpy.mockRestore();
+      prepareSpy.mockRestore();
+      volumeSpy.mockRestore();
+      loadSpy.mockRestore();
+      preloadUrlSpy.mockRestore();
+      randomSpy.mockRestore();
+    }
+  });
 });
