@@ -25,27 +25,9 @@ describe('detectShareTarget', () => {
     });
   });
 
-  it('识别汽水短链与标准分享页链接', () => {
-    expect(detectShareTarget('看看这首歌 https://qishui.douyin.com/s/ik9x8aQ2/')).toEqual({
-      provider: 'qishui',
-      kind: 'shortlink',
-      url: 'https://qishui.douyin.com/s/ik9x8aQ2/'
-    });
-    expect(detectShareTarget('https://music.douyin.com/qishui/share/track?track_id=7123456789')).toEqual({
-      provider: 'qishui',
-      kind: 'track',
-      id: '7123456789',
-      url: 'https://music.douyin.com/qishui/share/track?track_id=7123456789'
-    });
-    expect(detectShareTarget('https://music.douyin.com/qishui/share/playlist?playlist_id=987654321')).toEqual({
-      provider: 'qishui',
-      kind: 'playlist',
-      id: '987654321',
-      url: 'https://music.douyin.com/qishui/share/playlist?playlist_id=987654321'
-    });
-  });
-
-  it('普通搜索关键词与非音乐链接返回 null', () => {
+  it('忽略非网易云音乐链接（如汽水音乐或其他网站）', () => {
+    expect(detectShareTarget('看看这首歌 https://qishui.douyin.com/s/ik9x8aQ2/')).toBeNull();
+    expect(detectShareTarget('https://music.douyin.com/qishui/share/track?track_id=7123456789')).toBeNull();
     expect(detectShareTarget('晴天 周杰伦')).toBeNull();
     expect(detectShareTarget('https://example.com/song?id=123')).toBeNull();
   });
@@ -68,5 +50,38 @@ describe('detectShareTarget', () => {
       kind: 'shortlink',
       url: 'https://163cn.tv/abc123'
     });
+  });
+
+  it('支持路径式单曲/歌单链接、去除尾部标点、自动升级 http 短链并拒绝自定义端口', () => {
+    expect(detectShareTarget('https://music.163.com/song/186016/')).toEqual({
+      provider: 'netease',
+      kind: 'track',
+      id: '186016',
+      url: 'https://music.163.com/song/186016/'
+    });
+    expect(detectShareTarget('https://y.music.163.com/m/song/186016/?userid=999')).toEqual({
+      provider: 'netease',
+      kind: 'track',
+      id: '186016',
+      url: 'https://y.music.163.com/m/song/186016/?userid=999'
+    });
+    expect(detectShareTarget('https://music.163.com/playlist/24381616')).toEqual({
+      provider: 'netease',
+      kind: 'playlist',
+      id: '24381616',
+      url: 'https://music.163.com/playlist/24381616'
+    });
+    expect(detectShareTarget('分享 (http://163cn.tv/abc123), 快听!')).toEqual({
+      provider: 'netease',
+      kind: 'shortlink',
+      url: 'https://163cn.tv/abc123'
+    });
+    expect(detectShareTarget('https://163cn.tv/abc123@网易云音乐')).toEqual({
+      provider: 'netease',
+      kind: 'shortlink',
+      url: 'https://163cn.tv/abc123'
+    });
+    expect(detectShareTarget('https://163cn.tv:8443/abc123')).toBeNull();
+    expect(detectShareTarget('https://music.163.com:8080/#/song?id=186016')).toBeNull();
   });
 });

@@ -1,4 +1,5 @@
 import type {
+  AudioQuality,
   AuthStatus,
   LyricLine,
   ProviderErrorCode,
@@ -15,6 +16,7 @@ export interface RawStreamResult {
   previewStartMs?: number;
   previewEndMs?: number;
   bitrate?: number;
+  quality?: AudioQuality;
 }
 
 export class ProviderError extends Error {
@@ -35,8 +37,11 @@ export interface MusicProvider {
   setManualCookie(cookie: string): Promise<AuthStatus>;
   getUserPlaylists(): Promise<UnifiedPlaylist[]>;
   getPlaylistTracks(playlistId: string, limit?: number, offset?: number): Promise<UnifiedTrack[]>;
+  getLikedTrackIds(): Promise<string[]>;
+  toggleLikeTrack(trackId: string, liked: boolean): Promise<boolean>;
+  addTrackToPlaylist(playlistId: string, trackId: string): Promise<boolean>;
   searchTracks(keyword: string, limit?: number, offset?: number): Promise<UnifiedTrack[]>;
   resolveShare(kind: 'track' | 'playlist' | 'shortlink', idOrUrl: string): Promise<ShareResolveResult>;
-  resolveRawStream(trackId: string): Promise<RawStreamResult>;
+  resolveRawStream(trackId: string, quality?: AudioQuality): Promise<RawStreamResult>;
   getLyrics(trackId: string): Promise<LyricLine[]>;
 }

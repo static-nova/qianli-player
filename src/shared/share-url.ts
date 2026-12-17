@@ -8,21 +8,23 @@ export interface ShareTarget {
 }
 
 const URL_RE = /https?:\/\/[^\s<>"{}|\\^`[\]\u3000-\u303F\u4E00-\u9FFF\uFF00-\uFFEF]+/i;
+const TRAILING_PUNCT_RE = /[.,;:!?)"'>@']+$/;
 
-export const NETEASE_SONG_ID_RE = /song\?(?:[^#]*&)?id=(\d+)/i;
-export const NETEASE_PLAYLIST_ID_RE = /playlist\?(?:[^#]*&)?id=(\d+)/i;
+export const NETEASE_SONG_ID_RE = /(?:song\?(?:[^#]*&)?id=|\/song\/)(\d+)(?=$|[/?#&])/i;
+export const NETEASE_PLAYLIST_ID_RE = /(?:playlist\?(?:[^#]*&)?id=|\/playlist\/)(\d+)(?=$|[/?#&])/i;
 
 function matchesDomain(host: string, domain: string): boolean {
   return host === domain || host.endsWith(`.${domain}`);
 }
 
 /**
- * 从输入文本或分享文案中识别网易云音乐 / 汽水音乐分享链接类型与目标 ID。
+ * 从输入文本或分享文案中识别网易云音乐分享链接类型与目标 ID。
  */
 export function detectShareTarget(input: string): ShareTarget | null {
   const urlMatch = input.match(URL_RE);
   if (!urlMatch) return null;
-  const rawUrl = urlMatch[0];
+  const rawUrl = urlMatch[0].replace(TRAILING_PUNCT_RE, '');
+  if (!rawUrl) return null;
 
   let parsed: URL;
   try {
@@ -30,6 +32,9 @@ export function detectShareTarget(input: string): ShareTarget | null {
   } catch {
     return null;
   }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (parsed.port !== '') return null;
 
   const host = parsed.hostname.toLowerCase();
   const fullPath = `${parsed.pathname}${parsed.search}${parsed.hash}`;
@@ -46,22 +51,8 @@ export function detectShareTarget(input: string): ShareTarget | null {
   }
 
   if (host === '163cn.tv') {
-    return { provider: 'netease', kind: 'shortlink', url: rawUrl };
-  }
-
-  if (host === 'qishui.douyin.com' && parsed.pathname.startsWith('/s/')) {
-    return { provider: 'qishui', kind: 'shortlink', url: rawUrl };
-  }
-
-  if (matchesDomain(host, 'douyin.com') || matchesDomain(host, 'qishui.com')) {
-    const trackId = parsed.searchParams.get('track_id') || parsed.searchParams.get('id');
-    if (parsed.pathname.includes('track') && trackId) {
-      return { provider: 'qishui', kind: 'track', id: trackId, url: rawUrl };
-    }
-    const playlistId = parsed.searchParams.get('playlist_id') || parsed.searchParams.get('id');
-    if (parsed.pathname.includes('playlist') && playlistId) {
-      return { provider: 'qishui', kind: 'playlist', id: playlistId, url: rawUrl };
-    }
+    const upgradedUrl = rawUrl.replace(/^http:\/\//i, 'https://');
+    return { provider: 'netease', kind: 'shortlink', url: upgradedUrl };
   }
 
   return null;

@@ -1,0 +1,559 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { IPC_CHANNELS } from '@shared/ipc-channels';
+import { ProviderError } from '@main/providers/provider.interface';
+
+const electronMock = vi.hoisted(() => {
+  let encryptionAvailable = true;
+  const invokeHandlers = new Map<string, (...args: unknown[]) => unknown>();
+  const syncListeners = new Map<string, (...args: unknown[]) => unknown>();
+  let themeSource = 'dark';
+  let shouldUseDarkColors = true;
+
+  return {
+    get encryptionAvailable() {
+      return encryptionAvailable;
+    },
+    setEncryptionAvailable(val: boolean) {
+      encryptionAvailable = val;
+    },
+    invokeHandlers,
+    syncListeners,
+    get themeSource() {
+      return themeSource;
+    },
+    setShouldUseDarkColors(val: boolean) {
+      shouldUseDarkColors = val;
+    },
+    reset() {
+      encryptionAvailable = true;
+      invokeHandlers.clear();
+      syncListeners.clear();
+      themeSource = 'dark';
+      shouldUseDarkColors = true;
+      electronMock.app.setLoginItemSettings.mockClear();
+    },
+    app: {
+      isPackaged: false,
+      getAppPath: vi.fn(() => process.cwd()),
+      getPath: vi.fn(() => os.tmpdir()),
+      setLoginItemSettings: vi.fn()
+    },
+    safeStorage: {
+      isEncryptionAvailable: vi.fn(() => encryptionAvailable),
+      encryptString: vi.fn((plain: string) => Buffer.from(`enc:${plain}`, 'utf-8')),
+      decryptString: vi.fn((buf: Buffer) => {
+        const text = buf.toString('utf-8');
+        if (!text.startsWith('enc:')) throw new Error('Invalid ciphertext');
+        return text.slice(4);
+      })
+    },
+    ipcMain: {
+      handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
+        invokeHandlers.set(channel, handler);
+      }),
+      on: vi.fn((channel: string, listener: (...args: unknown[]) => unknown) => {
+        syncListeners.set(channel, listener);
+      })
+    },
+    nativeTheme: {
+      get themeSource() {
+        return themeSource;
+      },
+      set themeSource(val: string) {
+        if (val !== 'dark' && val !== 'light' && val !== 'system') {
+          throw new TypeError(`Invalid themeSource: ${val}`);
+        }
+        themeSource = val;
+      },
+      get shouldUseDarkColors() {
+        return shouldUseDarkColors;
+      }
+    },
+    nativeImage: {
+      createEmpty: vi.fn(() => ({ isEmpty: () => true })),
+      createFromPath: vi.fn(() => ({ isEmpty: () => true })),
+      createFromDataURL: vi.fn((url: string) => ({ isEmpty: () => !url.startsWith('data:image/png;base64,') }))
+    },
+    shell: {
+      openExternal: vi.fn(async () => {})
+    },
+    dialog: {
+      showErrorBox: vi.fn()
+    },
+    BrowserWindow: vi.fn()
+  };
+});
+
+vi.mock('electron', () => ({
+  app: electronMock.app,
+  safeStorage: electronMock.safeStorage,
+  ipcMain: electronMock.ipcMain,
+  nativeTheme: electronMock.nativeTheme,
+  nativeImage: electronMock.nativeImage,
+  shell: electronMock.shell,
+  dialog: electronMock.dialog,
+  BrowserWindow: electronMock.BrowserWindow
+}));
+
+import { CredentialStore } from '@main/storage/credential-store';
+import { sanitizePersistedState, sanitizeThemeMode, StateStore } from '@main/storage/state-store';
+import { DEFAULT_APP_SETTINGS, sanitizeAppSettings } from '@shared/settings';
+import { isAllowedAppNavigation, normalizeSafeExternalUrl } from '@main/window/main-window';
+import { createProdCspPlugin, PROD_META_CSP } from '../electron.vite.config';
+import {
+  assertAuthorizedSender,
+  assertBoundedInt,
+  assertNumericId,
+  assertOptionalAudioQuality,
+  assertPersistedState,
+  assertProviderId,
+  assertSystemSettingsPayload,
+  assertThemeMode,
+  registerIpcHandlers
+} from '@main/ipc/register-handlers';
+
+describe('CredentialStore', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    electronMock.reset();
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qianli-cred-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('encrypts and persists credentials atomically when safeStorage is available', () => {
+    const store = new CredentialStore(tmpDir);
+    store.setCookie('netease', 'MUSIC_U=secret_token');
+
+    const vaultPath = path.join(tmpDir, 'credentials.vault.json');
+    expect(fs.existsSync(vaultPath)).toBe(true);
+    const raw = JSON.parse(fs.readFileSync(vaultPath, 'utf-8'));
+    expect(raw.encrypted).toBe(true);
+    expect(Buffer.from(raw.data.netease, 'base64').toString('utf-8')).toBe('enc:MUSIC_U=secret_token');
+
+    // 无残留 .tmp 临时文件
+    const files = fs.readdirSync(tmpDir);
+    expect(files.some((f) => f.endsWith('.tmp'))).toBe(false);
+
+    // 重新加载后可解密还原
+    const reloaded = new CredentialStore(tmpDir);
+    expect(reloaded.isVaultLocked()).toBe(false);
+    expect(reloaded.getCookie('netease')).toBe('MUSIC_U=secret_token');
+  });
+
+  it('refuses plaintext disk persistence when safeStorage is unavailable', () => {
+    electronMock.setEncryptionAvailable(false);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const store = new CredentialStore(tmpDir);
+    store.setCookie('netease', 'MUSIC_U=ephemeral_only');
+
+    expect(store.getCookie('netease')).toBe('MUSIC_U=ephemeral_only');
+    expect(fs.existsSync(path.join(tmpDir, 'credentials.vault.json'))).toBe(false);
+    expect(warnSpy).toHaveBeenCalled();
+
+    warnSpy.mockRestore();
+  });
+
+  it('locks existing encrypted vault instead of overwriting when safeStorage is transiently unavailable', () => {
+    const vaultPath = path.join(tmpDir, 'credentials.vault.json');
+    const initial = new CredentialStore(tmpDir);
+    initial.setCookie('netease', 'MUSIC_U=precious');
+    const encryptedDiskContent = fs.readFileSync(vaultPath, 'utf-8');
+
+    electronMock.setEncryptionAvailable(false);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const locked = new CredentialStore(tmpDir);
+    expect(locked.isVaultLocked()).toBe(true);
+    expect(locked.getCookie('netease')).toBe('');
+
+    // 即使触发写入或清理，也绝不覆写磁盘上已加密的凭证文件
+    locked.clearCookie('netease');
+    locked.setCookie('netease', 'MUSIC_U=new_temp');
+    expect(fs.readFileSync(vaultPath, 'utf-8')).toBe(encryptedDiskContent);
+
+    warnSpy.mockRestore();
+  });
+
+  it('backs up corrupted vault JSON to .corrupt without crashing', () => {
+    const vaultPath = path.join(tmpDir, 'credentials.vault.json');
+    fs.writeFileSync(vaultPath, '{ broken json', 'utf-8');
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const store = new CredentialStore(tmpDir);
+    expect(store.getCookie('netease')).toBe('');
+    expect(fs.existsSync(`${vaultPath}.corrupt`)).toBe(true);
+
+    warnSpy.mockRestore();
+  });
+});
+
+describe('StateStore & Sanitization', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    electronMock.reset();
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qianli-state-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('sanitizes invalid theme, NaN/out-of-range volume, playMode, quality, and queue bounds', () => {
+    expect(sanitizeThemeMode('')).toBe('dark');
+    expect(sanitizeThemeMode('sepia')).toBe('dark');
+    expect(sanitizeThemeMode('light')).toBe('light');
+
+    const cleaned = sanitizePersistedState({
+      theme: 'invalid-theme',
+      volume: Number.NaN,
+      playMode: 'bogus',
+      audioQuality: 'invalid',
+      currentIndex: 99,
+      queue: [
+        {
+          uid: 'netease:123',
+          id: '123',
+          provider: 'netease',
+          title: 'Song A',
+          artists: ['Artist A'],
+          album: 'Album A',
+          coverUrl: 'https://p1.music.126.net/a.jpg',
+          durationMs: 210_000,
+          playable: true
+        },
+        {
+          uid: 'other:999',
+          id: '999',
+          provider: 'other',
+          title: 'Foreign',
+          artists: [],
+          album: '',
+          coverUrl: '',
+          durationMs: 1000,
+          playable: true
+        }
+      ]
+    });
+
+    expect(cleaned).not.toBeNull();
+    expect(cleaned!.theme).toBe('dark');
+    expect(cleaned!.volume).toBe(0.72);
+    expect(cleaned!.playMode).toBe('list');
+    expect(cleaned!.audioQuality).toBeUndefined();
+    expect(cleaned!.queue).toHaveLength(1);
+    expect(cleaned!.currentIndex).toBe(0);
+
+    expect(sanitizePersistedState({ theme: 'dark', volume: 5, playMode: 'list', queue: [], currentIndex: 0 })?.volume).toBe(1);
+    expect(sanitizePersistedState({ theme: 'dark', volume: -3, playMode: 'list', queue: [], currentIndex: 0 })?.volume).toBe(0);
+    expect(sanitizePersistedState(null)).toBeNull();
+    expect(sanitizePersistedState([])).toBeNull();
+  });
+
+  it('saves atomically and backs up corrupted player-state.json to .corrupt', () => {
+    const store = new StateStore(tmpDir);
+    const saved = store.save({
+      queue: [],
+      currentIndex: -1,
+      playMode: 'shuffle',
+      volume: 0.5,
+      theme: 'light',
+      audioQuality: 'lossless'
+    });
+    expect(saved).toBe(true);
+    expect(fs.readdirSync(tmpDir).some((f) => f.endsWith('.tmp'))).toBe(false);
+
+    const loaded = store.load();
+    expect(loaded).toEqual({
+      queue: [],
+      currentIndex: -1,
+      playMode: 'shuffle',
+      volume: 0.5,
+      theme: 'light',
+      audioQuality: 'lossless'
+    });
+
+    // 写入损坏 JSON 后 load 自动备份为 .corrupt 并返回 null
+    const statePath = path.join(tmpDir, 'player-state.json');
+    fs.writeFileSync(statePath, '{ invalid', 'utf-8');
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    expect(store.load()).toBeNull();
+    expect(fs.existsSync(`${statePath}.corrupt`)).toBe(true);
+    warnSpy.mockRestore();
+  });
+
+  it('sanitizes AppSettings and resumeTimeMs bounds in persisted state', () => {
+    const cleanSettings = sanitizeAppSettings(
+      {
+        themePreference: 'invalid',
+        windowMaterial: 'mica',
+        closeAction: 'quit',
+        lyricFontSize: 'lg',
+        lyricAlign: 'center',
+        smartTransition: false,
+        smartTransitionDuration: 8,
+        skipPreviewTracks: true
+      },
+      'light'
+    );
+    expect(cleanSettings).toEqual({
+      ...DEFAULT_APP_SETTINGS,
+      themePreference: 'light',
+      windowMaterial: 'mica',
+      closeAction: 'quit',
+      lyricFontSize: 'lg',
+      lyricAlign: 'center',
+      smartTransition: false,
+      smartTransitionDuration: 8,
+      skipPreviewTracks: true
+    });
+    expect(sanitizeAppSettings({ smartTransitionDuration: 99 }).smartTransitionDuration).toBe(0);
+
+    const cleaned = sanitizePersistedState({
+      theme: 'light',
+      volume: 0.8,
+      playMode: 'list',
+      currentIndex: 0,
+      queue: [],
+      resumeTimeMs: 999_999_999,
+      settings: {
+        themePreference: 'system',
+        windowMaterial: 'solid',
+        ambientGlow: false
+      }
+    });
+    expect(cleaned?.resumeTimeMs).toBe(86_400_000);
+    expect(cleaned?.settings?.themePreference).toBe('system');
+    expect(cleaned?.settings?.windowMaterial).toBe('solid');
+    expect(cleaned?.settings?.ambientGlow).toBe(false);
+  });
+});
+
+describe('Navigation & External URL Guards', () => {
+  it('enforces strict origin checks in dev and renderer directory containment in prod', () => {
+    expect(
+      isAllowedAppNavigation('http://localhost:5173/index.html', {
+        rendererUrl: 'http://localhost:5173'
+      })
+    ).toBe(true);
+    expect(
+      isAllowedAppNavigation('https://evil.example/phish', {
+        rendererUrl: 'http://localhost:5173'
+      })
+    ).toBe(false);
+
+    const rendererDir = path.resolve(os.tmpdir(), 'qianli-renderer-dir');
+    const insideUrl = pathToFileURL(path.join(rendererDir, 'index.html')).toString();
+    const outsideUrl = pathToFileURL(path.resolve(rendererDir, '..', 'outside.html')).toString();
+
+    expect(isAllowedAppNavigation(insideUrl, { rendererUrl: '', rendererDir })).toBe(true);
+    expect(isAllowedAppNavigation(outsideUrl, { rendererUrl: '', rendererDir })).toBe(false);
+    expect(isAllowedAppNavigation('https://music.163.com', { rendererUrl: '', rendererDir })).toBe(false);
+  });
+
+  it('normalizes https external URLs and rejects http, file, javascript, and credentialed URLs', () => {
+    expect(normalizeSafeExternalUrl('https://music.163.com/song?id=1')).toBe('https://music.163.com/song?id=1');
+    expect(normalizeSafeExternalUrl('http://music.163.com/song?id=1')).toBeNull();
+    expect(normalizeSafeExternalUrl('file:///C:/Windows/System32/calc.exe')).toBeNull();
+    expect(normalizeSafeExternalUrl('javascript:alert(1)')).toBeNull();
+    expect(normalizeSafeExternalUrl('https://user:pass@music.163.com/')).toBeNull();
+  });
+});
+
+describe('IPC Validation & registerIpcHandlers', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    electronMock.reset();
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qianli-ipc-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('rejects prototype keys, non-numeric IDs, out-of-bounds ints, and invalid themes', () => {
+    expect(assertProviderId('netease')).toBe('netease');
+    expect(() => assertProviderId('__proto__')).toThrow(ProviderError);
+    expect(() => assertProviderId('constructor')).toThrow(ProviderError);
+
+    expect(assertNumericId('123456', 'trackId')).toBe('123456');
+    expect(() => assertNumericId('123,456', 'trackId')).toThrow(ProviderError);
+    expect(() => assertNumericId('../123', 'trackId')).toThrow(ProviderError);
+
+    expect(assertBoundedInt(undefined, 25, 1, 100, 'limit')).toBe(25);
+    expect(() => assertBoundedInt(0, 25, 1, 100, 'limit')).toThrow(ProviderError);
+    expect(() => assertBoundedInt(999999, 25, 1, 100, 'limit')).toThrow(ProviderError);
+
+    expect(assertThemeMode('dark')).toBe('dark');
+    expect(() => assertThemeMode('sepia')).toThrow(ProviderError);
+    expect(assertOptionalAudioQuality('lossless')).toBe('lossless');
+    expect(() => assertOptionalAudioQuality('invalid')).toThrow(ProviderError);
+    expect(() => assertPersistedState('not-an-object')).toThrow(ProviderError);
+  });
+
+  it('enforces sender validation, broadcasts AUTH_EXPIRED, guards AUTH_SET_COOKIE broadcast, and handles STATE_SAVE_SYNC', async () => {
+    const sentEvents: Array<{ channel: string; payload: unknown }> = [];
+    const mockWebContents = {
+      send: vi.fn((channel: string, payload: unknown) => {
+        sentEvents.push({ channel, payload });
+      })
+    };
+    const mockWindow = {
+      isDestroyed: () => false,
+      webContents: mockWebContents,
+      minimize: vi.fn(),
+      maximize: vi.fn(),
+      unmaximize: vi.fn(),
+      isMaximized: () => false,
+      close: vi.fn(),
+      setBackgroundMaterial: vi.fn()
+    };
+
+    const setManualCookie = vi.fn();
+    const getUserPlaylists = vi.fn();
+    const mockRegistry = {
+      netease: {
+        startQrLogin: vi.fn(),
+        pollQrLogin: vi.fn()
+      },
+      get: vi.fn(() => ({
+        setManualCookie,
+        logout: vi.fn(async () => ({ provider: 'netease', loggedIn: false }))
+      })),
+      getAllAuthStatus: vi.fn(),
+      getUserPlaylists,
+      getPlaylistTracks: vi.fn(),
+      getLikedTrackIds: vi.fn(),
+      toggleLikeTrack: vi.fn(),
+      addTrackToPlaylist: vi.fn(),
+      getHomeDiscover: vi.fn(),
+      search: vi.fn(),
+      resolveShareUrl: vi.fn(),
+      resolveRawStream: vi.fn(),
+      getLyrics: vi.fn()
+    };
+
+    const stateStore = new StateStore(tmpDir);
+    registerIpcHandlers({
+      getWindow: () => mockWindow as unknown as Electron.BrowserWindow,
+      registry: mockRegistry as never,
+      audioProxy: { registerStream: vi.fn() } as never,
+      stateStore,
+      allowedUrlCheck: (url) => url.startsWith('http://localhost:5173/')
+    });
+
+    const validEvent = {
+      sender: mockWebContents,
+      senderFrame: { url: 'http://localhost:5173/index.html' }
+    };
+    const untrustedEvent = {
+      sender: mockWebContents,
+      senderFrame: { url: 'https://evil.example/' }
+    };
+
+    // assertAuthorizedSender 拦截非法来源帧
+    expect(() =>
+      assertAuthorizedSender(untrustedEvent, () => mockWindow as unknown as Electron.BrowserWindow, (u) =>
+        u.startsWith('http://localhost:5173/')
+      )
+    ).toThrow(ProviderError);
+
+    // AUTH_EXPIRED 自动向主窗口广播 EVENT_AUTH_UPDATED
+    getUserPlaylists.mockRejectedValueOnce(new ProviderError('AUTH_EXPIRED', '登录已失效', 'netease'));
+    const getPlaylistsHandler = electronMock.invokeHandlers.get(IPC_CHANNELS.LIBRARY_GET_PLAYLISTS)!;
+    const expiredRes = (await getPlaylistsHandler(validEvent, 'netease')) as { ok: boolean; error?: { code: string } };
+    expect(expiredRes.ok).toBe(false);
+    expect(expiredRes.error?.code).toBe('AUTH_EXPIRED');
+    expect(sentEvents).toContainEqual({
+      channel: IPC_CHANNELS.EVENT_AUTH_UPDATED,
+      payload: { provider: 'netease', loggedIn: false, expired: true }
+    });
+
+    // AUTH_SET_COOKIE 仅在 status.loggedIn 为 true 时广播
+    sentEvents.length = 0;
+    const setCookieHandler = electronMock.invokeHandlers.get(IPC_CHANNELS.AUTH_SET_COOKIE)!;
+    setManualCookie.mockResolvedValueOnce({ provider: 'netease', loggedIn: false });
+    await setCookieHandler(validEvent, 'netease', 'MUSIC_U=bad');
+    expect(sentEvents).toHaveLength(0);
+
+    setManualCookie.mockResolvedValueOnce({ provider: 'netease', loggedIn: true, nickname: 'Tester' });
+    await setCookieHandler(validEvent, 'netease', 'MUSIC_U=good');
+    expect(sentEvents).toHaveLength(1);
+    expect(sentEvents[0].channel).toBe(IPC_CHANNELS.EVENT_AUTH_UPDATED);
+
+    // THEME_SET 非法主题返回 ok: false 而不抛未捕获异常
+    const themeHandler = electronMock.invokeHandlers.get(IPC_CHANNELS.THEME_SET)!;
+    const badThemeRes = (await themeHandler(validEvent, 'invalid')) as { ok: boolean };
+    expect(badThemeRes.ok).toBe(false);
+
+    // STATE_SAVE_SYNC 校验来源与数据，并设置 returnValue
+    const syncHandler = electronMock.syncListeners.get(IPC_CHANNELS.STATE_SAVE_SYNC)!;
+    const badSyncEvent = { ...untrustedEvent, returnValue: undefined as unknown };
+    syncHandler(badSyncEvent, { queue: [], currentIndex: -1, playMode: 'list', volume: 0.5, theme: 'dark' });
+    expect(badSyncEvent.returnValue).toBe(false);
+
+    const goodSyncEvent = { ...validEvent, returnValue: undefined as unknown };
+    syncHandler(goodSyncEvent, { queue: [], currentIndex: -1, playMode: 'list', volume: 0.6, theme: 'light' });
+    expect(goodSyncEvent.returnValue).toBe(true);
+    expect(stateStore.load()?.theme).toBe('light');
+
+    // SETTINGS_APPLY_SYSTEM 校验与系统设置应用
+    expect(() => assertSystemSettingsPayload({ themePreference: 'bad' })).toThrow(ProviderError);
+    const applySysHandler = electronMock.invokeHandlers.get(IPC_CHANNELS.SETTINGS_APPLY_SYSTEM)!;
+    const badSysRes = (await applySysHandler(validEvent, { themePreference: 'bad' })) as { ok: boolean };
+    expect(badSysRes.ok).toBe(false);
+
+    electronMock.setShouldUseDarkColors(false);
+    const goodSysRes = (await applySysHandler(validEvent, {
+      themePreference: 'system',
+      windowMaterial: 'mica',
+      closeAction: 'quit',
+      launchAtLogin: true,
+      startMinimizedToTray: true
+    })) as { ok: boolean; data?: { effectiveTheme: string; launchAtLogin: boolean } };
+    expect(goodSysRes.ok).toBe(true);
+    expect(goodSysRes.data).toEqual({ effectiveTheme: 'light', launchAtLogin: true });
+    expect(electronMock.nativeTheme.themeSource).toBe('system');
+    expect(electronMock.app.setLoginItemSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        openAtLogin: true,
+        args: expect.arrayContaining(['--hidden'])
+      })
+    );
+  });
+});
+
+describe('Production Build CSP Meta Injection', () => {
+  it('injects strict CSP meta tag on build only without meta-unsupported frame-ancestors', () => {
+    const plugin = createProdCspPlugin();
+    expect(plugin.apply).toBe('build');
+
+    const tags = plugin.transformIndexHtml();
+    expect(tags).toHaveLength(1);
+    expect(tags[0]).toEqual({
+      tag: 'meta',
+      attrs: {
+        'http-equiv': 'Content-Security-Policy',
+        content: PROD_META_CSP
+      },
+      injectTo: 'head-prepend'
+    });
+    expect(PROD_META_CSP).toContain("default-src 'self'");
+    expect(PROD_META_CSP).toContain("script-src 'self'");
+    expect(PROD_META_CSP).toContain('media-src http://127.0.0.1:*');
+    expect(PROD_META_CSP).toContain("object-src 'none'");
+    expect(PROD_META_CSP).toContain("base-uri 'none'");
+    expect(PROD_META_CSP).not.toContain('frame-ancestors');
+  });
+});

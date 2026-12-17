@@ -1,76 +1,262 @@
-import { app, BrowserWindow, globalShortcut, type Tray } from 'electron';
+import { app, BrowserWindow, globalShortcut, nativeTheme, session, type Tray } from 'electron';
+import { IPC_CHANNELS } from '@shared/ipc-channels';
+import { sanitizeAppSettings } from '@shared/settings';
+import type { CloseAction, ThemeMode, ThemePreference, WindowMaterial } from '@shared/types';
 import { registerIpcHandlers } from './ipc/register-handlers';
 import { NeteaseProvider } from './providers/netease/netease-provider';
-import { QishuiProvider } from './providers/qishui/qishui-provider';
-import { QishuiSessionManager } from './providers/qishui/qishui-session';
 import { ProviderRegistry } from './providers/registry';
 import { AudioProxyServer } from './proxy/audio-proxy';
 import { CredentialStore } from './storage/credential-store';
-import { StateStore } from './storage/state-store';
-import { createMainWindow } from './window/main-window';
+import { sanitizeThemeMode, StateStore } from './storage/state-store';
+import {
+  applyWindowMaterial,
+  createMainWindow,
+  hideWindowToTray,
+  isAllowedAppNavigation,
+  prepareAnimatedWindowClose,
+  revealWindow
+} from './window/main-window';
 import { setupTrayAndShortcuts } from './window/tray-and-shortcuts';
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
+let stateStore: StateStore | null = null;
+let windowsReady = false;
 let isQuitting = false;
+let audioProxyStopped = false;
+let quitWatchdog: ReturnType<typeof setTimeout> | null = null;
+let runtimeCloseAction: CloseAction = 'tray';
+let runtimeThemePreference: ThemePreference = 'dark';
+let runtimeWindowMaterial: WindowMaterial = 'acrylic';
+
+const QUIT_WATCHDOG_MS = 6000;
+const PROXY_STOP_TIMEOUT_MS = 2500;
 
 const audioProxy = new AudioProxyServer();
-const qishuiSession = new QishuiSessionManager();
+
+function configureSessionSecurity(audioProxyPort: number): void {
+  // 默认拒绝一切未显式授权的浏览器敏感权限（麦克风、摄像头、通知、定位等）
+  session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
+    callback(false);
+  });
+  session.defaultSession.setPermissionCheckHandler(() => false);
+
+  // 非开发服务器环境注入严格生产 CSP，避免破坏 Vite HMR；同时仅在应用内部会话中
+  // 为本地音频代理补充 CORS 响应头，供 Web Audio API 安全读取音频帧而不对外暴露通配 CORS
+  const isDevServer = !app.isPackaged && Boolean(process.env.ELECTRON_RENDERER_URL);
+  let allowedAudioCorsOrigin = '*';
+  if (isDevServer && process.env.ELECTRON_RENDERER_URL) {
+    try {
+      allowedAudioCorsOrigin = new URL(process.env.ELECTRON_RENDERER_URL).origin;
+    } catch {
+      allowedAudioCorsOrigin = '*';
+    }
+  }
+  const audioProxyPrefix = audioProxyPort > 0 ? `http://127.0.0.1:${audioProxyPort}/stream/` : '';
+  const csp = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' https: data: blob:",
+    'media-src http://127.0.0.1:*',
+    "connect-src 'self' https:",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'"
+  ].join('; ');
+
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    if (audioProxyPrefix && details.url.startsWith(audioProxyPrefix)) {
+      callback({
+        responseHeaders: {
+          ...details.responseHeaders,
+          'Access-Control-Allow-Origin': [allowedAudioCorsOrigin],
+          'Access-Control-Expose-Headers': ['Content-Length, Content-Range, Accept-Ranges']
+        }
+      });
+      return;
+    }
+    if (!isDevServer && (details.resourceType === 'mainFrame' || details.resourceType === 'subFrame')) {
+      callback({
+        responseHeaders: {
+          ...details.responseHeaders,
+          'Content-Security-Policy': [csp]
+        }
+      });
+      return;
+    }
+    callback({ responseHeaders: details.responseHeaders });
+  });
+}
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-    }
+  if (process.platform === 'win32') {
+    // 显式绑定 AUMID，确保 Windows 任务栏图标与运行中窗口关联一致
+    app.setAppUserModelId('com.qianli.player');
+  }
+
+  // 全局加固所有 WebContents：禁止附加 <webview>，拦截非应用源导航
+  app.on('web-contents-created', (_event, contents) => {
+    contents.on('will-attach-webview', (event) => {
+      event.preventDefault();
+    });
+    contents.on('will-navigate', (event, url) => {
+      if (!isAllowedAppNavigation(url)) {
+        event.preventDefault();
+      }
+    });
   });
 
-  void app.whenReady().then(async () => {
-    await audioProxy.start();
+  app.on('second-instance', () => {
+    showMainWindow();
+  });
 
-    const credentialStore = new CredentialStore();
-    const stateStore = new StateStore();
-    const savedState = stateStore.load();
-
-    const netease = new NeteaseProvider(credentialStore);
-    const qishui = new QishuiProvider(credentialStore, qishuiSession);
-    const registry = new ProviderRegistry(netease, qishui);
-
-    registerIpcHandlers({
-      getWindow: () => mainWindow,
-      registry,
-      audioProxy,
-      stateStore
+  function createAndBindMainWindow(startHidden = false): BrowserWindow {
+    const win = createMainWindow({
+      themePreference: runtimeThemePreference,
+      windowMaterial: runtimeWindowMaterial,
+      startHidden
     });
-
-    mainWindow = createMainWindow(savedState?.theme ?? 'dark');
-    mainWindow.on('close', (event) => {
-      if (!isQuitting) {
+    win.on('close', (event) => {
+      if (!isQuitting && runtimeCloseAction === 'tray' && tray && !tray.isDestroyed()) {
         event.preventDefault();
-        mainWindow?.hide();
+        hideWindowToTray(win);
+        return;
+      }
+      isQuitting = true;
+      const canCloseNow = prepareAnimatedWindowClose(win, () => {
+        if (!win.isDestroyed()) {
+          win.close();
+        }
+      });
+      if (!canCloseNow) {
+        event.preventDefault();
       }
     });
+    win.on('closed', () => {
+      if (mainWindow === win) mainWindow = null;
+    });
+    mainWindow = win;
+    return win;
+  }
 
-    tray = setupTrayAndShortcuts(
-      () => mainWindow,
-      () => {
-        isQuitting = true;
-      }
-    );
-  }).catch((err) => {
-    console.error('[qianli] startup failed:', err);
-    app.quit();
+  function showMainWindow(): void {
+    if (isQuitting || !windowsReady) return;
+    // 若主窗口已被销毁则重新创建（新窗口依赖首次显示兜底自动展示）
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createAndBindMainWindow();
+      return;
+    }
+    revealWindow(mainWindow);
+  }
+
+  void app
+    .whenReady()
+    .then(async () => {
+      await audioProxy.start();
+      configureSessionSecurity(audioProxy.getPort());
+
+      const credentialStore = new CredentialStore();
+      const store = new StateStore();
+      stateStore = store;
+
+      const initialSaved = store.load();
+      const initialSettings = sanitizeAppSettings(
+        initialSaved?.settings,
+        sanitizeThemeMode(initialSaved?.theme)
+      );
+      runtimeCloseAction = initialSettings.closeAction;
+      runtimeThemePreference = initialSettings.themePreference;
+      runtimeWindowMaterial = initialSettings.windowMaterial;
+
+      const netease = new NeteaseProvider(credentialStore);
+      const registry = new ProviderRegistry(netease);
+
+      registerIpcHandlers({
+        getWindow: () => mainWindow,
+        registry,
+        audioProxy,
+        stateStore: store,
+        onSystemSettingsChanged: (payload) => {
+          runtimeCloseAction = payload.closeAction;
+          runtimeThemePreference = payload.themePreference;
+          runtimeWindowMaterial = payload.windowMaterial;
+        }
+      });
+
+      tray = setupTrayAndShortcuts(
+        () => mainWindow,
+        showMainWindow,
+        () => {
+          isQuitting = true;
+        }
+      );
+
+      const startHidden = Boolean(
+        tray &&
+          !tray.isDestroyed() &&
+          process.argv.includes('--hidden') &&
+          initialSettings.startMinimizedToTray
+      );
+      createAndBindMainWindow(startHidden);
+      windowsReady = true;
+
+      nativeTheme.on('updated', () => {
+        if (runtimeThemePreference !== 'system') return;
+        const effectiveTheme: ThemeMode = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (runtimeWindowMaterial === 'solid') {
+            applyWindowMaterial(mainWindow, runtimeWindowMaterial, effectiveTheme);
+          }
+          mainWindow.webContents.send(IPC_CHANNELS.EVENT_SYSTEM_THEME_UPDATED, effectiveTheme);
+        }
+      });
+    })
+    .catch((err) => {
+      console.error('[qianli] startup failed:', err);
+      app.quit();
+    });
+
+  app.on('window-all-closed', () => {
+    if (isQuitting || !tray || tray.isDestroyed()) {
+      app.quit();
+    }
   });
 
   app.on('before-quit', () => {
     isQuitting = true;
+    // 退出看门狗：避免底层句柄或渲染进程阻塞导致进程常驻锁死单实例
+    if (!quitWatchdog) {
+      quitWatchdog = setTimeout(() => {
+        console.error('[qianli] quit timed out; forcing exit');
+        app.exit(0);
+      }, QUIT_WATCHDOG_MS);
+    }
+  });
+
+  app.on('will-quit', (event) => {
+    isQuitting = true;
     globalShortcut.unregisterAll();
-    qishuiSession.destroyBridge();
-    void audioProxy.stop();
-    tray?.destroy();
+    if (tray && !tray.isDestroyed()) {
+      tray.destroy();
+    }
+    tray = null;
+
+    if (!audioProxyStopped) {
+      event.preventDefault();
+      audioProxyStopped = true;
+      const timeout = new Promise<void>((resolve) => setTimeout(resolve, PROXY_STOP_TIMEOUT_MS));
+      void Promise.race([
+        audioProxy.stop().catch((err) => {
+          console.error('[qianli] audioProxy stop failed:', err);
+        }),
+        timeout
+      ]).finally(() => {
+        app.exit(0);
+      });
+    }
   });
 }

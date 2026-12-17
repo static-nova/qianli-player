@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Music2, Play, Plus } from 'lucide-react';
 import type { UnifiedTrack } from '@shared/types';
 
@@ -7,9 +7,8 @@ interface TrackRowProps {
   index: number;
   isCurrent: boolean;
   isPlaying: boolean;
-  onPlay: () => void;
-  onEnqueue: () => void;
-  showSourceBadge?: boolean;
+  onPlay: (track: UnifiedTrack) => void;
+  onEnqueue: (track: UnifiedTrack) => void;
 }
 
 function formatDuration(ms: number): string {
@@ -20,42 +19,33 @@ function formatDuration(ms: number): string {
   return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
 }
 
-export function TrackRow({
+export const TrackRow = memo(function TrackRow({
   track,
   index,
   isCurrent,
   isPlaying,
   onPlay,
-  onEnqueue,
-  showSourceBadge = true
+  onEnqueue
 }: TrackRowProps) {
-  const [imgError, setImgError] = useState(false);
-  const isNetease = track.provider === 'netease';
+  const [brokenCoverUrl, setBrokenCoverUrl] = useState<string | null>(null);
+  const showCover = Boolean(track.coverUrl) && brokenCoverUrl !== track.coverUrl;
 
   return (
     <div
       role="button"
       tabIndex={0}
-      onClick={onPlay}
+      data-current={isCurrent ? 'true' : 'false'}
+      onClick={() => onPlay(track)}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          onPlay();
+          onPlay(track);
         }
       }}
-      className={`group flex items-center gap-3 px-3 py-2 rounded-xl transition-colors cursor-pointer ${
+      className={`qianli-press-row qianli-ripple group h-[52px] flex items-center gap-3 px-3 rounded-xl cursor-pointer ${
         !track.playable ? 'opacity-50' : ''
       }`}
-      style={{
-        background: isCurrent ? 'var(--surface-2)' : undefined
-      }}
-      onMouseEnter={(e) => {
-        if (!isCurrent) e.currentTarget.style.background = 'var(--surface-hover)';
-      }}
-      onMouseLeave={(e) => {
-        if (!isCurrent) e.currentTarget.style.background = 'transparent';
-      }}
     >
       {/* 序号 / 播放动效 */}
       <div className="w-7 shrink-0 flex items-center justify-center">
@@ -63,15 +53,15 @@ export function TrackRow({
           <div className="flex items-end gap-[2.5px] h-3.5" aria-label="正在播放">
             <span
               className="w-[2.5px] h-full rounded-full eq-bar-1"
-              style={{ background: isNetease ? 'var(--badge-netease-text)' : 'var(--badge-qishui-text)' }}
+              style={{ background: 'var(--badge-netease-text)' }}
             />
             <span
               className="w-[2.5px] h-full rounded-full eq-bar-2"
-              style={{ background: isNetease ? 'var(--badge-netease-text)' : 'var(--badge-qishui-text)' }}
+              style={{ background: 'var(--badge-netease-text)' }}
             />
             <span
               className="w-[2.5px] h-full rounded-full eq-bar-3"
-              style={{ background: isNetease ? 'var(--badge-netease-text)' : 'var(--badge-qishui-text)' }}
+              style={{ background: 'var(--badge-netease-text)' }}
             />
           </div>
         ) : (
@@ -97,12 +87,12 @@ export function TrackRow({
         className="w-9 h-9 rounded-lg overflow-hidden shrink-0 flex items-center justify-center"
         style={{ background: 'var(--surface-1)' }}
       >
-        {track.coverUrl && !imgError ? (
+        {showCover ? (
           <img
             src={track.coverUrl}
             alt={track.title}
             loading="lazy"
-            onError={() => setImgError(true)}
+            onError={() => setBrokenCoverUrl(track.coverUrl)}
             className="w-full h-full object-cover"
           />
         ) : (
@@ -119,18 +109,6 @@ export function TrackRow({
           >
             {track.title}
           </span>
-
-          {showSourceBadge && (
-            <span
-              className="text-[10px] px-1.5 py-[1px] rounded-md font-medium shrink-0"
-              style={{
-                background: isNetease ? 'var(--badge-netease-bg)' : 'var(--badge-qishui-bg)',
-                color: isNetease ? 'var(--badge-netease-text)' : 'var(--badge-qishui-text)'
-              }}
-            >
-              {isNetease ? '网易云' : '汽水'}
-            </span>
-          )}
 
           {track.isPreviewOnly && (
             <span
@@ -168,11 +146,11 @@ export function TrackRow({
         type="button"
         onClick={(e) => {
           e.stopPropagation();
-          onEnqueue();
+          onEnqueue(track);
         }}
-        title="加入混排队列"
-        aria-label={`将 ${track.title} 加入混排队列`}
-        className="w-7 h-7 rounded-lg flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity acrylic-hover shrink-0 cursor-pointer"
+        title="加入播放队列"
+        aria-label={`将 ${track.title} 加入播放队列`}
+        className="qianli-press-icon qianli-ripple w-7 h-7 rounded-lg flex items-center justify-center opacity-0 group-hover:opacity-100 acrylic-hover shrink-0 cursor-pointer"
         style={{ color: 'var(--text-secondary)' }}
       >
         <Plus className="w-3.5 h-3.5" />
@@ -187,4 +165,4 @@ export function TrackRow({
       </span>
     </div>
   );
-}
+});

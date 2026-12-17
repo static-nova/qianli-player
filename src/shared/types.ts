@@ -1,6 +1,81 @@
-export type ProviderId = 'netease' | 'qishui';
+export type ProviderId = 'netease';
 export type PlayMode = 'list' | 'shuffle' | 'repeat-one';
 export type ThemeMode = 'dark' | 'light';
+export type ThemePreference = 'dark' | 'light' | 'system';
+export type WindowMaterial = 'acrylic' | 'mica' | 'tabbed' | 'solid';
+export type CloseAction = 'tray' | 'quit';
+export type LyricFontSize = 'sm' | 'md' | 'lg';
+export type LyricAlign = 'left' | 'center';
+export type SmartTransitionDuration = 0 | 3 | 5 | 8 | 12;
+
+export type WindowTransitionPhase =
+  | 'idle'
+  | 'enter'
+  | 'restore'
+  | 'restore-native'
+  | 'hide'
+  | 'minimize'
+  | 'minimized'
+  | 'hidden'
+  | 'close'
+  | 'maximize'
+  | 'unmaximize';
+
+export interface WindowStateSnapshot {
+  isMaximized: boolean;
+  isFocused: boolean;
+  isMinimized: boolean;
+  isVisible: boolean;
+  transition?: WindowTransitionPhase;
+}
+
+export interface InitialWindowAppearance {
+  theme: ThemeMode;
+  windowMaterial: WindowMaterial;
+}
+
+export interface AppSettings {
+  themePreference: ThemePreference;
+  windowMaterial: WindowMaterial;
+  ambientGlow: boolean;
+  closeAction: CloseAction;
+  launchAtLogin: boolean;
+  startMinimizedToTray: boolean;
+  audioFade: boolean;
+  smartTransition: boolean;
+  smartTransitionDuration: SmartTransitionDuration;
+  skipPreviewTracks: boolean;
+  rememberProgress: boolean;
+  autoPlayOnStartup: boolean;
+  lyricShowTranslation: boolean;
+  lyricShowRomanization: boolean;
+  lyricFontSize: LyricFontSize;
+  lyricAlign: LyricAlign;
+  lyricBlur: boolean;
+}
+
+export interface SystemSettingsPayload {
+  themePreference: ThemePreference;
+  windowMaterial: WindowMaterial;
+  closeAction: CloseAction;
+  launchAtLogin: boolean;
+  startMinimizedToTray: boolean;
+}
+
+export interface SystemSettingsResult {
+  effectiveTheme: ThemeMode;
+  launchAtLogin: boolean;
+}
+export type AudioQuality =
+  | 'standard'
+  | 'higher'
+  | 'exhigh'
+  | 'lossless'
+  | 'hires'
+  | 'jyeffect'
+  | 'sky'
+  | 'vivid'
+  | 'jymaster';
 
 export interface UnifiedTrack {
   uid: string;
@@ -23,13 +98,25 @@ export interface UnifiedPlaylist {
   description: string;
   coverUrl: string;
   trackCount: number;
+  playCount?: number;
+  copywriter?: string;
   isLiked?: boolean;
+  isMine?: boolean;
+}
+
+export interface HomeDiscoverData {
+  dailyTracks: UnifiedTrack[];
+  dailyIsPersonalized: boolean;
+  recommendPlaylists: UnifiedPlaylist[];
+  curatedPlaylists: UnifiedPlaylist[];
+  updatedAt: number;
 }
 
 export interface LyricLine {
   timeMs: number;
   text: string;
   translation?: string;
+  romanization?: string;
 }
 
 export interface StreamResolution {
@@ -38,6 +125,7 @@ export interface StreamResolution {
   previewStartMs?: number;
   previewEndMs?: number;
   bitrate?: number;
+  quality?: AudioQuality;
   expiresAt: number;
 }
 
@@ -45,6 +133,7 @@ export interface AuthStatus {
   provider: ProviderId;
   loggedIn: boolean;
   expired?: boolean;
+  offline?: boolean;
   nickname?: string;
   avatarUrl?: string;
   vipLabel?: string;
@@ -94,4 +183,7 @@ export interface PersistedPlayerState {
   playMode: PlayMode;
   volume: number;
   theme: ThemeMode;
+  audioQuality?: AudioQuality;
+  resumeTimeMs?: number;
+  settings?: AppSettings;
 }

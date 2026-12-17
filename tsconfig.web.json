@@ -17,6 +17,9 @@
   "include": [
     "src/renderer/**/*",
     "src/shared/**/*",
-    "tests/player-store.test.ts"
+    "tests/player-store.test.ts",
+    "tests/library-store.test.ts",
+    "tests/click-feedback.test.ts",
+    "tests/smart-transition.test.ts"
   ]
 }

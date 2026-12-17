@@ -11,8 +11,7 @@ interface AuthStore {
 
 export const useAuthStore = create<AuthStore>((set) => ({
   statuses: {
-    netease: { provider: 'netease', loggedIn: false },
-    qishui: { provider: 'qishui', loggedIn: false }
+    netease: { provider: 'netease', loggedIn: false }
   },
   loading: false,
 
@@ -23,6 +22,13 @@ export const useAuthStore = create<AuthStore>((set) => ({
       if (res.ok && res.data) {
         set({ statuses: res.data });
       }
+    } catch {
+      set((s) => ({
+        statuses: {
+          ...s.statuses,
+          netease: { ...s.statuses.netease, offline: true }
+        }
+      }));
     } finally {
       set({ loading: false });
     }

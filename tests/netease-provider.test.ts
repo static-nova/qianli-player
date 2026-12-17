@@ -4,16 +4,31 @@ import { ProviderError } from '@main/providers/provider.interface';
 
 const ncmMocks = vi.hoisted(() => ({
   user_account: vi.fn(),
+  vip_info: vi.fn(),
+  vip_info_v2: vi.fn(),
+  login_qr_key: vi.fn(),
+  login_qr_create: vi.fn(),
   login_qr_check: vi.fn(),
+  register_anonimous: vi.fn(),
   song_detail: vi.fn(),
   playlist_detail: vi.fn(),
   song_url_v1: vi.fn(),
-  song_url: vi.fn()
+  song_url: vi.fn(),
+  likelist: vi.fn(),
+  like: vi.fn(),
+  playlist_tracks: vi.fn(),
+  recommend_songs: vi.fn(),
+  recommend_resource: vi.fn(),
+  personalized: vi.fn(),
+  personalized_newsong: vi.fn(),
+  top_playlist: vi.fn(),
+  top_playlist_highquality: vi.fn()
 }));
 
 vi.mock('@neteasecloudmusicapienhanced/api', () => ncmMocks);
 
-import { NeteaseProvider } from '@main/providers/netease/netease-provider';
+import { NeteaseProvider, resolveNeteaseVipLabel, sanitizeNeteaseCookie } from '@main/providers/netease/netease-provider';
+import { ProviderRegistry } from '@main/providers/registry';
 
 function createCredentialStore(initialCookie = 'MUSIC_U=mock'): CredentialStore {
   let cookie = initialCookie;
@@ -33,6 +48,7 @@ describe('NeteaseProvider', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    ncmMocks.register_anonimous.mockResolvedValue({ status: 200, body: { cookie: '' } });
   });
 
   afterEach(() => {
@@ -56,10 +72,51 @@ describe('NeteaseProvider', () => {
         provider: 'netease'
       });
       await expect(provider.resolveShare('shortlink', 'not-a-valid-url')).rejects.toBeInstanceOf(ProviderError);
+      await expect(provider.resolveShare('shortlink', 'https://163cn.tv:8443/abc123')).rejects.toMatchObject({
+        name: 'ProviderError',
+        code: 'INVALID_SHARE_URL',
+        provider: 'netease'
+      });
       expect(fetchSpy).not.toHaveBeenCalled();
     });
 
-    it('将短链请求的超时或网络异常包装为 NETWORK_ERROR，并在正常响应时解析歌曲', async () => {
+    it('逐跳 manual 重定向校验防 SSRF、自动升级 http 短链并取消响应体流', async () => {
+      const provider = new NeteaseProvider(createCredentialStore());
+      const cancelSpy = vi.fn().mockResolvedValue(undefined);
+
+      // 拦截恶意中间跳转（未发出第二跳请求即拒绝）
+      const ssrfFetch = vi.fn().mockResolvedValueOnce({
+        status: 302,
+        headers: new Headers({ location: 'http://127.0.0.1:9999/secret' }),
+        body: { cancel: cancelSpy }
+      });
+      globalThis.fetch = ssrfFetch as unknown as typeof fetch;
+      await expect(provider.resolveShare('shortlink', 'http://163cn.tv/evil')).rejects.toMatchObject({
+        name: 'ProviderError',
+        code: 'INVALID_SHARE_URL',
+        provider: 'netease'
+      });
+      expect(ssrfFetch).toHaveBeenCalledTimes(1);
+      expect(ssrfFetch).toHaveBeenCalledWith(
+        'https://163cn.tv/evil',
+        expect.objectContaining({ redirect: 'manual', signal: expect.any(AbortSignal) })
+      );
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
+
+      // 超过 5 跳重定向直接拒绝
+      const loopFetch = vi.fn().mockResolvedValue({
+        status: 302,
+        headers: new Headers({ location: 'https://163cn.tv/loop' }),
+        body: { cancel: vi.fn().mockResolvedValue(undefined) }
+      });
+      globalThis.fetch = loopFetch as unknown as typeof fetch;
+      await expect(provider.resolveShare('shortlink', 'https://163cn.tv/loop')).rejects.toMatchObject({
+        code: 'INVALID_SHARE_URL'
+      });
+      expect(loopFetch).toHaveBeenCalledTimes(5);
+    });
+
+    it('将短链请求的超时或网络异常包装为 NETWORK_ERROR，并在正常响应时解析歌曲并合并 privileges', async () => {
       const provider = new NeteaseProvider(createCredentialStore());
 
       globalThis.fetch = vi.fn().mockRejectedValue(new DOMException('The operation was aborted', 'TimeoutError')) as unknown as typeof fetch;
@@ -69,8 +126,11 @@ describe('NeteaseProvider', () => {
         provider: 'netease'
       });
 
+      const cancelOk = vi.fn().mockResolvedValue(undefined);
       const fetchOk = vi.fn().mockResolvedValue({
-        url: 'https://y.music.163.com/m/song?userid=999&id=186016'
+        status: 302,
+        headers: new Headers({ location: 'https://y.music.163.com/m/song?userid=999&id=186016' }),
+        body: { cancel: cancelOk }
       });
       globalThis.fetch = fetchOk as unknown as typeof fetch;
       ncmMocks.song_detail.mockResolvedValue({
@@ -82,10 +142,10 @@ describe('NeteaseProvider', () => {
               name: '晴天',
               ar: [{ name: '周杰伦' }],
               al: { name: '叶惠美', picUrl: 'http://p1.music.126.net/cover.jpg' },
-              dt: 269000,
-              privilege: { st: 0 }
+              dt: 269000
             }
-          ]
+          ],
+          privileges: [{ id: 186016, st: -200 }]
         }
       });
 
@@ -93,12 +153,25 @@ describe('NeteaseProvider', () => {
       expect(fetchOk).toHaveBeenCalledWith(
         'https://163cn.tv/abc123',
         expect.objectContaining({
-          redirect: 'follow',
+          redirect: 'manual',
           signal: expect.any(AbortSignal)
         })
       );
-      expect(ncmMocks.song_detail).toHaveBeenCalledWith(expect.objectContaining({ ids: '186016' }));
+      expect(cancelOk).toHaveBeenCalledTimes(1);
+      expect(ncmMocks.song_detail).toHaveBeenCalledWith(expect.objectContaining({ ids: '186016', timeout: 12_000 }));
       expect(result.track?.uid).toBe('netease:186016');
+      expect(result.track?.playable).toBe(false);
+
+      // 分享歌单映射为 isMine: false（避免将他人未收藏歌单误判为自建）
+      ncmMocks.playlist_detail.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          playlist: { id: 24381616, name: '他人分享歌单', subscribed: false, trackCount: 20 }
+        }
+      });
+      const sharedPl = await provider.resolveShare('playlist', '24381616');
+      expect(sharedPl.playlist?.isMine).toBe(false);
+      expect(sharedPl.playlist?.isLiked).toBe(false);
     });
   });
 
@@ -130,7 +203,7 @@ describe('NeteaseProvider', () => {
         expect.objectContaining({ id: '186016', level: 'standard', crypto: 'weapi' })
       );
       expect(stream).toEqual({
-        url: 'https://m7.music.126.net/demo.mp3',
+        url: 'http://m7.music.126.net/demo.mp3',
         headers: { Referer: 'https://music.163.com/' },
         isPreviewOnly: true,
         previewStartMs: 0,
@@ -139,57 +212,78 @@ describe('NeteaseProvider', () => {
       });
     });
 
-    it('当 song_url_v1 抛出 xeapi 或风控错误时自动回退到 song_url 获取可播流', async () => {
+    it('当 song_url_v1 抛出 xeapi 或网络错误时自动回退到 song_url 并保留上游 http 协议且过滤内网目标', async () => {
       const provider = new NeteaseProvider(createCredentialStore('MUSIC_U=abc; Max-Age=2147483647; Path=/; __csrf=xyz; HTTPOnly'));
       ncmMocks.song_url_v1.mockRejectedValue(new Error('xeapi public key is missing'));
-      ncmMocks.song_url.mockResolvedValueOnce({
-        status: 200,
-        body: {
-          code: 200,
-          data: [
-            {
-              url: 'http://m802.music.126.net/fallback.mp3',
-              br: 320000,
-              freeTrialInfo: null
-            }
-          ]
-        }
-      });
+      ncmMocks.song_url
+        .mockResolvedValueOnce({
+          status: 200,
+          body: { code: 200, data: [{ url: 'http://127.0.0.1/evil.mp3', br: 320000 }] }
+        })
+        .mockResolvedValueOnce({
+          status: 200,
+          body: {
+            code: 200,
+            data: [
+              {
+                url: 'http://123.125.1.1/m802.music.126.net/fallback.mp3',
+                br: 128000,
+                freeTrialInfo: null
+              }
+            ]
+          }
+        });
 
       const stream = await provider.resolveRawStream('347230');
       expect(ncmMocks.song_url).toHaveBeenCalledWith(
         expect.objectContaining({
           id: '347230',
           br: 320000,
-          cookie: 'MUSIC_U=abc; __csrf=xyz'
+          cookie: 'MUSIC_U=abc; __csrf=xyz',
+          timeout: 12_000
         })
       );
       expect(stream).toEqual({
-        url: 'https://m802.music.126.net/fallback.mp3',
+        url: 'http://123.125.1.1/m802.music.126.net/fallback.mp3',
         headers: { Referer: 'https://music.163.com/' },
         isPreviewOnly: false,
         previewStartMs: undefined,
         previewEndMs: undefined,
-        bitrate: 320000
+        bitrate: 128000
       });
     });
 
-    it('将非 Error 对象的 -460 风控拒绝正确映射为 RATE_LIMITED 并携带真实消息', async () => {
+    it('将 -460 / -462 / 403 / axios 429 映射为 RATE_LIMITED 并立即熔断，不再轰炸后续降级档位', async () => {
       const provider = new NeteaseProvider(createCredentialStore());
-      ncmMocks.song_url_v1.mockRejectedValue({
-        status: 400,
-        body: { code: -460, message: '检测到您的网络环境存在风险，请稍后再试' }
-      });
-      ncmMocks.song_url.mockRejectedValue({
+      ncmMocks.song_url_v1.mockRejectedValueOnce({
         status: 400,
         body: { code: -460, message: '检测到您的网络环境存在风险，请稍后再试' }
       });
 
-      await expect(provider.resolveRawStream('347230')).rejects.toMatchObject({
+      await expect(provider.resolveRawStream('347230', 'jymaster')).rejects.toMatchObject({
         name: 'ProviderError',
         code: 'RATE_LIMITED',
         provider: 'netease',
         message: expect.stringContaining('检测到您的网络环境存在风险')
+      });
+      expect(ncmMocks.song_url_v1).toHaveBeenCalledTimes(1);
+      expect(ncmMocks.song_url).not.toHaveBeenCalled();
+
+      // axios 封装的 429 与 -462 同样识别为 RATE_LIMITED
+      ncmMocks.song_url_v1.mockRejectedValueOnce({
+        status: 502,
+        body: { code: 502, msg: 'Request failed with status code 429' }
+      });
+      await expect(provider.resolveRawStream('347230')).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+
+      ncmMocks.song_url_v1.mockResolvedValueOnce({ status: 200, body: { code: -462, message: '需要安全验证' } });
+      await expect(provider.resolveRawStream('347230')).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+
+      // song_url 缺失 data 抛出 TypeError 时不应掩盖 UNAVAILABLE_TRACK
+      ncmMocks.song_url_v1.mockResolvedValue({ status: 200, body: { data: [{ url: null }] } });
+      ncmMocks.song_url.mockRejectedValue(new TypeError("Cannot read properties of undefined (reading 'sort')"));
+      await expect(provider.resolveRawStream('347230', 'standard')).rejects.toMatchObject({
+        code: 'UNAVAILABLE_TRACK'
       });
     });
   });
@@ -206,11 +300,402 @@ describe('NeteaseProvider', () => {
 
       ncmMocks.user_account.mockRejectedValueOnce(new Error('socket hang up'));
       const netErrStatus = await provider.getAuthStatus();
-      expect(netErrStatus).toEqual({ provider: 'netease', loggedIn: false });
+      expect(netErrStatus).toEqual({ provider: 'netease', loggedIn: false, offline: true });
 
       ncmMocks.user_account.mockResolvedValueOnce({ status: 200, body: { code: 301 } });
       const expiredStatus = await provider.getAuthStatus();
       expect(expiredStatus).toEqual({ provider: 'netease', loggedIn: false, expired: true });
+    });
+
+    it('setManualCookie 先校验再持久化、清洗 Cookie: 前缀/CRLF，且 startQrLogin/pollQrLogin 严格防御异常', async () => {
+      const store = createCredentialStore('MUSIC_U=healthy_token');
+      const provider = new NeteaseProvider(store);
+
+      expect(sanitizeNeteaseCookie('Cookie: MUSIC_U=abc\r\n__csrf=xyz; Path=/; HttpOnly')).toBe(
+        'MUSIC_U=abc; __csrf=xyz'
+      );
+
+      // 先建立健康会话并缓存 cachedUid
+      ncmMocks.user_account.mockResolvedValueOnce({
+        status: 200,
+        body: { code: 200, profile: { userId: 7, nickname: '原健康用户' } }
+      });
+      expect((await provider.getAuthStatus()).loggedIn).toBe(true);
+
+      // 缺少 MUSIC_U 直接拒绝，不覆盖既有凭证
+      await expect(provider.setManualCookie('__csrf=only')).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+      expect(store.getCookie('netease')).toBe('MUSIC_U=healthy_token');
+
+      // 校验失败时抛 AUTH_REQUIRED（避免误触发全局 AUTH_EXPIRED 强退）并保留原健康凭证与 cachedUid
+      ncmMocks.user_account.mockResolvedValueOnce({ status: 200, body: { code: 301 } });
+      await expect(provider.setManualCookie('Cookie: MUSIC_U=bad_token')).rejects.toMatchObject({
+        code: 'AUTH_REQUIRED'
+      });
+      expect(store.getCookie('netease')).toBe('MUSIC_U=healthy_token');
+
+      ncmMocks.likelist.mockResolvedValueOnce({ status: 200, body: { code: 200, ids: [101] } });
+      expect(await provider.getLikedTrackIds()).toEqual(['101']);
+      expect(ncmMocks.likelist).toHaveBeenCalledWith(expect.objectContaining({ uid: 7 }));
+
+      // 校验成功后覆盖持久化
+      ncmMocks.user_account.mockResolvedValueOnce({
+        status: 200,
+        body: { code: 200, profile: { userId: 42, nickname: '新用户' } }
+      });
+      const okStatus = await provider.setManualCookie('Cookie: MUSIC_U=new_ok\n__csrf=c1');
+      expect(okStatus.loggedIn).toBe(true);
+      expect(store.getCookie('netease')).toBe('MUSIC_U=new_ok; __csrf=c1');
+
+      // startQrLogin 携带 noCookie 不发送旧凭证
+      ncmMocks.login_qr_key.mockResolvedValueOnce({ status: 200, body: { data: { unikey: 'k1' } } });
+      ncmMocks.login_qr_create.mockResolvedValueOnce({ status: 200, body: { data: { qrimg: 'data:image/png;base64,x' } } });
+      await provider.startQrLogin();
+      expect(ncmMocks.login_qr_key.mock.calls[0][0]).not.toHaveProperty('cookie');
+      expect(ncmMocks.login_qr_create.mock.calls[0][0]).not.toHaveProperty('cookie');
+
+      // pollQrLogin 捕获上游 ReferenceError 并映射为 NETWORK_ERROR，且 803 无有效 MUSIC_U 时抛 AUTH_REQUIRED
+      ncmMocks.login_qr_check.mockRejectedValueOnce(new ReferenceError('result is not defined'));
+      await expect(provider.pollQrLogin('k1')).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+
+      ncmMocks.login_qr_check.mockResolvedValueOnce({ status: 200, body: { code: 803, cookie: '__csrf=no_music_u' } });
+      await expect(provider.pollQrLogin('k1')).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+    });
+
+    it('识别 playlist_tracks 双层包装的 301、支持游客匿名 MUSIC_A、空歌单安全与 ProviderRegistry 非法 ID 防护', async () => {
+      const provider = new NeteaseProvider(createCredentialStore('MUSIC_U=tok'));
+      ncmMocks.playlist_tracks.mockResolvedValueOnce({
+        status: 200,
+        body: { status: 200, body: { code: 301 } }
+      });
+      await expect(provider.addTrackToPlaylist('10', '20')).rejects.toMatchObject({ code: 'AUTH_EXPIRED' });
+
+      // 空歌单不触发 song_detail
+      ncmMocks.playlist_detail.mockResolvedValueOnce({
+        status: 200,
+        body: { playlist: { id: 10, trackIds: [] } }
+      });
+      expect(await provider.getPlaylistTracks('10')).toEqual([]);
+      expect(ncmMocks.song_detail).not.toHaveBeenCalled();
+
+      // 游客模式懒加载 register_anonimous 并注入 MUSIC_A
+      const guestProvider = new NeteaseProvider(createCredentialStore(''));
+      ncmMocks.register_anonimous.mockResolvedValueOnce({
+        status: 200,
+        body: { cookie: 'MUSIC_A=anon_guest_token; Path=/' }
+      });
+      ncmMocks.song_detail.mockResolvedValueOnce({
+        status: 200,
+        body: { songs: [{ id: 1, name: '歌', ar: [], al: {}, dt: 1000 }] }
+      });
+      await guestProvider.resolveShare('track', '1');
+      expect(ncmMocks.song_detail).toHaveBeenCalledWith(
+        expect.objectContaining({ cookie: 'MUSIC_A=anon_guest_token' })
+      );
+
+      // ProviderRegistry 使用 Map 防护非法平台 ID 与原型属性
+      const registry = new ProviderRegistry(provider);
+      expect(() => registry.get('qishui' as unknown as 'netease')).toThrow(ProviderError);
+      expect(() => registry.get('constructor' as unknown as 'netease')).toThrow(ProviderError);
+    });
+  });
+
+  describe('quality, like, and playlist collection', () => {
+    it('按指定 lossless 音质优先请求并在不可用时逐级回退', async () => {
+      const provider = new NeteaseProvider(createCredentialStore());
+      ncmMocks.song_url_v1
+        .mockResolvedValueOnce({ status: 200, body: { data: [{ url: null }] } })
+        .mockResolvedValueOnce({
+          status: 200,
+          body: { data: [{ url: 'https://m8.music.126.net/hq.mp3', br: 320000 }] }
+        });
+
+      const stream = await provider.resolveRawStream('999', 'lossless');
+      expect(ncmMocks.song_url_v1).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ id: '999', level: 'lossless', crypto: 'weapi' })
+      );
+      expect(ncmMocks.song_url_v1).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ id: '999', level: 'exhigh', crypto: 'weapi' })
+      );
+      expect(stream.bitrate).toBe(320000);
+    });
+
+    it('支持超清母带 jymaster 与沉浸环绕声 sky（携带 immerseType）并透传实际返回 level', async () => {
+      const provider = new NeteaseProvider(createCredentialStore());
+      ncmMocks.song_url_v1
+        .mockResolvedValueOnce({ status: 200, body: { data: [{ url: null }] } })
+        .mockResolvedValueOnce({
+          status: 200,
+          body: { data: [{ url: 'https://m8.music.126.net/hires.flac', br: 1750000, level: 'hires' }] }
+        });
+
+      const masterStream = await provider.resolveRawStream('888', 'jymaster');
+      expect(ncmMocks.song_url_v1).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ id: '888', level: 'jymaster', crypto: 'weapi' })
+      );
+      expect(ncmMocks.song_url_v1).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ id: '888', level: 'hires', crypto: 'weapi' })
+      );
+      expect(masterStream.quality).toBe('hires');
+
+      ncmMocks.song_url_v1.mockResolvedValueOnce({
+        status: 200,
+        body: { data: [{ url: 'https://m8.music.126.net/sky.flac', br: 999000, level: 'sky' }] }
+      });
+      const skyStream = await provider.resolveRawStream('888', 'sky');
+      expect(ncmMocks.song_url_v1).toHaveBeenNthCalledWith(
+        3,
+        expect.objectContaining({ id: '888', level: 'sky', immerseType: 'c51', crypto: 'weapi' })
+      );
+      expect(skyStream.quality).toBe('sky');
+    });
+
+    it('toggleLikeTrack 正确以字符串布尔传参并支持收藏歌曲到歌单', async () => {
+      const provider = new NeteaseProvider(createCredentialStore('MUSIC_U=token'));
+      ncmMocks.like.mockResolvedValueOnce({ status: 200, body: { code: 200 } });
+      ncmMocks.like.mockResolvedValueOnce({ status: 200, body: { code: 200 } });
+      ncmMocks.playlist_tracks.mockResolvedValueOnce({ status: 200, body: { body: { code: 200 } } });
+
+      expect(await provider.toggleLikeTrack('123', true)).toBe(true);
+      expect(ncmMocks.like).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ id: '123', like: 'true' })
+      );
+      expect(await provider.toggleLikeTrack('123', false)).toBe(false);
+      expect(ncmMocks.like).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ id: '123', like: 'false' })
+      );
+
+      expect(await provider.addTrackToPlaylist('pl-1', '123')).toBe(true);
+      expect(ncmMocks.playlist_tracks).toHaveBeenCalledWith(
+        expect.objectContaining({ op: 'add', pid: 'pl-1', tracks: '123' })
+      );
+    });
+
+    it('vivid 档位跳过浏览器无法解码的 av3a/vivid 流并回退至可播高品音源', async () => {
+      const provider = new NeteaseProvider(createCredentialStore());
+      ncmMocks.song_url_v1.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          data: [
+            {
+              url: 'https://m8.music.126.net/jyeffect.flac',
+              type: 'flac',
+              encodeType: 'flac',
+              br: 1411000,
+              level: 'jyeffect'
+            }
+          ]
+        }
+      });
+
+      const stream = await provider.resolveRawStream('411921901', 'vivid');
+      expect(ncmMocks.song_url_v1).toHaveBeenCalledTimes(1);
+      expect(ncmMocks.song_url_v1).toHaveBeenCalledWith(
+        expect.objectContaining({ id: '411921901', level: 'jyeffect', crypto: 'weapi' })
+      );
+      expect(stream.quality).toBe('jyeffect');
+      expect(stream.url).toBe('https://m8.music.126.net/jyeffect.flac');
+    });
+
+    it('过滤返回中不受 Chromium 支持的编码格式（av3a / ec-3 / ac3 / alac）并自动降级', async () => {
+      const provider = new NeteaseProvider(createCredentialStore());
+      ncmMocks.song_url_v1
+        .mockResolvedValueOnce({
+          status: 200,
+          body: {
+            data: [
+              {
+                url: 'https://m8.music.126.net/spatial.mp4',
+                type: 'mp4',
+                encodeType: 'av3a',
+                br: 1200000,
+                level: 'sky'
+              }
+            ]
+          }
+        })
+        .mockResolvedValueOnce({
+          status: 200,
+          body: {
+            data: [
+              {
+                url: 'https://m8.music.126.net/dolby.m4a',
+                type: 'm4a',
+                encodeType: 'ec-3',
+                br: 768000,
+                level: 'jyeffect'
+              }
+            ]
+          }
+        })
+        .mockResolvedValueOnce({
+          status: 200,
+          body: {
+            data: [
+              {
+                url: 'https://m8.music.126.net/sq.flac',
+                type: 'flac',
+                encodeType: 'flac',
+                br: 921000,
+                level: 'lossless'
+              }
+            ]
+          }
+        });
+
+      const stream = await provider.resolveRawStream('411921901', 'sky');
+      expect(stream.quality).toBe('lossless');
+      expect(stream.url).toBe('https://m8.music.126.net/sq.flac');
+    });
+  });
+
+  describe('getHomeDiscover', () => {
+    it('已登录时优先拉取网易云每日推荐歌曲与推荐歌单并去重补齐', async () => {
+      const provider = new NeteaseProvider(createCredentialStore('MUSIC_U=token'));
+      ncmMocks.recommend_songs.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          data: {
+            dailySongs: [
+              {
+                id: 101,
+                name: '日推歌曲一',
+                ar: [{ name: '歌手A' }],
+                al: { name: '专辑A', picUrl: 'http://p1.music.126.net/a.jpg' },
+                dt: 210000
+              }
+            ]
+          }
+        }
+      });
+      ncmMocks.recommend_resource.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          recommend: [
+            { id: 1001, name: '专属推荐歌单', picUrl: 'http://p1.music.126.net/p1.jpg', playcount: 120000 }
+          ]
+        }
+      });
+      ncmMocks.personalized.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          result: [
+            { id: 1001, name: '专属推荐歌单(重复)', picUrl: 'http://p1.music.126.net/p1.jpg', playCount: 120000 },
+            { id: 1002, name: '公开推荐歌单', picUrl: 'http://p1.music.126.net/p2.jpg', playCount: 88000 }
+          ]
+        }
+      });
+      ncmMocks.top_playlist.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          playlists: [
+            { id: 2001, name: '精选好歌单', coverImgUrl: 'http://p1.music.126.net/c1.jpg', playCount: 540000 }
+          ]
+        }
+      });
+
+      const discover = await provider.getHomeDiscover();
+      expect(discover.dailyIsPersonalized).toBe(true);
+      expect(discover.dailyTracks).toHaveLength(1);
+      expect(discover.dailyTracks[0].uid).toBe('netease:101');
+      expect(discover.recommendPlaylists.map((p) => p.id)).toEqual(['1001', '1002']);
+      expect(discover.curatedPlaylists.map((p) => p.id)).toEqual(['2001']);
+    });
+
+    it('未登录时自动走公开新歌推荐、推荐歌单与精选歌单兜底', async () => {
+      const provider = new NeteaseProvider(createCredentialStore(''));
+      ncmMocks.personalized_newsong.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          result: [
+            {
+              id: 301,
+              name: '新歌一',
+              picUrl: 'http://p1.music.126.net/n1.jpg',
+              song: { id: 301, name: '新歌一', artists: [{ name: '歌手B' }], album: { name: '新专' }, duration: 190000 }
+            }
+          ]
+        }
+      });
+      ncmMocks.personalized.mockResolvedValueOnce({
+        status: 200,
+        body: { code: 200, result: [{ id: 401, name: '游客推荐', picUrl: 'http://p1.music.126.net/g1.jpg' }] }
+      });
+      ncmMocks.top_playlist.mockRejectedValueOnce(new Error('network error'));
+      ncmMocks.top_playlist_highquality.mockResolvedValueOnce({
+        status: 200,
+        body: { code: 200, playlists: [{ id: 501, name: '精品兜底歌单', coverImgUrl: 'http://p1.music.126.net/h1.jpg' }] }
+      });
+
+      const discover = await provider.getHomeDiscover();
+      expect(ncmMocks.recommend_songs).not.toHaveBeenCalled();
+      expect(discover.dailyIsPersonalized).toBe(false);
+      expect(discover.dailyTracks[0].uid).toBe('netease:301');
+      expect(discover.recommendPlaylists[0].id).toBe('401');
+      expect(discover.curatedPlaylists[0].id).toBe('501');
+    });
+
+    it('已登录态下 recommend_songs 返回 301 时上抛 AUTH_EXPIRED 而非静默吞掉', async () => {
+      const provider = new NeteaseProvider(createCredentialStore('MUSIC_U=expired_tok'));
+      ncmMocks.recommend_songs.mockResolvedValueOnce({ status: 200, body: { code: 301 } });
+      ncmMocks.recommend_resource.mockResolvedValueOnce({ status: 200, body: { code: 200, recommend: [] } });
+      ncmMocks.personalized.mockResolvedValueOnce({ status: 200, body: { code: 200, result: [] } });
+      ncmMocks.top_playlist.mockResolvedValueOnce({ status: 200, body: { code: 200, playlists: [] } });
+
+      await expect(provider.getHomeDiscover()).rejects.toMatchObject({
+        name: 'ProviderError',
+        code: 'AUTH_EXPIRED',
+        provider: 'netease'
+      });
+    });
+
+    it('通过 vip_info 准确识别黑胶 SVIP，过期或无 redplus 时回退 VIP', async () => {
+      const now = 2_000_000_000_000;
+      expect(
+        resolveNeteaseVipLabel(
+          { vipType: 11 },
+          { userId: 1 },
+          { data: { redplus: { vipCode: 220, expireTime: now + 86_400_000 }, associator: { vipCode: 100, expireTime: now + 86_400_000 } } },
+          now
+        )
+      ).toBe('SVIP');
+
+      expect(
+        resolveNeteaseVipLabel(
+          { vipType: 11 },
+          { userId: 1 },
+          { data: { redplus: { vipCode: 0, expireTime: now - 1000 }, associator: { vipCode: 100, expireTime: now + 86_400_000 } } },
+          now
+        )
+      ).toBe('VIP');
+
+      const provider = new NeteaseProvider(createCredentialStore('MUSIC_U=svip_tok'));
+      ncmMocks.user_account.mockResolvedValueOnce({
+        status: 200,
+        body: { code: 200, account: { vipType: 11 }, profile: { userId: 9527, nickname: 'bu_luu' } }
+      });
+      ncmMocks.vip_info.mockResolvedValueOnce({
+        status: 200,
+        body: { code: 200, data: { redplus: { vipCode: 220, expireTime: Date.now() + 86_400_000 } } }
+      });
+
+      const status = await provider.getAuthStatus();
+      expect(status).toMatchObject({
+        provider: 'netease',
+        loggedIn: true,
+        nickname: 'bu_luu',
+        vipLabel: 'SVIP'
+      });
     });
   });
 });

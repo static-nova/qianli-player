@@ -3,6 +3,37 @@ import { defineConfig, externalizeDepsPlugin } from 'electron-vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
+/** 生产构建注入到 out/renderer/index.html 的 CSP Meta（file:// 场景下生效；不含 Meta 忽略的 frame-ancestors）。 */
+export const PROD_META_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' https: data: blob:",
+  'media-src http://127.0.0.1:*',
+  "connect-src 'self' https:",
+  "object-src 'none'",
+  "base-uri 'none'"
+].join('; ');
+
+export function createProdCspPlugin() {
+  return {
+    name: 'qianli-inject-prod-csp',
+    apply: 'build' as const,
+    transformIndexHtml() {
+      return [
+        {
+          tag: 'meta',
+          attrs: {
+            'http-equiv': 'Content-Security-Policy',
+            content: PROD_META_CSP
+          },
+          injectTo: 'head-prepend' as const
+        }
+      ];
+    }
+  };
+}
+
 export default defineConfig({
   main: {
     plugins: [externalizeDepsPlugin()],
@@ -28,6 +59,6 @@ export default defineConfig({
         '@renderer': resolve('src/renderer')
       }
     },
-    plugins: [react(), tailwindcss()]
+    plugins: [react(), tailwindcss(), createProdCspPlugin()]
   }
 });

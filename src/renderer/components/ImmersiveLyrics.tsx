@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ChevronDown,
+  AlignLeft,
+  Copy,
+  Heart,
+  Languages,
   ListMusic,
   Loader2,
   Minus,
-  Moon,
   Music2,
   Pause,
   Play,
@@ -14,12 +16,22 @@ import {
   SkipBack,
   SkipForward,
   Square,
-  Sun,
+  Trash2,
   X
 } from 'lucide-react';
-import { findActiveLyricIndex } from '@shared/lyrics';
+import { findActiveLyricIndex, getInterludeState } from '@shared/lyrics';
+import type { LyricAlign, LyricFontSize, UnifiedTrack } from '@shared/types';
+import { useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
+import { useActiveQueue } from '@renderer/stores/use-active-queue';
 import { useUiStore } from '@renderer/stores/ui-store';
+import { QualityPicker } from './QualityPicker';
+import { VolumeSlider } from './VolumeSlider';
+import { CrossfadeImage } from './CrossfadeImage';
+import { usePresence } from '@renderer/utils/use-presence';
+
+const CLOSE_DURATION_MS = 290;
+const QUEUE_PANE_CLOSE_MS = 320;
 
 function formatTime(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '00:00';
@@ -29,49 +41,38 @@ function formatTime(ms: number): string {
   return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
 }
 
-export function ImmersiveLyrics() {
-  const lyricsOpen = useUiStore((s) => s.lyricsOpen);
-  const setLyricsOpen = useUiStore((s) => s.setLyricsOpen);
-  const setQueueOpen = useUiStore((s) => s.setQueueOpen);
-  const theme = useUiStore((s) => s.theme);
-  const toggleTheme = useUiStore((s) => s.toggleTheme);
-  const ambientColors = useUiStore((s) => s.ambientColors);
+interface ImmersiveProgressBarProps {
+  currentTrack: UnifiedTrack;
+  isDark: boolean;
+  onDraggingChange: (draggingMs: number | null) => void;
+}
 
-  const queue = usePlayerStore((s) => s.queue);
-  const currentIndex = usePlayerStore((s) => s.currentIndex);
-  const isPlaying = usePlayerStore((s) => s.isPlaying);
-  const isLoadingStream = usePlayerStore((s) => s.isLoadingStream);
+/** 独立订阅 currentTimeMs 的进度条子组件，避免 4-10Hz timeupdate 触发整页重渲染 */
+const ImmersiveProgressBar = memo(function ImmersiveProgressBar({
+  currentTrack,
+  isDark,
+  onDraggingChange
+}: ImmersiveProgressBarProps) {
   const currentTimeMs = usePlayerStore((s) => s.currentTimeMs);
   const durationMs = usePlayerStore((s) => s.durationMs);
-  const playMode = usePlayerStore((s) => s.playMode);
-  const isPreviewOnly = usePlayerStore((s) => s.isPreviewOnly);
-  const lyrics = usePlayerStore((s) => s.lyrics);
-
-  const togglePlay = usePlayerStore((s) => s.togglePlay);
-  const nextTrack = usePlayerStore((s) => s.nextTrack);
-  const prevTrack = usePlayerStore((s) => s.prevTrack);
   const seek = usePlayerStore((s) => s.seek);
-  const cyclePlayMode = usePlayerStore((s) => s.cyclePlayMode);
 
   const [draggingMs, setDraggingMs] = useState<number | null>(null);
-  const [brokenCoverUid, setBrokenCoverUid] = useState<string | null>(null);
+  const [showRemainingTime, setShowRemainingTime] = useState(true);
   const isPointerDraggingRef = useRef(false);
   const latestDragMsRef = useRef<number | null>(null);
-  const lineRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const userScrollingRef = useRef(false);
-  const scrollResumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const currentTrack = currentIndex >= 0 ? queue[currentIndex] : null;
-  const activeLyricIndex = useMemo(
-    () => findActiveLyricIndex(lyrics, draggingMs ?? currentTimeMs),
-    [lyrics, draggingMs, currentTimeMs]
-  );
 
   useEffect(() => {
     isPointerDraggingRef.current = false;
     latestDragMsRef.current = null;
     setDraggingMs(null);
-  }, [currentTrack?.uid]);
+    onDraggingChange(null);
+  }, [currentTrack.uid, onDraggingChange]);
+
+  const effectiveTimeMs = draggingMs ?? currentTimeMs;
+  const effectiveDuration = durationMs > 0 ? durationMs : currentTrack.durationMs || 1;
+  const progressPct = Math.min(100, Math.max(0, (effectiveTimeMs / effectiveDuration) * 100));
+  const remainingMs = Math.max(0, effectiveDuration - effectiveTimeMs);
 
   const commitDrag = (fallbackVal: number) => {
     if (!isPointerDraggingRef.current) return;
@@ -79,20 +80,283 @@ export function ImmersiveLyrics() {
     const target = latestDragMsRef.current ?? fallbackVal;
     latestDragMsRef.current = null;
     setDraggingMs(null);
+    onDraggingChange(null);
     seek(target);
   };
 
-  useEffect(() => {
-    userScrollingRef.current = false;
-  }, [currentTrack?.uid, lyricsOpen]);
+  return (
+    <div
+      data-dragging={draggingMs !== null ? 'true' : 'false'}
+      className="am-capsule-bar w-full mt-3.5 xl:mt-5 space-y-1.5"
+    >
+      <div className="relative h-4 flex items-center">
+        <div
+          className="am-capsule-track pointer-events-none relative w-full h-[5px] rounded-full overflow-hidden transition-all duration-200"
+          style={{
+            background: isDark ? 'rgba(255,255,255,0.20)' : 'rgba(15,23,42,0.14)'
+          }}
+        >
+          <div
+            className={`h-full rounded-full ${draggingMs === null ? 'transition-[width] duration-150 ease-linear' : ''}`}
+            style={{
+              width: `${progressPct}%`,
+              background: 'var(--text-primary)'
+            }}
+          />
+        </div>
+        <input
+          type="range"
+          min={0}
+          max={effectiveDuration}
+          step={200}
+          value={Math.min(effectiveTimeMs, effectiveDuration)}
+          aria-label="播放进度"
+          onPointerDown={(e) => {
+            isPointerDraggingRef.current = true;
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // 忽略合成事件不支持 pointer capture
+            }
+          }}
+          onChange={(e) => {
+            const val = Number(e.target.value);
+            if (isPointerDraggingRef.current) {
+              latestDragMsRef.current = val;
+              setDraggingMs(val);
+              onDraggingChange(val);
+            } else {
+              seek(val);
+            }
+          }}
+          onPointerUp={(e) => {
+            try {
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              }
+            } catch {
+              // 忽略释放异常
+            }
+            commitDrag(Number(e.currentTarget.value));
+          }}
+          onLostPointerCapture={(e) => {
+            commitDrag(Number(e.currentTarget.value));
+          }}
+          onPointerCancel={() => {
+            isPointerDraggingRef.current = false;
+            latestDragMsRef.current = null;
+            setDraggingMs(null);
+            onDraggingChange(null);
+          }}
+          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+        />
+      </div>
+
+      <div
+        className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 pt-0.5 text-[11px] font-medium tabular-nums"
+        style={{ color: 'var(--text-muted)' }}
+      >
+        <span className="justify-self-start">{formatTime(effectiveTimeMs)}</span>
+        <div className="justify-self-center">
+          <QualityPicker isDark={isDark} align="center" variant="apple-badge" />
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowRemainingTime((v) => !v)}
+          title="点击切换剩余时长 / 总时长"
+          className="qianli-press justify-self-end hover:opacity-90 cursor-pointer"
+        >
+          {showRemainingTime ? `-${formatTime(remainingMs)}` : formatTime(effectiveDuration)}
+        </button>
+      </div>
+    </div>
+  );
+});
+
+interface ImmersiveLyricsStageProps {
+  trackUid: string;
+  isDark: boolean;
+  showTranslation: boolean;
+  showRomanization: boolean;
+  lyricFontSize: LyricFontSize;
+  lyricAlign: LyricAlign;
+  lyricBlur: boolean;
+  lyricsQueueOpen: boolean;
+  draggingMs: number | null;
+}
+
+const LYRIC_SIZE_CLASSES: Record<
+  LyricFontSize,
+  { main: string; trans: string; roma: string }
+> = {
+  sm: {
+    main: 'text-[clamp(24px,2.3vw,36px)]',
+    trans: 'text-[clamp(14.5px,1.15vw,18.5px)]',
+    roma: 'text-[clamp(12px,0.95vw,15px)]'
+  },
+  md: {
+    main: 'text-[clamp(29px,2.85vw,45px)]',
+    trans: 'text-[clamp(16px,1.35vw,21.5px)]',
+    roma: 'text-[clamp(13px,1.05vw,16.5px)]'
+  },
+  lg: {
+    main: 'text-[clamp(34px,3.35vw,54px)]',
+    trans: 'text-[clamp(18px,1.52vw,24.5px)]',
+    roma: 'text-[clamp(14px,1.15vw,18px)]'
+  }
+};
+
+/**
+ * 仅在当前歌词行或间奏状态变化时重渲染的歌词舞台：
+ * 通过标量 selector（`${activeIdx}:${interludePosition}`）将 4-10Hz timeupdate 折叠为换句级渲染
+ */
+const ImmersiveLyricsStage = memo(function ImmersiveLyricsStage({
+  trackUid,
+  isDark,
+  showTranslation,
+  showRomanization,
+  lyricFontSize,
+  lyricAlign,
+  lyricBlur,
+  lyricsQueueOpen,
+  draggingMs
+}: ImmersiveLyricsStageProps) {
+  const lyrics = usePlayerStore((s) => s.lyrics);
+  const isPreviewOnly = usePlayerStore((s) => s.isPreviewOnly);
+  const previewStartMs = usePlayerStore((s) => s.previewStartMs);
+  const seek = usePlayerStore((s) => s.seek);
+
+  // 仅订阅折叠后的歌词行索引与间奏状态标量，避免每次 timeupdate 触发全量重渲染
+  const playbackSyncKey = usePlayerStore((s) => {
+    const offset = s.isPreviewOnly && s.previewStartMs > 0 ? s.previewStartMs : 0;
+    const lyricTimeMs = offset + s.currentTimeMs;
+    const idx = findActiveLyricIndex(s.lyrics, lyricTimeMs);
+    const inter = getInterludeState(s.lyrics, idx, lyricTimeMs);
+    return `${idx}:${inter.active ? inter.position : 'none'}`;
+  });
+
+  const { activeLyricIndex, interludePosition } = useMemo(() => {
+    if (draggingMs !== null) {
+      const offset = isPreviewOnly && previewStartMs > 0 ? previewStartMs : 0;
+      const lyricTimeMs = offset + draggingMs;
+      const idx = findActiveLyricIndex(lyrics, lyricTimeMs);
+      const inter = getInterludeState(lyrics, idx, lyricTimeMs);
+      return {
+        activeLyricIndex: idx,
+        interludePosition: inter.active ? inter.position : ('none' as const)
+      };
+    }
+    const [rawIdx, rawPos] = playbackSyncKey.split(':');
+    return {
+      activeLyricIndex: Number(rawIdx),
+      interludePosition: (rawPos as 'intro' | 'gap' | 'none') || 'none'
+    };
+  }, [draggingMs, isPreviewOnly, previewStartMs, lyrics, playbackSyncKey]);
+
+  const [isManualScrolling, setIsManualScrolling] = useState(false);
+  const [isInstantSnap, setIsInstantSnap] = useState(true);
+  const [cameraY, setCameraY] = useState(0);
+  const [cascadeDirection, setCascadeDirection] = useState<1 | -1>(1);
+  const [layoutVersion, setLayoutVersion] = useState(0);
+
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const flowRef = useRef<HTMLDivElement | null>(null);
+  const introDotsRef = useRef<HTMLDivElement | null>(null);
+  const lineRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const lineRefSettersRef = useRef<Array<(el: HTMLDivElement | null) => void>>([]);
+  const prevActiveIdxRef = useRef(-1);
+  const cameraYRef = useRef(0);
+  const isInstantSnapRef = useRef(true);
+  const scrollResumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // 歌词切换时截断过期行引用，避免旧曲目更长歌词槽位残留
+  lineRefs.current.length = lyrics.length;
+  const getLineRefSetter = useCallback((idx: number) => {
+    if (!lineRefSettersRef.current[idx]) {
+      lineRefSettersRef.current[idx] = (el: HTMLDivElement | null) => {
+        lineRefs.current[idx] = el;
+      };
+    }
+    return lineRefSettersRef.current[idx];
+  }, []);
 
   useEffect(() => {
-    if (!lyricsOpen || activeLyricIndex < 0 || userScrollingRef.current) return;
-    const el = lineRefs.current[activeLyricIndex];
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setIsManualScrolling(false);
+    isInstantSnapRef.current = true;
+    setIsInstantSnap(true);
+    prevActiveIdxRef.current = activeLyricIndex;
+    if (scrollResumeTimerRef.current) {
+      clearTimeout(scrollResumeTimerRef.current);
+      scrollResumeTimerRef.current = null;
     }
-  }, [activeLyricIndex, lyricsOpen]);
+  }, [trackUid]);
+
+  const hasLyrics = lyrics.length > 0;
+
+  // 监听窗口/歌词容器尺寸变化（含 lyrics 异步加载后首次挂载 viewport/flow）
+  useEffect(() => {
+    if (!hasLyrics) return;
+    const vp = viewportRef.current;
+    const flow = flowRef.current;
+    if (!vp || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      setLayoutVersion((v) => v + 1);
+    });
+    observer.observe(vp);
+    if (flow) observer.observe(flow);
+    return () => observer.disconnect();
+  }, [hasLyrics]);
+
+  const computeTargetCameraY = useCallback((): number => {
+    const vp = viewportRef.current;
+    if (!vp) return 0;
+    const vpHeight = vp.clientHeight;
+    if (vpHeight <= 0) return 0;
+
+    if (activeLyricIndex < 0) {
+      const firstTarget = introDotsRef.current ?? lineRefs.current[0];
+      if (!firstTarget) return 0;
+      return Math.max(0, firstTarget.offsetTop - vpHeight * 0.35 + firstTarget.offsetHeight / 2);
+    }
+
+    const row = lineRefs.current[activeLyricIndex];
+    if (!row) return 0;
+    return Math.max(0, row.offsetTop - vpHeight * 0.35 + row.offsetHeight / 2);
+  }, [activeLyricIndex]);
+
+  useLayoutEffect(() => {
+    if (isManualScrolling) return;
+
+    const prevIdx = prevActiveIdxRef.current;
+    if (activeLyricIndex !== prevIdx) {
+      setCascadeDirection(activeLyricIndex >= prevIdx ? 1 : -1);
+      prevActiveIdxRef.current = activeLyricIndex;
+    }
+
+    const nextY = computeTargetCameraY();
+    cameraYRef.current = nextY;
+    setCameraY(nextY);
+
+    if (isInstantSnapRef.current) {
+      const raf = window.requestAnimationFrame(() => {
+        isInstantSnapRef.current = false;
+        setIsInstantSnap(false);
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+    return undefined;
+  }, [
+    activeLyricIndex,
+    interludePosition,
+    isManualScrolling,
+    showTranslation,
+    showRomanization,
+    lyricFontSize,
+    lyricAlign,
+    lyrics.length,
+    layoutVersion,
+    computeTargetCameraY
+  ]);
 
   useEffect(() => {
     return () => {
@@ -100,132 +364,734 @@ export function ImmersiveLyrics() {
     };
   }, []);
 
-  if (!lyricsOpen || !currentTrack) return null;
+  const handleWheelScroll = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (lyrics.length === 0) return;
+    const vp = viewportRef.current;
+    const flow = flowRef.current;
+    if (!vp || !flow) return;
 
-  const effectiveDuration = durationMs > 0 ? durationMs : currentTrack.durationMs || 1;
-  const displayTimeMs = draggingMs ?? currentTimeMs;
-  const progressPct = Math.min(100, Math.max(0, (displayTimeMs / effectiveDuration) * 100));
-  const isNetease = currentTrack.provider === 'netease';
-  const showCover = Boolean(currentTrack.coverUrl) && brokenCoverUid !== currentTrack.uid;
+    const maxY = Math.max(0, flow.scrollHeight - vp.clientHeight);
+    const nextY = Math.min(maxY, Math.max(0, cameraYRef.current + e.deltaY * 0.85));
+    cameraYRef.current = nextY;
+    setCameraY(nextY);
+    setIsManualScrolling(true);
+    isInstantSnapRef.current = false;
+    setIsInstantSnap(false);
 
-  const handleManualScroll = () => {
-    userScrollingRef.current = true;
     if (scrollResumeTimerRef.current) clearTimeout(scrollResumeTimerRef.current);
     scrollResumeTimerRef.current = setTimeout(() => {
-      userScrollingRef.current = false;
-    }, 3000);
+      setIsManualScrolling(false);
+    }, 2800);
   };
+
+  const handleJumpToLine = (timeMs: number, idx: number) => {
+    if (scrollResumeTimerRef.current) {
+      clearTimeout(scrollResumeTimerRef.current);
+      scrollResumeTimerRef.current = null;
+    }
+    setCascadeDirection(idx >= activeLyricIndex ? 1 : -1);
+    setIsManualScrolling(false);
+    isInstantSnapRef.current = false;
+    setIsInstantSnap(false);
+    const targetMs = isPreviewOnly && previewStartMs > 0 ? Math.max(0, timeMs - previewStartMs) : timeMs;
+    seek(targetMs);
+  };
+
+  const isCentered = lyricAlign === 'center';
+  const sizeClasses = LYRIC_SIZE_CLASSES[lyricFontSize];
+  const inkBase = isDark ? '#ffffff' : '#101522';
+  const inkSub = isDark ? 'rgba(255, 255, 255, 0.84)' : 'rgba(16, 21, 34, 0.72)';
+  const inkRoma = isDark ? 'rgba(255, 255, 255, 0.66)' : 'rgba(16, 21, 34, 0.56)';
+
+  const interludeDots = (
+    <div
+      className={`flex items-center gap-3 px-4 py-3 ${isCentered ? 'justify-center' : ''}`}
+      aria-label="间奏律动"
+    >
+      <span
+        className="am-interlude-dot-1 w-[11px] h-[11px] rounded-full"
+        style={{
+          background: inkBase,
+          boxShadow: isDark ? '0 0 14px rgba(255, 255, 255, 0.45)' : 'none'
+        }}
+      />
+      <span
+        className="am-interlude-dot-2 w-[11px] h-[11px] rounded-full"
+        style={{
+          background: inkBase,
+          boxShadow: isDark ? '0 0 14px rgba(255, 255, 255, 0.45)' : 'none'
+        }}
+      />
+      <span
+        className="am-interlude-dot-3 w-[11px] h-[11px] rounded-full"
+        style={{
+          background: inkBase,
+          boxShadow: isDark ? '0 0 14px rgba(255, 255, 255, 0.45)' : 'none'
+        }}
+      />
+    </div>
+  );
 
   return (
     <div
-      className="fixed inset-0 z-40 flex flex-col overflow-hidden backdrop-blur-3xl animate-lyrics-enter"
-      style={{ background: 'var(--overlay-bg)' }}
+      data-pane="lyrics"
+      data-active={lyricsQueueOpen ? 'false' : 'true'}
+      aria-hidden={lyricsQueueOpen}
+      className="am-stage-pane am-lyrics-font absolute inset-0 flex flex-col justify-center overflow-hidden"
     >
-      {/* 封面主色双氛围光晕 */}
-      <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+      {lyrics.length === 0 ? (
+        <div className={`${isCentered ? 'text-center px-6' : 'text-left pl-6'} space-y-2.5`}>
+          <p
+            className="text-[28px] font-extrabold tracking-[-0.02em]"
+            style={{ color: inkSub }}
+          >
+            纯音乐，静享旋律
+          </p>
+          <p className="text-[14px] font-medium" style={{ color: inkRoma }}>
+            当前曲目暂无同步歌词
+          </p>
+        </div>
+      ) : (
         <div
-          className="ambient-orb-a absolute -top-[15%] -left-[8%] w-[560px] h-[560px] rounded-full blur-[120px]"
+          ref={viewportRef}
+          onWheel={handleWheelScroll}
+          className={`lyrics-mask relative h-full overflow-hidden select-none ${
+            isManualScrolling ? 'am-manual-mode' : ''
+          } ${isInstantSnap ? 'am-instant-mode' : ''}`}
+        >
+          <div ref={flowRef} className="relative px-2 lg:px-5 py-[36vh] space-y-6 xl:space-y-7">
+            {/* 前奏三点呼吸律动 */}
+            {interludePosition === 'intro' && (
+              <div
+                ref={introDotsRef}
+                data-near="true"
+                className="am-cascade-row"
+                style={{
+                  transform: `translate3d(0, ${-cameraY}px, 0)`,
+                  transitionDelay: '0ms'
+                }}
+              >
+                {interludeDots}
+              </div>
+            )}
+
+            {lyrics.map((line, idx) => {
+              const isActive = idx === activeLyricIndex;
+              const delta = activeLyricIndex >= 0 ? idx - activeLyricIndex : idx + 1;
+              const dist = Math.abs(delta);
+              const passed = activeLyricIndex >= 0 && delta < 0;
+              const nearViewport = isManualScrolling || dist <= 9;
+
+              let delayMs = 0;
+              if (!isManualScrolling && !isInstantSnap && nearViewport) {
+                if (cascadeDirection === 1) {
+                  delayMs =
+                    delta < 0
+                      ? Math.min(80, Math.abs(delta) * 18)
+                      : Math.min(300, Math.round(delta * 38 + Math.max(0, delta - 1) * 6));
+                } else {
+                  delayMs =
+                    delta > 0
+                      ? Math.min(80, delta * 18)
+                      : Math.min(300, Math.round(Math.abs(delta) * 38 + Math.max(0, Math.abs(delta) - 1) * 6));
+                }
+              }
+
+              const blurPx =
+                !lyricBlur || !nearViewport || isActive || isManualScrolling
+                  ? 0
+                  : passed
+                    ? dist === 1
+                      ? 1.35
+                      : dist === 2
+                        ? 2.35
+                        : 3.4
+                    : dist === 1
+                      ? 0.75
+                      : dist === 2
+                        ? 1.65
+                        : dist === 3
+                          ? 2.5
+                          : 3.35;
+
+              const opacity = isActive
+                ? 1
+                : isManualScrolling
+                  ? 0.80
+                  : !nearViewport
+                    ? 0
+                    : passed
+                      ? dist === 1
+                        ? 0.25
+                        : dist === 2
+                          ? 0.16
+                          : 0.10
+                      : dist === 1
+                        ? 0.48
+                        : dist === 2
+                          ? 0.34
+                          : dist === 3
+                            ? 0.22
+                            : 0.14;
+
+              const scaleVal = isActive ? 1.032 : isManualScrolling ? 0.98 : dist === 1 ? 0.965 : 0.945;
+
+              return (
+                <div
+                  key={`${line.timeMs}-${idx}`}
+                  ref={getLineRefSetter(idx)}
+                  data-near={nearViewport ? 'true' : 'false'}
+                  data-active={isActive ? 'true' : 'false'}
+                  className="am-cascade-row rounded-2xl"
+                  style={{
+                    transformOrigin: isCentered ? 'center center' : 'left center',
+                    transform: `translate3d(0, ${-cameraY}px, 0) scale(${scaleVal})`,
+                    transitionDelay: `${delayMs}ms, 0ms, 0ms, 0ms`,
+                    opacity,
+                    filter: blurPx > 0 ? `blur(${blurPx}px)` : 'none'
+                  }}
+                >
+                  <button
+                    type="button"
+                    tabIndex={lyricsQueueOpen ? -1 : 0}
+                    onClick={() => handleJumpToLine(line.timeMs, idx)}
+                    className={`qianli-press block w-full rounded-2xl px-4 py-2 cursor-pointer ${
+                      isCentered ? 'text-center' : 'text-left'
+                    }`}
+                    style={{ color: inkBase }}
+                  >
+                    <div
+                      className={`am-lyric-text ${sizeClasses.main} font-extrabold leading-[1.18] tracking-[-0.028em] text-pretty`}
+                      style={{
+                        textShadow:
+                          isActive && isDark
+                            ? '0 0 28px rgba(255, 255, 255, 0.24), 0 4px 18px rgba(0, 0, 0, 0.24)'
+                            : isActive
+                              ? '0 2px 16px rgba(15, 23, 42, 0.08)'
+                              : 'none'
+                      }}
+                    >
+                      {line.text}
+                    </div>
+                    {showRomanization && line.romanization && (
+                      <div
+                        className={`am-lyric-text ${sizeClasses.roma} mt-1.5 font-medium tracking-[0.01em] leading-snug text-pretty`}
+                        style={{
+                          color: inkRoma,
+                          opacity: isActive ? 0.86 : 0.68
+                        }}
+                      >
+                        {line.romanization}
+                      </div>
+                    )}
+                    {showTranslation && line.translation && (
+                      <div
+                        className={`am-lyric-text ${sizeClasses.trans} mt-2 font-semibold tracking-[-0.012em] leading-[1.32] text-pretty`}
+                        style={{
+                          color: inkSub,
+                          opacity: isActive ? 0.90 : 0.74
+                        }}
+                      >
+                        {line.translation}
+                      </div>
+                    )}
+                  </button>
+
+                  {/* 长间奏三点呼吸律动 */}
+                  {isActive && interludePosition === 'gap' && interludeDots}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
+
+interface ImmersiveQueuePaneProps {
+  isDark: boolean;
+  active: boolean;
+  onCloseQueue: () => void;
+}
+
+/** 按需挂载并在关闭时完整播完退场景深过渡的沉浸页播放列表 */
+const ImmersiveQueuePane = memo(function ImmersiveQueuePane({
+  isDark,
+  active,
+  onCloseQueue
+}: ImmersiveQueuePaneProps) {
+  const { activeProvider, items: queueItems, currentIndex } = useActiveQueue();
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const playIndex = usePlayerStore((s) => s.playIndex);
+  const removeFromQueue = usePlayerStore((s) => s.removeFromQueue);
+  const clearQueue = usePlayerStore((s) => s.clearQueue);
+
+  const queueListRef = useRef<HTMLDivElement | null>(null);
+  const activeQueueItemRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const container = queueListRef.current;
+    const item = activeQueueItemRef.current;
+    if (!container || !item) return;
+    const targetTop = item.offsetTop - (container.clientHeight - item.clientHeight) / 2;
+    container.scrollTo({ top: Math.max(0, targetTop), behavior: 'auto' });
+  }, [currentIndex]);
+
+  return (
+    <div
+      data-pane="queue"
+      data-active={active ? 'true' : 'false'}
+      className="am-stage-pane absolute inset-0 py-4 px-2 lg:px-4 flex flex-col justify-center"
+    >
+      <div
+        className="w-full h-full max-h-[min(82vh,760px)] rounded-3xl flex flex-col overflow-hidden backdrop-blur-2xl"
+        style={{
+          background: isDark ? 'rgba(255, 255, 255, 0.065)' : 'rgba(255, 255, 255, 0.60)',
+          border: isDark
+            ? '1px solid rgba(255, 255, 255, 0.12)'
+            : '1px solid rgba(255, 255, 255, 0.85)',
+          boxShadow: isDark
+            ? '0 22px 54px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.10)'
+            : '0 18px 44px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.92)'
+        }}
+      >
+        {/* 列表头部 */}
+        <div
+          className="px-5 py-4 flex items-center justify-between gap-3 shrink-0"
+          style={{ borderBottom: '1px solid var(--divider)' }}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h2
+              className="text-[16px] font-bold tracking-tight"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              播放列表
+            </h2>
+            <span
+              className="text-[11px] px-2 py-0.5 rounded-full font-medium tabular-nums"
+              style={{ background: 'var(--pill-bg)', color: 'var(--text-secondary)' }}
+            >
+              {queueItems.length}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {queueItems.length > 0 && (
+              <button
+                type="button"
+                onClick={() => clearQueue(activeProvider ?? undefined)}
+                title="清空当前播放列表"
+                className="qianli-press qianli-ripple h-7 px-2.5 rounded-full text-[11.5px] inline-flex items-center gap-1 acrylic-hover cursor-pointer"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>清空</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onCloseQueue}
+              title="返回歌词视图"
+              className="qianli-press qianli-ripple h-7 px-3 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              style={{
+                background: 'var(--pill-bg)',
+                color: 'var(--text-primary)'
+              }}
+            >
+              <AlignLeft className="w-3.5 h-3.5" />
+              <span>歌词</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 曲目列表 */}
+        <div
+          ref={queueListRef}
+          className="relative flex-1 min-h-0 overflow-y-auto thin-scroll p-2.5 space-y-1"
+        >
+          {queueItems.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-center px-6">
+              <Music2
+                className="w-8 h-8 opacity-30 mb-2.5"
+                style={{ color: 'var(--text-secondary)' }}
+              />
+              <p className="text-[13.5px]" style={{ color: 'var(--text-secondary)' }}>
+                当前播放列表为空
+              </p>
+            </div>
+          ) : (
+            queueItems.map(({ track, queueIndex }, displayIdx) => {
+              const isCurrent = queueIndex === currentIndex;
+              return (
+                <div
+                  key={track.uid}
+                  ref={isCurrent ? activeQueueItemRef : null}
+                  role="button"
+                  tabIndex={0}
+                  data-current={isCurrent ? 'true' : 'false'}
+                  onClick={() => void playIndex(queueIndex)}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      void playIndex(queueIndex);
+                    }
+                  }}
+                  className="qianli-press-row qianli-ripple group px-3 py-2 rounded-2xl flex items-center gap-3 cursor-pointer"
+                  style={{
+                    ['--row-active-bg' as string]: isDark
+                      ? 'rgba(255, 255, 255, 0.12)'
+                      : 'rgba(255, 255, 255, 0.78)',
+                    ['--row-hover-bg' as string]: isDark
+                      ? 'rgba(255, 255, 255, 0.06)'
+                      : 'rgba(255, 255, 255, 0.45)'
+                  }}
+                >
+                  {/* 序号或封面缩略图 + 正在播放律动覆盖 */}
+                  <div
+                    className="relative w-10 h-10 rounded-xl overflow-hidden shrink-0 flex items-center justify-center"
+                    style={{
+                      background: 'var(--surface-2)',
+                      border: '1px solid var(--divider)'
+                    }}
+                  >
+                    {track.coverUrl ? (
+                      <img
+                        src={track.coverUrl}
+                        alt=""
+                        loading="lazy"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <span
+                        className="text-[11px] tabular-nums"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {displayIdx + 1}
+                      </span>
+                    )}
+                    {isCurrent && (
+                      <div className="absolute inset-0 bg-black/45 flex items-center justify-center">
+                        {isPlaying ? (
+                          <div className="flex items-end gap-[2.5px] h-3.5">
+                            <span className="w-[2.5px] h-full rounded-full bg-white eq-bar-1" />
+                            <span className="w-[2.5px] h-full rounded-full bg-white eq-bar-2" />
+                            <span className="w-[2.5px] h-full rounded-full bg-white eq-bar-3" />
+                          </div>
+                        ) : (
+                          <Play className="w-3.5 h-3.5 fill-current text-white ml-0.5" />
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 曲名与歌手 */}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className="text-[13px] font-semibold truncate"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {track.title}
+                      </span>
+                      {track.isPreviewOnly && (
+                        <span
+                          className="text-[9.5px] px-1.5 py-[1px] rounded font-medium shrink-0"
+                          style={{
+                            background: 'var(--badge-preview-bg)',
+                            color: 'var(--badge-preview-text)'
+                          }}
+                        >
+                          试听
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      className="text-[11.5px] truncate mt-0.5"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {track.artists.join(' / ') || '未知歌手'}
+                    </div>
+                  </div>
+
+                  {/* 时长与移除按钮 */}
+                  <span
+                    className="text-[11px] tabular-nums shrink-0 group-hover:hidden"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {formatTime(track.durationMs)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      removeFromQueue(track.uid);
+                    }}
+                    title="从列表移除"
+                    aria-label={`从列表移除 ${track.title}`}
+                    className="qianli-press-icon qianli-ripple w-7 h-7 rounded-lg hidden group-hover:flex items-center justify-center acrylic-hover shrink-0 cursor-pointer"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+});
+
+/** 记忆化沉浸歌词主体：收起仅切换外层 data-state，避免关闭首帧触发歌词行与封面树同步重渲染 */
+const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
+  const lyricsQueueOpen = useUiStore((s) => s.lyricsQueueOpen);
+  const setLyricsOpen = useUiStore((s) => s.setLyricsOpen);
+  const setLyricsQueueOpen = useUiStore((s) => s.setLyricsQueueOpen);
+  const theme = useUiStore((s) => s.theme);
+  const ambientColors = useUiStore((s) => s.ambientColors);
+  const settings = useUiStore((s) => s.settings);
+  const windowMaximized = useUiStore((s) => s.windowMaximized);
+  const windowFocused = useUiStore((s) => s.windowFocused);
+  const updateSettings = useUiStore((s) => s.updateSettings);
+
+  const likedIds = useLibraryStore((s) => s.likedIds);
+  const likingTrackUid = useLibraryStore((s) => s.likingTrackUid);
+  const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
+
+  const currentTrack = usePlayerStore((s) =>
+    s.currentIndex >= 0 ? s.queue[s.currentIndex] ?? null : null
+  );
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const isLoadingStream = usePlayerStore((s) => s.isLoadingStream);
+  const volume = usePlayerStore((s) => s.volume);
+  const playMode = usePlayerStore((s) => s.playMode);
+  const isPreviewOnly = usePlayerStore((s) => s.isPreviewOnly);
+  const hasTranslations = usePlayerStore((s) => s.lyrics.some((line) => Boolean(line.translation)));
+  const hasRomanizations = usePlayerStore((s) => s.lyrics.some((line) => Boolean(line.romanization)));
+
+  const togglePlay = usePlayerStore((s) => s.togglePlay);
+  const nextTrack = usePlayerStore((s) => s.nextTrack);
+  const prevTrack = usePlayerStore((s) => s.prevTrack);
+  const setVolume = usePlayerStore((s) => s.setVolume);
+  const cyclePlayMode = usePlayerStore((s) => s.cyclePlayMode);
+
+  const [brokenCoverUid, setBrokenCoverUid] = useState<string | null>(null);
+  const [draggingMs, setDraggingMs] = useState<number | null>(null);
+  const queuePresence = usePresence(lyricsQueueOpen, QUEUE_PANE_CLOSE_MS);
+
+  const handleCloseQueue = useCallback(() => setLyricsQueueOpen(false), [setLyricsQueueOpen]);
+
+  if (!currentTrack) return null;
+
+  const isDark = theme === 'dark';
+  const showCover = Boolean(currentTrack.coverUrl) && brokenCoverUid !== currentTrack.uid;
+
+  const isLiked = (likedIds[currentTrack.provider] ?? []).includes(currentTrack.id);
+  const isLiking = likingTrackUid === currentTrack.uid;
+
+  const playModeTitle =
+    playMode === 'list'
+      ? '列表顺序循环'
+      : playMode === 'shuffle'
+        ? '随机播放'
+        : '单曲循环';
+
+  return (
+    <>
+      {/* Apple Music 风格多层高饱和液体封面流光画布（独立合成层 + 切歌双层叠化，消除硬切与卡顿） */}
+      <div className="am-fluid-canvas pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+        {/* 全幅封面基底色彩浸润层，切歌平滑叠化 */}
+        {showCover && (
+          <CrossfadeImage
+            src={currentTrack.coverUrl}
+            alt=""
+            durationMs={680}
+            className="absolute inset-0 w-full h-full scale-[1.48] blur-[110px] saturate-[2.1] transition-opacity duration-700"
+            style={{
+              opacity: settings.ambientGlow
+                ? isDark
+                  ? 0.58
+                  : 0.34
+                : isDark
+                  ? 0.32
+                  : 0.22
+            }}
+          />
+        )}
+        {settings.ambientGlow && (
+          <>
+            {showCover && (
+              <>
+                <CrossfadeImage
+                  src={currentTrack.coverUrl}
+                  alt=""
+                  durationMs={760}
+                  className="am-cover-mesh-a absolute -top-[22%] -left-[16%] w-[96%] h-[96%] blur-[88px] saturate-[2.25] transition-opacity duration-700"
+                  style={{
+                    opacity: isDark ? 0.62 : 0.36,
+                    mixBlendMode: isDark ? 'screen' : 'soft-light'
+                  }}
+                />
+                <CrossfadeImage
+                  src={currentTrack.coverUrl}
+                  alt=""
+                  durationMs={760}
+                  className="am-cover-mesh-b absolute -bottom-[24%] -right-[16%] w-[94%] h-[94%] blur-[96px] saturate-[2.15] transition-opacity duration-700"
+                  style={{
+                    opacity: isDark ? 0.52 : 0.32,
+                    mixBlendMode: isDark ? 'soft-light' : 'multiply'
+                  }}
+                />
+                <CrossfadeImage
+                  src={currentTrack.coverUrl}
+                  alt=""
+                  durationMs={760}
+                  className="am-cover-mesh-c absolute top-[10%] left-[26%] w-[72%] h-[72%] blur-[108px] saturate-[2.0] transition-opacity duration-700"
+                  style={{
+                    opacity: isDark ? 0.34 : 0.22,
+                    mixBlendMode: isDark ? 'soft-light' : 'soft-light'
+                  }}
+                />
+              </>
+            )}
+            <div
+              className="am-fluid-orb-a absolute -top-[22%] -left-[10%] w-[640px] h-[640px] rounded-full blur-[130px] transition-colors duration-1000"
+              style={{
+                background: ambientColors[0],
+                opacity: isDark ? 0.42 : 0.26
+              }}
+            />
+            <div
+              className="am-fluid-orb-b absolute -bottom-[24%] -right-[8%] w-[680px] h-[680px] rounded-full blur-[140px] transition-colors duration-1000"
+              style={{
+                background: ambientColors[1],
+                opacity: isDark ? 0.38 : 0.24
+              }}
+            />
+            <div
+              className="am-fluid-orb-c absolute top-[22%] left-[38%] w-[480px] h-[480px] rounded-full blur-[130px] transition-colors duration-1000"
+              style={{
+                background: `linear-gradient(135deg, ${ambientColors[0]}, ${ambientColors[1]})`,
+                opacity: isDark ? 0.24 : 0.16
+              }}
+            />
+          </>
+        )}
+        {/* 自适应对比度暗角与右侧歌词阅读柔幕：保证多彩流体背景上的歌词高可读性 */}
+        <div
+          className="absolute inset-0"
           style={{
-            background: ambientColors[0],
-            opacity: theme === 'dark' ? 0.28 : 0.24
+            background: isDark
+              ? 'linear-gradient(108deg, rgba(6, 9, 16, 0.26) 0%, rgba(6, 9, 16, 0.40) 48%, rgba(5, 8, 15, 0.54) 100%)'
+              : 'linear-gradient(108deg, rgba(255, 255, 255, 0.44) 0%, rgba(246, 249, 254, 0.58) 50%, rgba(240, 245, 252, 0.68) 100%)'
           }}
         />
         <div
-          className="ambient-orb-b absolute -bottom-[18%] -right-[6%] w-[580px] h-[580px] rounded-full blur-[130px]"
+          className="absolute inset-0"
           style={{
-            background: ambientColors[1],
-            opacity: theme === 'dark' ? 0.26 : 0.22
+            background: isDark
+              ? 'radial-gradient(ellipse 85% 80% at 24% 48%, rgba(255, 255, 255, 0.04) 0%, rgba(4, 6, 12, 0.34) 100%)'
+              : 'radial-gradient(ellipse 85% 80% at 24% 48%, rgba(255, 255, 255, 0.16) 0%, rgba(232, 238, 248, 0.36) 100%)'
           }}
         />
         <div className="acrylic-noise absolute inset-0" />
       </div>
 
-      {/* 顶部返回与主题/窗口控制栏 */}
-      <header className="h-[44px] shrink-0 pl-4 pr-0 flex items-center justify-between app-drag relative z-10">
+      {/* 顶部栏：居中下拉横条（方案 B）+ 右侧窗口控制 */}
+      <header className="h-[48px] shrink-0 pl-5 pr-0 flex items-center justify-end app-drag relative z-20">
         <button
           type="button"
           onClick={() => setLyricsOpen(false)}
-          className="app-no-drag h-8 px-3 rounded-xl inline-flex items-center gap-1.5 text-[12.5px] transition-colors hover:opacity-90 cursor-pointer"
-          style={{
-            background: 'var(--surface-1)',
-            color: 'var(--text-primary)',
-            border: '1px solid var(--divider)'
-          }}
+          title="收起沉浸歌词"
+          aria-label="收起沉浸歌词"
+          className="am-grabber-btn app-no-drag absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 px-7 py-3 flex items-center justify-center cursor-pointer focus:outline-none"
         >
-          <ChevronDown className="w-4 h-4" />
-          <span>返回主界面</span>
+          <span className="am-grabber-bar block w-[42px] h-[4px] rounded-full" />
+          <span
+            className="am-grabber-hint pointer-events-none absolute top-[28px] text-[10.5px] font-medium tracking-wider whitespace-nowrap"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            收起
+          </span>
         </button>
 
-        <div className="flex items-center h-full app-no-drag">
-          <button
-            type="button"
-            onClick={toggleTheme}
-            title={theme === 'dark' ? '切换浅色冰透模式' : '切换暗夜磨砂模式'}
-            className="h-7 px-2.5 mr-2 rounded-lg flex items-center gap-1.5 text-[11px] transition-colors cursor-pointer"
-            style={{
-              background: 'var(--surface-1)',
-              color: 'var(--text-secondary)',
-              border: '1px solid var(--divider)'
-            }}
-          >
-            {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            <span>{theme === 'dark' ? '冰透' : '暗夜'}</span>
-          </button>
-
+        <div
+          className={`flex items-center h-full app-no-drag transition-opacity duration-200 ${
+            windowFocused ? 'opacity-100' : 'opacity-65'
+          }`}
+        >
           <button
             type="button"
             onClick={() => void window.qianliAPI.minimizeWindow()}
             aria-label="最小化"
-            className="w-[46px] h-[44px] flex items-center justify-center transition-colors acrylic-hover cursor-pointer"
-            style={{ color: 'var(--text-secondary)' }}
+            className="qianli-press-win qianli-ripple w-[46px] h-[48px] flex items-center justify-center acrylic-hover text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus:outline-none cursor-pointer"
           >
             <Minus className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={() => void window.qianliAPI.toggleMaximizeWindow()}
-            aria-label="最大化或还原"
-            className="w-[46px] h-[44px] flex items-center justify-center transition-colors acrylic-hover cursor-pointer"
-            style={{ color: 'var(--text-secondary)' }}
+            title={windowMaximized ? '还原窗口' : '最大化'}
+            aria-label={windowMaximized ? '还原窗口' : '最大化'}
+            className="qianli-press-win qianli-ripple w-[46px] h-[48px] flex items-center justify-center acrylic-hover text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus:outline-none cursor-pointer"
           >
-            <Square className="w-3 h-3" />
+            {windowMaximized ? (
+              <Copy className="w-3 h-3 -scale-x-100" />
+            ) : (
+              <Square className="w-3 h-3" />
+            )}
           </button>
           <button
             type="button"
             onClick={() => void window.qianliAPI.closeWindow()}
-            aria-label="隐藏到系统托盘"
-            className="w-[46px] h-[44px] flex items-center justify-center transition-colors hover:bg-rose-500/85 hover:text-white cursor-pointer"
-            style={{ color: 'var(--text-secondary)' }}
+            aria-label={settings.closeAction === 'quit' ? '退出浅璃' : '隐藏到系统托盘'}
+            className="qianli-press-win qianli-ripple w-[46px] h-[48px] flex items-center justify-center text-[var(--text-secondary)] hover:bg-rose-500/85 hover:text-white active:bg-rose-600/90 focus:outline-none cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
       </header>
 
-      {/* 主体左右双栏 */}
-      <div className="flex-1 min-h-0 w-full max-w-[1220px] mx-auto px-10 pb-8 pt-2 flex items-center gap-12 relative z-10">
-        {/* 左侧：大封面 + 元数据 + 极简播控 */}
-        <div className="w-[360px] shrink-0 flex flex-col items-center">
-          <div className="relative">
+      {/* 主体：大窗/小窗统一的高饱满左右双栏比例 */}
+      <div className="flex-1 min-h-0 w-full max-w-[1640px] mx-auto px-[clamp(32px,5.5vw,104px)] pb-5 xl:pb-8 pt-1 flex items-center gap-[clamp(44px,6vw,116px)] relative z-10">
+        {/* 左侧：封面与播控 */}
+        <div className="w-[clamp(260px,min(33vw,44vh),470px)] shrink-0 flex flex-col">
+          {/* 专辑封面：播放 1.0 / 暂停 0.90 苹果式弹性缩放 */}
+          <div className="relative w-full">
             <div
-              className="pointer-events-none absolute -inset-4 rounded-[36px] blur-2xl opacity-35"
+              className="pointer-events-none absolute inset-4 rounded-[34px] blur-3xl transition-opacity duration-700"
               style={{
-                background: `linear-gradient(135deg, ${ambientColors[0]}, ${ambientColors[1]})`
+                background: `linear-gradient(135deg, ${ambientColors[0]}, ${ambientColors[1]})`,
+                opacity: isPlaying ? (isDark ? 0.54 : 0.34) : 0.16
               }}
             />
             <div
-              className="relative w-[276px] h-[276px] rounded-3xl overflow-hidden flex items-center justify-center shadow-2xl"
+              className="am-cover-spring relative w-full aspect-square rounded-[22px] overflow-hidden flex items-center justify-center"
               style={{
                 background: 'var(--surface-2)',
-                border: '1px solid var(--border-subtle)'
+                border: isDark
+                  ? '1px solid rgba(255, 255, 255, 0.16)'
+                  : '1px solid rgba(255, 255, 255, 0.92)',
+                transform: isPlaying ? 'scale(1)' : 'scale(0.88)',
+                boxShadow: isPlaying
+                  ? isDark
+                    ? `0 30px 70px rgba(0, 0, 0, 0.56), 0 12px 36px ${ambientColors[0]}33, inset 0 1px 0 rgba(255, 255, 255, 0.22)`
+                    : `0 26px 56px rgba(15, 23, 42, 0.18), 0 10px 28px ${ambientColors[0]}26`
+                  : isDark
+                    ? '0 14px 32px rgba(0, 0, 0, 0.34)'
+                    : '0 12px 26px rgba(15, 23, 42, 0.10)'
               }}
             >
               {showCover ? (
-                <img
+                <CrossfadeImage
                   src={currentTrack.coverUrl}
                   alt={currentTrack.title}
+                  durationMs={460}
                   onError={() => setBrokenCoverUid(currentTrack.uid)}
-                  className="w-full h-full object-cover"
+                  className="relative w-full h-full"
                 />
               ) : (
                 <Music2 className="w-16 h-16 opacity-40" style={{ color: 'var(--text-secondary)' }} />
@@ -233,114 +1099,73 @@ export function ImmersiveLyrics() {
             </div>
           </div>
 
-          <div className="w-full text-center mt-6 space-y-1.5 px-2">
-            <div className="flex items-center justify-center gap-1.5">
-              <span
-                className="text-[10.5px] px-2 py-0.5 rounded-full font-medium"
+          {/* 左对齐歌曲信息 + 喜欢 */}
+          <div className="relative w-full mt-4 xl:mt-6 flex items-start justify-between gap-2.5">
+            <div key={currentTrack.uid} className="am-track-meta-enter min-w-0 flex-1">
+              <div className="flex items-center gap-2 min-w-0">
+                <h1
+                  className="text-[clamp(20px,1.72vw,28px)] font-bold tracking-[-0.025em] leading-snug truncate"
+                  style={{ color: isDark ? '#ffffff' : 'var(--text-primary)' }}
+                >
+                  {currentTrack.title}
+                </h1>
+                {isPreviewOnly && (
+                  <span
+                    className="text-[10px] px-1.5 py-[1px] rounded-full font-medium shrink-0"
+                    style={{
+                      background: 'var(--badge-preview-bg)',
+                      color: 'var(--badge-preview-text)'
+                    }}
+                  >
+                    试听
+                  </span>
+                )}
+              </div>
+              <p
+                className="text-[clamp(13.5px,1.02vw,17px)] font-medium tracking-[-0.01em] truncate mt-0.5"
+                style={{ color: isDark ? 'rgba(255, 255, 255, 0.68)' : 'var(--text-secondary)' }}
+              >
+                {currentTrack.artists.join(' / ') || '未知歌手'}
+              </p>
+            </div>
+
+            <div className="flex items-center shrink-0 pt-0.5">
+              <button
+                type="button"
+                disabled={isLiking}
+                onClick={() => void toggleLikeTrack(currentTrack)}
+                title={isLiked ? '取消喜欢' : '添加到我喜欢的音乐'}
+                aria-label={isLiked ? '取消喜欢' : '添加到我喜欢的音乐'}
+                aria-pressed={isLiked}
+                className="qianli-press-icon qianli-ripple w-8 h-8 rounded-full flex items-center justify-center acrylic-hover disabled:opacity-50 cursor-pointer"
                 style={{
-                  background: isNetease ? 'var(--badge-netease-bg)' : 'var(--badge-qishui-bg)',
-                  color: isNetease ? 'var(--badge-netease-text)' : 'var(--badge-qishui-text)'
+                  color: isLiked ? (isDark ? '#fb7185' : '#e11d48') : 'var(--text-secondary)'
                 }}
               >
-                {isNetease ? '网易云音乐' : '汽水音乐'}
-              </span>
-              {isPreviewOnly && (
-                <span
-                  className="text-[10.5px] px-2 py-0.5 rounded-full font-medium"
-                  style={{
-                    background: 'var(--badge-preview-bg)',
-                    color: 'var(--badge-preview-text)'
-                  }}
-                >
-                  试听片段
-                </span>
-              )}
-            </div>
-
-            <h1
-              className="text-[20px] font-semibold tracking-tight truncate"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              {currentTrack.title}
-            </h1>
-            <p className="text-[13px] truncate" style={{ color: 'var(--text-secondary)' }}>
-              {currentTrack.artists.join(' / ') || '未知歌手'}
-              {currentTrack.album ? ` · ${currentTrack.album}` : ''}
-            </p>
-          </div>
-
-          {/* 细线进度拖动条 */}
-          <div className="range-group w-full mt-6 space-y-1">
-            <div className="relative h-4 flex items-center">
-              <div
-                className="pointer-events-none absolute left-0 top-1/2 -translate-y-1/2 h-[3px] rounded-full"
-                style={{
-                  width: `${progressPct}%`,
-                  background: 'var(--text-primary)'
-                }}
-              />
-              <input
-                type="range"
-                min={0}
-                max={effectiveDuration}
-                step={200}
-                value={Math.min(displayTimeMs, effectiveDuration)}
-                aria-label="播放进度"
-                onPointerDown={(e) => {
-                  isPointerDraggingRef.current = true;
-                  try {
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                  } catch {
-                    // 忽略合成事件不支持 pointer capture
-                  }
-                }}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  if (isPointerDraggingRef.current) {
-                    latestDragMsRef.current = val;
-                    setDraggingMs(val);
-                  } else {
-                    seek(val);
-                  }
-                }}
-                onPointerUp={(e) => {
-                  try {
-                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                      e.currentTarget.releasePointerCapture(e.pointerId);
-                    }
-                  } catch {
-                    // 忽略释放异常
-                  }
-                  commitDrag(Number(e.currentTarget.value));
-                }}
-                onLostPointerCapture={(e) => {
-                  commitDrag(Number(e.currentTarget.value));
-                }}
-                onPointerCancel={() => {
-                  isPointerDraggingRef.current = false;
-                  latestDragMsRef.current = null;
-                  setDraggingMs(null);
-                }}
-                className="acrylic-range w-full relative z-10"
-              />
-            </div>
-
-            <div
-              className="flex items-center justify-between text-[11px] tabular-nums"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              <span>{formatTime(displayTimeMs)}</span>
-              <span>{formatTime(effectiveDuration)}</span>
+                <Heart
+                  className={`w-4 h-4 transition-transform ${
+                    isLiked ? 'fill-current scale-105 qianli-heart-pop' : ''
+                  }`}
+                />
+              </button>
             </div>
           </div>
+
+          {/* 隔离 currentTimeMs 订阅的胶囊进度条 */}
+          <ImmersiveProgressBar
+            currentTrack={currentTrack}
+            isDark={isDark}
+            onDraggingChange={setDraggingMs}
+          />
 
           {/* 极简播控 */}
-          <div className="flex items-center justify-center gap-5 mt-4">
+          <div className="flex items-center justify-between mt-3.5 xl:mt-4 px-1">
             <button
               type="button"
               onClick={cyclePlayMode}
-              title="切换播放模式"
-              className="w-8 h-8 rounded-lg flex items-center justify-center acrylic-hover transition-colors cursor-pointer"
+              title={playModeTitle}
+              aria-label={playModeTitle}
+              className="qianli-press-icon qianli-ripple w-9 h-9 rounded-full flex items-center justify-center acrylic-hover cursor-pointer"
               style={{ color: 'var(--text-secondary)' }}
             >
               {playMode === 'shuffle' ? (
@@ -356,7 +1181,8 @@ export function ImmersiveLyrics() {
               type="button"
               onClick={() => void prevTrack()}
               title="上一首"
-              className="w-9 h-9 rounded-xl flex items-center justify-center acrylic-hover transition-colors cursor-pointer"
+              aria-label="上一首"
+              className="qianli-press-icon qianli-ripple w-10 h-10 rounded-full flex items-center justify-center acrylic-hover cursor-pointer"
               style={{ color: 'var(--text-primary)' }}
             >
               <SkipBack className="w-5 h-5 fill-current" />
@@ -366,18 +1192,20 @@ export function ImmersiveLyrics() {
               type="button"
               onClick={togglePlay}
               title={isPlaying ? '暂停' : '播放'}
-              className="w-12 h-12 rounded-full flex items-center justify-center transition-transform active:scale-95 shadow-lg cursor-pointer"
+              aria-label={isPlaying ? '暂停' : '播放'}
+              data-ripple="accent"
+              className="qianli-press-icon qianli-ripple w-[50px] h-[50px] xl:w-[58px] xl:h-[58px] rounded-full flex items-center justify-center hover:scale-[1.04] shadow-xl cursor-pointer"
               style={{
                 background: 'var(--accent-btn-bg)',
                 color: 'var(--accent-btn-text)'
               }}
             >
               {isLoadingStream ? (
-                <Loader2 className="w-5 h-5 animate-spin" />
+                <Loader2 className="w-5 h-5 xl:w-6 xl:h-6 animate-spin" />
               ) : isPlaying ? (
-                <Pause className="w-5 h-5 fill-current" />
+                <Pause className="w-5 h-5 xl:w-6 xl:h-6 fill-current" />
               ) : (
-                <Play className="w-5 h-5 fill-current ml-0.5" />
+                <Play className="w-5 h-5 xl:w-6 xl:h-6 fill-current ml-0.5" />
               )}
             </button>
 
@@ -385,7 +1213,8 @@ export function ImmersiveLyrics() {
               type="button"
               onClick={() => void nextTrack()}
               title="下一首"
-              className="w-9 h-9 rounded-xl flex items-center justify-center acrylic-hover transition-colors cursor-pointer"
+              aria-label="下一首"
+              className="qianli-press-icon qianli-ripple w-10 h-10 rounded-full flex items-center justify-center acrylic-hover cursor-pointer"
               style={{ color: 'var(--text-primary)' }}
             >
               <SkipForward className="w-5 h-5 fill-current" />
@@ -393,89 +1222,144 @@ export function ImmersiveLyrics() {
 
             <button
               type="button"
-              onClick={() => {
-                setLyricsOpen(false);
-                setQueueOpen(true);
+              onClick={() => setLyricsQueueOpen(!lyricsQueueOpen)}
+              title={lyricsQueueOpen ? '返回歌词' : '展开播放列表'}
+              aria-label={lyricsQueueOpen ? '返回歌词' : '展开播放列表'}
+              aria-pressed={lyricsQueueOpen}
+              className="qianli-press-icon qianli-ripple w-9 h-9 rounded-full flex items-center justify-center acrylic-hover cursor-pointer"
+              style={{
+                background: lyricsQueueOpen ? 'var(--pill-active-bg)' : 'transparent',
+                color: lyricsQueueOpen ? 'var(--pill-active-text)' : 'var(--text-secondary)'
               }}
-              title="查看混排队列"
-              className="w-8 h-8 rounded-lg flex items-center justify-center acrylic-hover transition-colors cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}
             >
               <ListMusic className="w-4 h-4" />
             </button>
           </div>
+
+          {/* 底部极简音量条 */}
+          <VolumeSlider
+            volume={volume}
+            isDark={isDark}
+            onChange={setVolume}
+            className="w-full mt-3.5 xl:mt-5 gap-2.5 px-1"
+            trackHeightClass="h-[4px]"
+            showMaxIcon
+            muteButtonClassName="w-6 h-6 rounded-full"
+            muteIconClassName="w-3.5 h-3.5"
+            muteIconColor="var(--text-muted)"
+          />
         </div>
 
-        {/* 右侧：自动居中同步歌词滚动区 */}
-        <div className="flex-1 min-w-0 h-full flex flex-col justify-center overflow-hidden">
-          {lyrics.length === 0 ? (
-            <div className="text-center space-y-2">
-              <p className="text-[18px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                纯音乐或暂无同步歌词
-              </p>
-              <p className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
-                静享当下流光旋律
-              </p>
-            </div>
-          ) : (
-            <div
-              onWheel={handleManualScroll}
-              onTouchMove={handleManualScroll}
-              className="lyrics-mask h-full overflow-y-auto thin-scroll px-6 py-[36vh] space-y-5"
-            >
-              {lyrics.map((line, idx) => {
-                const isActive = idx === activeLyricIndex;
-                const dist = activeLyricIndex >= 0 ? Math.abs(idx - activeLyricIndex) : 2;
-                const blurPx = isActive ? 0 : dist === 1 ? 0.6 : 1.3;
-                const opacity = isActive ? 1 : dist === 1 ? 0.56 : 0.34;
-
-                return (
-                  <button
-                    key={`${line.timeMs}-${idx}`}
-                    ref={(el) => {
-                      lineRefs.current[idx] = el;
-                    }}
-                    type="button"
-                    onClick={() => {
-                      userScrollingRef.current = false;
-                      seek(line.timeMs);
-                    }}
-                    className="lyric-line-transition block w-full text-left rounded-xl px-3 py-1.5 hover:!opacity-95 hover:!blur-none cursor-pointer"
-                    style={{
-                      opacity,
-                      filter: blurPx > 0 ? `blur(${blurPx}px)` : 'none',
-                      transform: isActive ? 'scale(1.02)' : 'scale(1)',
-                      transformOrigin: 'left center',
-                      color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)'
-                    }}
-                  >
-                    <div
-                      className={
-                        isActive
-                          ? 'text-[25px] font-semibold leading-snug tracking-tight'
-                          : 'text-[19px] font-medium leading-snug'
-                      }
-                    >
-                      {line.text}
-                    </div>
-                    {line.translation && (
-                      <div
-                        className={
-                          isActive
-                            ? 'text-[14.5px] mt-1 font-normal opacity-80'
-                            : 'text-[13px] mt-1 font-normal opacity-75'
-                        }
-                      >
-                        {line.translation}
-                      </div>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+        {/* 右侧：双态舞台（波浪级联歌词 ↔ 按需挂载的播放列表） */}
+        <div className="flex-1 min-w-0 h-full relative overflow-hidden">
+          <ImmersiveLyricsStage
+            trackUid={currentTrack.uid}
+            isDark={isDark}
+            showTranslation={settings.lyricShowTranslation}
+            showRomanization={settings.lyricShowRomanization}
+            lyricFontSize={settings.lyricFontSize}
+            lyricAlign={settings.lyricAlign}
+            lyricBlur={settings.lyricBlur}
+            lyricsQueueOpen={lyricsQueueOpen}
+            draggingMs={draggingMs}
+          />
+          {queuePresence.rendered && (
+            <ImmersiveQueuePane
+              isDark={isDark}
+              active={queuePresence.visible}
+              onCloseQueue={handleCloseQueue}
+            />
           )}
         </div>
       </div>
+
+      {/* 歌词罗马音与翻译快捷开关：独立轻置右下角，双向同步至设置中心 */}
+      {!lyricsQueueOpen && (hasTranslations || hasRomanizations) && (
+        <div className="fixed bottom-5 right-6 z-20 flex items-center gap-2">
+          {hasRomanizations && (
+            <button
+              type="button"
+              onClick={() =>
+                updateSettings({ lyricShowRomanization: !settings.lyricShowRomanization })
+              }
+              title={settings.lyricShowRomanization ? '隐藏罗马音' : '显示罗马音'}
+              aria-label={settings.lyricShowRomanization ? '隐藏罗马音' : '显示罗马音'}
+              aria-pressed={settings.lyricShowRomanization}
+              className="qianli-press qianli-ripple h-8 px-3 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium backdrop-blur-xl cursor-pointer"
+              style={{
+                background: settings.lyricShowRomanization
+                  ? isDark
+                    ? 'rgba(255, 255, 255, 0.14)'
+                    : 'rgba(15, 23, 42, 0.10)'
+                  : isDark
+                    ? 'rgba(255, 255, 255, 0.06)'
+                    : 'rgba(255, 255, 255, 0.50)',
+                color: settings.lyricShowRomanization ? 'var(--text-primary)' : 'var(--text-muted)',
+                border: '1px solid var(--divider)',
+                opacity: settings.lyricShowRomanization ? 0.88 : 0.68
+              }}
+            >
+              <span>音</span>
+            </button>
+          )}
+          {hasTranslations && (
+            <button
+              type="button"
+              onClick={() =>
+                updateSettings({ lyricShowTranslation: !settings.lyricShowTranslation })
+              }
+              title={settings.lyricShowTranslation ? '隐藏歌词翻译' : '显示歌词翻译'}
+              aria-label={settings.lyricShowTranslation ? '隐藏歌词翻译' : '显示歌词翻译'}
+              aria-pressed={settings.lyricShowTranslation}
+              className="qianli-press qianli-ripple h-8 px-3 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium backdrop-blur-xl cursor-pointer"
+              style={{
+                background: settings.lyricShowTranslation
+                  ? isDark
+                    ? 'rgba(255, 255, 255, 0.14)'
+                    : 'rgba(15, 23, 42, 0.10)'
+                  : isDark
+                    ? 'rgba(255, 255, 255, 0.06)'
+                    : 'rgba(255, 255, 255, 0.50)',
+                color: settings.lyricShowTranslation ? 'var(--text-primary)' : 'var(--text-muted)',
+                border: '1px solid var(--divider)',
+                opacity: settings.lyricShowTranslation ? 0.88 : 0.68
+              }}
+            >
+              <Languages className="w-3.5 h-3.5" />
+              <span>译</span>
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
+});
+
+/** 轻量外层挂载门控：关闭态零订阅 currentTimeMs / queue / lyrics，收起仅切外层 data-state 零主体重渲染 */
+export function ImmersiveLyrics() {
+  const lyricsOpen = useUiStore((s) => s.lyricsOpen);
+  const theme = useUiStore((s) => s.theme);
+  const hasCurrentTrack = usePlayerStore(
+    (s) => s.currentIndex >= 0 && Boolean(s.queue[s.currentIndex])
+  );
+
+  const shouldShow = lyricsOpen && hasCurrentTrack;
+  const { rendered, stateAttr } = usePresence(shouldShow, CLOSE_DURATION_MS);
+
+  if (!rendered || !hasCurrentTrack) return null;
+
+  const isDark = theme === 'dark';
+  return (
+    <div
+      data-state={stateAttr}
+      className="am-lyrics-overlay am-lyrics-font fixed inset-0 z-40 flex flex-col overflow-hidden"
+      style={{
+        background: isDark ? '#070a12' : '#edf2fa',
+        ['--am-row-hover' as string]: isDark ? 'rgba(255, 255, 255, 0.085)' : 'rgba(15, 23, 42, 0.055)',
+        ['--am-row-active' as string]: isDark ? 'rgba(255, 255, 255, 0.13)' : 'rgba(15, 23, 42, 0.09)'
+      }}
+    >
+      <ImmersiveLyricsBody />
     </div>
   );
 }

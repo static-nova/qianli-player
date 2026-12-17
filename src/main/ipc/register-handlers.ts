@@ -1,27 +1,199 @@
-import { ipcMain, type BrowserWindow } from 'electron';
+import path from 'node:path';
+import { app, ipcMain, type BrowserWindow } from 'electron';
+import { parseAudioQuality } from '@shared/audio-quality';
 import { IPC_CHANNELS } from '@shared/ipc-channels';
-import type { AppResult, PersistedPlayerState, ProviderId, ThemeMode } from '@shared/types';
+import type {
+  AppResult,
+  AudioQuality,
+  CloseAction,
+  PersistedPlayerState,
+  ProviderId,
+  SystemSettingsPayload,
+  ThemeMode,
+  ThemePreference,
+  WindowMaterial
+} from '@shared/types';
 import { ProviderError } from '@main/providers/provider.interface';
 import type { ProviderRegistry } from '@main/providers/registry';
 import type { AudioProxyServer } from '@main/proxy/audio-proxy';
-import type { StateStore } from '@main/storage/state-store';
-import { applyWindowTheme } from '@main/window/main-window';
+import { sanitizePersistedState, type StateStore } from '@main/storage/state-store';
+import {
+  applyWindowAppearance,
+  applyWindowTheme,
+  getWindowStateSnapshot,
+  isAllowedAppNavigation,
+  minimizeWindowAnimated
+} from '@main/window/main-window';
 
-async function wrapResult<T>(fn: () => Promise<T>): Promise<AppResult<T>> {
-  try {
-    return { ok: true, data: await fn() };
-  } catch (err) {
-    if (err instanceof ProviderError) {
-      return {
-        ok: false,
-        error: { code: err.code, message: err.message, provider: err.provider }
-      };
-    }
-    return {
-      ok: false,
-      error: { code: 'UNKNOWN_ERROR', message: (err as Error)?.message ?? '未知错误' }
-    };
+const MAX_STATE_BYTES = 512 * 1024;
+const NUMERIC_ID_RE = /^\d{1,24}$/;
+
+export interface IpcSenderEventLike {
+  sender: unknown;
+  senderFrame?: { url?: string } | null;
+}
+
+/** 校验 IPC 请求必须来自当前主窗口且来源帧属于本应用受信任源。 */
+export function assertAuthorizedSender(
+  event: IpcSenderEventLike,
+  getWindow: () => BrowserWindow | null,
+  allowedUrlCheck: (url: string) => boolean = isAllowedAppNavigation
+): void {
+  const win = getWindow();
+  if (!win || win.isDestroyed() || event.sender !== win.webContents) {
+    throw new ProviderError('UNKNOWN_ERROR', '未授权的 IPC 调用来源');
   }
+  const frameUrl = event.senderFrame?.url ?? '';
+  if (!frameUrl || !allowedUrlCheck(frameUrl)) {
+    throw new ProviderError('UNKNOWN_ERROR', '非法的 IPC 来源帧');
+  }
+}
+
+export function assertProviderId(value: unknown): ProviderId {
+  if (value === 'netease') return value;
+  throw new ProviderError('UNKNOWN_ERROR', '不支持的音乐平台');
+}
+
+export function assertSearchScope(value: unknown): ProviderId | 'all' {
+  if (value === 'netease' || value === 'all') return value;
+  throw new ProviderError('UNKNOWN_ERROR', '不支持的搜索范围');
+}
+
+export function assertNumericId(value: unknown, fieldName: string): string {
+  if (typeof value !== 'string') {
+    throw new ProviderError('UNKNOWN_ERROR', `${fieldName} 参数格式非法`);
+  }
+  const trimmed = value.trim();
+  if (!NUMERIC_ID_RE.test(trimmed)) {
+    throw new ProviderError('UNKNOWN_ERROR', `${fieldName} 必须为有效数字 ID`);
+  }
+  return trimmed;
+}
+
+export function assertNonEmptyString(value: unknown, fieldName: string, maxLength: number): string {
+  if (typeof value !== 'string') {
+    throw new ProviderError('UNKNOWN_ERROR', `${fieldName} 参数必须为字符串`);
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    throw new ProviderError('UNKNOWN_ERROR', `${fieldName} 不能为空`);
+  }
+  if (trimmed.length > maxLength) {
+    throw new ProviderError('UNKNOWN_ERROR', `${fieldName} 长度超出限制`);
+  }
+  return trimmed;
+}
+
+export function assertOptionalString(value: unknown, fieldName: string, maxLength: number): string {
+  if (typeof value !== 'string') {
+    throw new ProviderError('UNKNOWN_ERROR', `${fieldName} 参数必须为字符串`);
+  }
+  if (value.length > maxLength) {
+    throw new ProviderError('UNKNOWN_ERROR', `${fieldName} 长度超出限制`);
+  }
+  return value;
+}
+
+export function assertBoolean(value: unknown, fieldName: string): boolean {
+  if (typeof value !== 'boolean') {
+    throw new ProviderError('UNKNOWN_ERROR', `${fieldName} 参数必须为布尔值`);
+  }
+  return value;
+}
+
+export function assertBoundedInt(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+  fieldName: string
+): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
+    throw new ProviderError('UNKNOWN_ERROR', `${fieldName} 必须为 ${min}~${max} 之间的整数`);
+  }
+  return value;
+}
+
+export function assertThemeMode(value: unknown): ThemeMode {
+  if (value === 'dark' || value === 'light') return value;
+  throw new ProviderError('UNKNOWN_ERROR', '不支持的主题模式');
+}
+
+export function assertSystemSettingsPayload(value: unknown): SystemSettingsPayload {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new ProviderError('UNKNOWN_ERROR', '系统设置参数格式非法');
+  }
+  const obj = value as Record<string, unknown>;
+  const themePreference = obj.themePreference;
+  if (themePreference !== 'dark' && themePreference !== 'light' && themePreference !== 'system') {
+    throw new ProviderError('UNKNOWN_ERROR', '不支持的主题偏好');
+  }
+  const windowMaterial = obj.windowMaterial;
+  if (
+    windowMaterial !== 'acrylic' &&
+    windowMaterial !== 'mica' &&
+    windowMaterial !== 'tabbed' &&
+    windowMaterial !== 'solid'
+  ) {
+    throw new ProviderError('UNKNOWN_ERROR', '不支持的窗口材质');
+  }
+  const closeAction = obj.closeAction;
+  if (closeAction !== 'tray' && closeAction !== 'quit') {
+    throw new ProviderError('UNKNOWN_ERROR', '不支持的关闭窗口行为');
+  }
+  const launchAtLogin = assertBoolean(obj.launchAtLogin, 'launchAtLogin');
+  const startMinimizedToTray = assertBoolean(obj.startMinimizedToTray, 'startMinimizedToTray');
+
+  return {
+    themePreference: themePreference as ThemePreference,
+    windowMaterial: windowMaterial as WindowMaterial,
+    closeAction: closeAction as CloseAction,
+    launchAtLogin,
+    startMinimizedToTray
+  };
+}
+
+function applyLoginItemSettings(launchAtLogin: boolean, startMinimizedToTray: boolean): void {
+  if (typeof app.setLoginItemSettings !== 'function') return;
+  const hiddenArgs = startMinimizedToTray ? ['--hidden'] : [];
+  try {
+    if (app.isPackaged) {
+      app.setLoginItemSettings({
+        openAtLogin: launchAtLogin,
+        args: hiddenArgs
+      });
+    } else {
+      app.setLoginItemSettings({
+        openAtLogin: launchAtLogin,
+        path: process.execPath,
+        args: [path.resolve(app.getAppPath()), ...hiddenArgs]
+      });
+    }
+  } catch (err) {
+    console.warn('[qianli] Failed to update login item settings:', err);
+  }
+}
+
+export function assertOptionalAudioQuality(value: unknown): AudioQuality | undefined {
+  if (value === undefined) return undefined;
+  const parsed = parseAudioQuality(value);
+  if (!parsed) {
+    throw new ProviderError('UNKNOWN_ERROR', '不支持的音质参数');
+  }
+  return parsed;
+}
+
+export function assertPersistedState(value: unknown): PersistedPlayerState {
+  const sanitized = sanitizePersistedState(value);
+  if (!sanitized) {
+    throw new ProviderError('UNKNOWN_ERROR', '播放器状态格式非法');
+  }
+  const bytes = Buffer.byteLength(JSON.stringify(sanitized), 'utf-8');
+  if (bytes > MAX_STATE_BYTES) {
+    throw new ProviderError('UNKNOWN_ERROR', '播放器状态体积超出限制');
+  }
+  return sanitized;
 }
 
 export function registerIpcHandlers(deps: {
@@ -29,8 +201,10 @@ export function registerIpcHandlers(deps: {
   registry: ProviderRegistry;
   audioProxy: AudioProxyServer;
   stateStore: StateStore;
+  allowedUrlCheck?: (url: string) => boolean;
+  onSystemSettingsChanged?: (payload: SystemSettingsPayload) => void;
 }): void {
-  const { getWindow, registry, audioProxy, stateStore } = deps;
+  const { getWindow, registry, audioProxy, stateStore, allowedUrlCheck, onSystemSettingsChanged } = deps;
 
   const sendToWindow = (channel: string, payload: unknown): void => {
     const win = getWindow();
@@ -39,93 +213,249 @@ export function registerIpcHandlers(deps: {
     }
   };
 
-  ipcMain.handle(IPC_CHANNELS.WINDOW_MINIMIZE, () => {
+  async function wrapResult<T>(fn: () => Promise<T>): Promise<AppResult<T>> {
+    try {
+      return { ok: true, data: await fn() };
+    } catch (err) {
+      if (err instanceof ProviderError) {
+        if (err.code === 'AUTH_EXPIRED') {
+          sendToWindow(IPC_CHANNELS.EVENT_AUTH_UPDATED, {
+            provider: err.provider ?? 'netease',
+            loggedIn: false,
+            expired: true
+          });
+        }
+        return {
+          ok: false,
+          error: { code: err.code, message: err.message, provider: err.provider }
+        };
+      }
+      return {
+        ok: false,
+        error: { code: 'UNKNOWN_ERROR', message: (err as Error)?.message ?? '未知错误' }
+      };
+    }
+  }
+
+  const checkSender = (e: IpcSenderEventLike): void => {
+    assertAuthorizedSender(e, getWindow, allowedUrlCheck);
+  };
+
+  ipcMain.handle(IPC_CHANNELS.WINDOW_MINIMIZE, (e) => {
+    checkSender(e);
     const win = getWindow();
-    if (win && !win.isDestroyed()) win.minimize();
+    if (win && !win.isDestroyed()) minimizeWindowAnimated(win);
   });
-  ipcMain.handle(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE, () => {
+  ipcMain.handle(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE, (e) => {
+    checkSender(e);
     const win = getWindow();
     if (!win || win.isDestroyed()) return;
     if (win.isMaximized()) win.unmaximize();
     else win.maximize();
   });
-  ipcMain.handle(IPC_CHANNELS.WINDOW_CLOSE, () => {
+  ipcMain.handle(IPC_CHANNELS.WINDOW_CLOSE, (e) => {
+    checkSender(e);
     const win = getWindow();
-    if (win && !win.isDestroyed()) win.hide();
+    if (win && !win.isDestroyed()) win.close();
   });
-  ipcMain.handle(IPC_CHANNELS.THEME_SET, (_e, theme: ThemeMode) => {
-    applyWindowTheme(getWindow(), theme);
+  ipcMain.handle(IPC_CHANNELS.WINDOW_GET_STATE, (e) => {
+    checkSender(e);
+    return getWindowStateSnapshot(getWindow());
   });
-
-  ipcMain.handle(IPC_CHANNELS.AUTH_GET_ALL, () => wrapResult(() => registry.getAllAuthStatus()));
-  ipcMain.handle(IPC_CHANNELS.AUTH_NETEASE_QR_START, () => wrapResult(() => registry.netease.startQrLogin()));
-  ipcMain.handle(IPC_CHANNELS.AUTH_NETEASE_QR_POLL, (_e, key: string) =>
+  ipcMain.handle(IPC_CHANNELS.THEME_SET, (e, theme: unknown) =>
     wrapResult(async () => {
-      const res = await registry.netease.pollQrLogin(key);
-      if (res.status === 'confirmed' && res.authStatus) {
+      checkSender(e);
+      const validTheme = assertThemeMode(theme);
+      applyWindowTheme(getWindow(), validTheme);
+    })
+  );
+  ipcMain.handle(IPC_CHANNELS.SETTINGS_APPLY_SYSTEM, (e, payload: unknown) =>
+    wrapResult(async () => {
+      checkSender(e);
+      const valid = assertSystemSettingsPayload(payload);
+      const effectiveTheme = applyWindowAppearance(
+        getWindow(),
+        valid.themePreference,
+        valid.windowMaterial
+      );
+      applyLoginItemSettings(valid.launchAtLogin, valid.startMinimizedToTray);
+      onSystemSettingsChanged?.(valid);
+      return {
+        effectiveTheme,
+        launchAtLogin: valid.launchAtLogin
+      };
+    })
+  );
+
+  ipcMain.handle(IPC_CHANNELS.AUTH_GET_ALL, (e) =>
+    wrapResult(async () => {
+      checkSender(e);
+      return registry.getAllAuthStatus();
+    })
+  );
+  ipcMain.handle(IPC_CHANNELS.AUTH_NETEASE_QR_START, (e) =>
+    wrapResult(async () => {
+      checkSender(e);
+      return registry.netease.startQrLogin();
+    })
+  );
+  ipcMain.handle(IPC_CHANNELS.AUTH_NETEASE_QR_POLL, (e, key: unknown) =>
+    wrapResult(async () => {
+      checkSender(e);
+      const validKey = assertNonEmptyString(key, 'key', 256);
+      const res = await registry.netease.pollQrLogin(validKey);
+      if (res.status === 'confirmed' && res.authStatus?.loggedIn) {
         sendToWindow(IPC_CHANNELS.EVENT_AUTH_UPDATED, res.authStatus);
       }
       return res;
     })
   );
-  ipcMain.handle(IPC_CHANNELS.AUTH_QISHUI_OPEN_LOGIN, () =>
+  ipcMain.handle(IPC_CHANNELS.AUTH_SET_COOKIE, (e, provider: unknown, cookie: unknown) =>
     wrapResult(async () => {
-      const status = await registry.qishui.openOfficialLogin(getWindow());
-      sendToWindow(IPC_CHANNELS.EVENT_AUTH_UPDATED, status);
+      checkSender(e);
+      const validProvider = assertProviderId(provider);
+      const validCookie = assertNonEmptyString(cookie, 'cookie', 16_384);
+      const status = await registry.get(validProvider).setManualCookie(validCookie);
+      if (status.loggedIn) {
+        sendToWindow(IPC_CHANNELS.EVENT_AUTH_UPDATED, status);
+      }
       return status;
     })
   );
-  ipcMain.handle(IPC_CHANNELS.AUTH_SET_COOKIE, (_e, provider: ProviderId, cookie: string) =>
+  ipcMain.handle(IPC_CHANNELS.AUTH_LOGOUT, (e, provider: unknown) =>
     wrapResult(async () => {
-      const status = await registry.get(provider).setManualCookie(cookie);
-      sendToWindow(IPC_CHANNELS.EVENT_AUTH_UPDATED, status);
-      return status;
-    })
-  );
-  ipcMain.handle(IPC_CHANNELS.AUTH_LOGOUT, (_e, provider: ProviderId) =>
-    wrapResult(async () => {
-      const status = await registry.get(provider).logout();
+      checkSender(e);
+      const validProvider = assertProviderId(provider);
+      const status = await registry.get(validProvider).logout();
       sendToWindow(IPC_CHANNELS.EVENT_AUTH_UPDATED, status);
       return status;
     })
   );
 
-  ipcMain.handle(IPC_CHANNELS.LIBRARY_GET_PLAYLISTS, (_e, provider: ProviderId) =>
-    wrapResult(() => registry.getUserPlaylists(provider))
+  ipcMain.handle(IPC_CHANNELS.LIBRARY_GET_PLAYLISTS, (e, provider: unknown) =>
+    wrapResult(async () => {
+      checkSender(e);
+      const validProvider = assertProviderId(provider);
+      return registry.getUserPlaylists(validProvider);
+    })
   );
   ipcMain.handle(
     IPC_CHANNELS.LIBRARY_GET_PLAYLIST_TRACKS,
-    (_e, provider: ProviderId, playlistId: string, limit?: number, offset?: number) =>
-      wrapResult(() => registry.getPlaylistTracks(provider, playlistId, limit, offset))
+    (e, provider: unknown, playlistId: unknown, limit?: unknown, offset?: unknown) =>
+      wrapResult(async () => {
+        checkSender(e);
+        const validProvider = assertProviderId(provider);
+        const validPlaylistId = assertNumericId(playlistId, 'playlistId');
+        const validLimit = assertBoundedInt(limit, 100, 1, 1000, 'limit');
+        const validOffset = assertBoundedInt(offset, 0, 0, 100_000, 'offset');
+        return registry.getPlaylistTracks(validProvider, validPlaylistId, validLimit, validOffset);
+      })
   );
-  ipcMain.handle(IPC_CHANNELS.SEARCH_TRACKS, (_e, keyword: string, provider: ProviderId | 'all', limit?: number) =>
-    wrapResult(() => registry.search(keyword, provider, limit))
-  );
-  ipcMain.handle(IPC_CHANNELS.SHARE_RESOLVE, (_e, url: string) =>
-    wrapResult(() => registry.resolveShareUrl(url))
-  );
-
-  ipcMain.handle(IPC_CHANNELS.TRACK_GET_STREAM, (_e, provider: ProviderId, trackId: string) =>
+  ipcMain.handle(IPC_CHANNELS.LIBRARY_GET_LIKED_IDS, (e, provider: unknown) =>
     wrapResult(async () => {
-      const raw = await registry.resolveRawStream(provider, trackId);
-      const { streamUrl, expiresAt } = audioProxy.registerStream(raw.url, raw.headers);
-      return {
-        streamUrl,
-        isPreviewOnly: raw.isPreviewOnly,
-        previewStartMs: raw.previewStartMs,
-        previewEndMs: raw.previewEndMs,
-        bitrate: raw.bitrate,
-        expiresAt
-      };
+      checkSender(e);
+      const validProvider = assertProviderId(provider);
+      return registry.getLikedTrackIds(validProvider);
+    })
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.LIBRARY_TOGGLE_LIKE,
+    (e, provider: unknown, trackId: unknown, liked: unknown) =>
+      wrapResult(async () => {
+        checkSender(e);
+        const validProvider = assertProviderId(provider);
+        const validTrackId = assertNumericId(trackId, 'trackId');
+        const validLiked = assertBoolean(liked, 'liked');
+        return registry.toggleLikeTrack(validProvider, validTrackId, validLiked);
+      })
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.LIBRARY_ADD_TO_PLAYLIST,
+    (e, provider: unknown, playlistId: unknown, trackId: unknown) =>
+      wrapResult(async () => {
+        checkSender(e);
+        const validProvider = assertProviderId(provider);
+        const validPlaylistId = assertNumericId(playlistId, 'playlistId');
+        const validTrackId = assertNumericId(trackId, 'trackId');
+        return registry.addTrackToPlaylist(validProvider, validPlaylistId, validTrackId);
+      })
+  );
+  ipcMain.handle(IPC_CHANNELS.DISCOVER_GET_HOME, (e) =>
+    wrapResult(async () => {
+      checkSender(e);
+      return registry.getHomeDiscover();
+    })
+  );
+  ipcMain.handle(IPC_CHANNELS.SEARCH_TRACKS, (e, keyword: unknown, provider: unknown, limit?: unknown) =>
+    wrapResult(async () => {
+      checkSender(e);
+      const validKeyword = assertOptionalString(keyword, 'keyword', 500);
+      const validScope = assertSearchScope(provider);
+      const validLimit = assertBoundedInt(limit, 25, 1, 100, 'limit');
+      return registry.search(validKeyword, validScope, validLimit);
+    })
+  );
+  ipcMain.handle(IPC_CHANNELS.SHARE_RESOLVE, (e, url: unknown) =>
+    wrapResult(async () => {
+      checkSender(e);
+      const validUrl = assertNonEmptyString(url, 'url', 2048);
+      return registry.resolveShareUrl(validUrl);
     })
   );
 
-  ipcMain.handle(IPC_CHANNELS.TRACK_GET_LYRICS, (_e, provider: ProviderId, trackId: string) =>
-    wrapResult(() => registry.getLyrics(provider, trackId))
+  ipcMain.handle(
+    IPC_CHANNELS.TRACK_GET_STREAM,
+    (e, provider: unknown, trackId: unknown, quality?: unknown) =>
+      wrapResult(async () => {
+        checkSender(e);
+        const validProvider = assertProviderId(provider);
+        const validTrackId = assertNumericId(trackId, 'trackId');
+        const validQuality = assertOptionalAudioQuality(quality);
+        const raw = await registry.resolveRawStream(validProvider, validTrackId, validQuality);
+        const { streamUrl, expiresAt } = audioProxy.registerStream(raw.url, raw.headers);
+        return {
+          streamUrl,
+          isPreviewOnly: raw.isPreviewOnly,
+          previewStartMs: raw.previewStartMs,
+          previewEndMs: raw.previewEndMs,
+          bitrate: raw.bitrate,
+          quality: raw.quality,
+          expiresAt
+        };
+      })
   );
 
-  ipcMain.handle(IPC_CHANNELS.STATE_LOAD, () => wrapResult(async () => stateStore.load()));
-  ipcMain.handle(IPC_CHANNELS.STATE_SAVE, (_e, state: PersistedPlayerState) => {
-    stateStore.save(state);
+  ipcMain.handle(IPC_CHANNELS.TRACK_GET_LYRICS, (e, provider: unknown, trackId: unknown) =>
+    wrapResult(async () => {
+      checkSender(e);
+      const validProvider = assertProviderId(provider);
+      const validTrackId = assertNumericId(trackId, 'trackId');
+      return registry.getLyrics(validProvider, validTrackId);
+    })
+  );
+
+  ipcMain.handle(IPC_CHANNELS.STATE_LOAD, (e) =>
+    wrapResult(async () => {
+      checkSender(e);
+      return stateStore.load();
+    })
+  );
+  ipcMain.handle(IPC_CHANNELS.STATE_SAVE, (e, state: unknown) =>
+    wrapResult(async () => {
+      checkSender(e);
+      const safeState = assertPersistedState(state);
+      if (!stateStore.save(safeState)) {
+        throw new ProviderError('UNKNOWN_ERROR', '保存播放器状态失败');
+      }
+    })
+  );
+  ipcMain.on(IPC_CHANNELS.STATE_SAVE_SYNC, (e, state: unknown) => {
+    try {
+      checkSender(e);
+      const safeState = assertPersistedState(state);
+      e.returnValue = stateStore.save(safeState);
+    } catch {
+      e.returnValue = false;
+    }
   });
 }

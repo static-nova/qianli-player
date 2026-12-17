@@ -1,11 +1,17 @@
-import { app, BrowserWindow, globalShortcut, Menu, Tray } from 'electron';
+import { app, BrowserWindow, Menu, Tray } from 'electron';
 import { IPC_CHANNELS, type MediaAction } from '@shared/ipc-channels';
-import { getTrayIcon } from './app-icon';
+import { getFallbackTrayIcon, getTrayIcon } from './app-icon';
 
+/**
+ * 初始化系统托盘菜单（不再无条件抢占全局媒体快捷键，由 Chromium SMTC 协同管理）。
+ * 若托盘图标资源缺失则自动降级为内嵌兜底图标；若托盘创建失败则降级返回 null，不阻断主窗口启动。
+ * 单击与双击托盘图标均触发 showWindow 恢复并前置主窗口。
+ */
 export function setupTrayAndShortcuts(
   getWindow: () => BrowserWindow | null,
+  showWindow: () => void,
   onQuit: () => void
-): Tray {
+): Tray | null {
   const sendAction = (action: MediaAction) => {
     const win = getWindow();
     if (win && !win.isDestroyed()) {
@@ -13,20 +19,25 @@ export function setupTrayAndShortcuts(
     }
   };
 
-  const icon = getTrayIcon();
+  let icon = getTrayIcon();
   if (icon.isEmpty()) {
-    throw new Error('Failed to load tray icon image from resources/');
+    console.warn('[qianli] Failed to load tray icon from resources/; using embedded fallback icon.');
+    icon = getFallbackTrayIcon();
   }
-  const tray = new Tray(icon);
-  tray.setToolTip('浅璃 · Glaze');
+  if (icon.isEmpty()) {
+    console.warn('[qianli] Fallback tray icon is empty; skipping system tray setup.');
+    return null;
+  }
 
-  const showWindow = () => {
-    const win = getWindow();
-    if (!win || win.isDestroyed()) return;
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
-  };
+  let tray: Tray;
+  try {
+    tray = new Tray(icon);
+  } catch (err) {
+    console.warn('[qianli] Failed to create system tray; continuing without tray:', err);
+    return null;
+  }
+
+  tray.setToolTip('浅璃 · Glaze');
 
   const menu = Menu.buildFromTemplate([
     { label: '显示浅璃', click: showWindow },
@@ -45,11 +56,8 @@ export function setupTrayAndShortcuts(
   ]);
 
   tray.setContextMenu(menu);
+  tray.on('click', showWindow);
   tray.on('double-click', showWindow);
-
-  globalShortcut.register('MediaPlayPause', () => sendAction('play-pause'));
-  globalShortcut.register('MediaNextTrack', () => sendAction('next'));
-  globalShortcut.register('MediaPreviousTrack', () => sendAction('prev'));
 
   return tray;
 }

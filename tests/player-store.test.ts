@@ -1,12 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { computeNextIndex, createInitialQueueState, enqueueTrack, recordPlaybackFailure } from '@renderer/stores/queue-logic';
+import {
+  computeNextIndex,
+  createInitialQueueState,
+  enqueueTrack,
+  filterQueueByProvider,
+  recordPlaybackFailure,
+  resolveActiveQueueProvider,
+  slicePersistedQueue
+} from '@renderer/stores/queue-logic';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { AudioEngine, audioEngine } from '@renderer/audio/audio-engine';
+import { DEFAULT_APP_SETTINGS } from '@shared/settings';
 import type { QianliAPI } from '@shared/ipc-channels';
 import type { PersistedPlayerState, UnifiedTrack } from '@shared/types';
 
-const makeTrack = (uid: string, provider: 'netease' | 'qishui'): UnifiedTrack => ({
+const makeTrack = (uid: string, provider: 'netease' = 'netease'): UnifiedTrack => ({
   uid,
   id: uid.split(':')[1],
   provider,
@@ -18,17 +27,22 @@ const makeTrack = (uid: string, provider: 'netease' | 'qishui'): UnifiedTrack =>
   playable: true
 });
 
-function createMockAudioClass() {
+function createMockAudioClass(options: { emitPlayOnPlay?: boolean; readyState?: number } = {}) {
   const instances: Array<{
     src: string;
     preload: string;
     paused: boolean;
     currentTime: number;
     duration: number;
+    playbackRate: number;
     volume: number;
+    readyState?: number;
+    error: { code: number; message?: string } | null;
     listeners: Record<string, Array<() => unknown>>;
     play: ReturnType<typeof vi.fn>;
     pause: ReturnType<typeof vi.fn>;
+    load: ReturnType<typeof vi.fn>;
+    removeAttribute: ReturnType<typeof vi.fn>;
     trigger(event: string): Promise<void>;
   }> = [];
 
@@ -38,13 +52,23 @@ function createMockAudioClass() {
     paused = true;
     currentTime = 0;
     duration = 180;
+    playbackRate = 1;
     volume = 1;
+    readyState: number | undefined = options.readyState;
+    error: { code: number; message?: string } | null = null;
     listeners: Record<string, Array<() => unknown>> = {};
     play = vi.fn(async () => {
       this.paused = false;
+      if (options.emitPlayOnPlay) {
+        await this.trigger('play');
+      }
     });
     pause = vi.fn(() => {
       this.paused = true;
+    });
+    load = vi.fn(() => {});
+    removeAttribute = vi.fn((attr: string) => {
+      if (attr === 'src') this.src = '';
     });
 
     constructor() {
@@ -56,8 +80,13 @@ function createMockAudioClass() {
       this.listeners[event].push(cb);
     }
 
+    removeEventListener(event: string, cb: () => unknown) {
+      if (!this.listeners[event]) return;
+      this.listeners[event] = this.listeners[event].filter((fn) => fn !== cb);
+    }
+
     async trigger(event: string) {
-      for (const cb of this.listeners[event] ?? []) {
+      for (const cb of [...(this.listeners[event] ?? [])]) {
         await cb();
       }
     }
@@ -66,26 +95,46 @@ function createMockAudioClass() {
   return { MockAudio, instances };
 }
 
-function createMockQianliAPI(overrides: Partial<QianliAPI> = {}): QianliAPI {
+type MockQianliAPI = QianliAPI & { saveStateSync?: ReturnType<typeof vi.fn> };
+
+function createMockQianliAPI(overrides: Partial<MockQianliAPI> = {}): MockQianliAPI {
   return {
     minimizeWindow: vi.fn(async () => {}),
     toggleMaximizeWindow: vi.fn(async () => {}),
     closeWindow: vi.fn(async () => {}),
     setTheme: vi.fn(async () => {}),
+    applySystemSettings: vi.fn(async (payload) => ({
+      ok: true,
+      data: {
+        effectiveTheme: payload.themePreference === 'light' ? ('light' as const) : ('dark' as const),
+        launchAtLogin: payload.launchAtLogin
+      }
+    })),
     getAllAuthStatus: vi.fn(async () => ({
       ok: true,
       data: {
-        netease: { provider: 'netease' as const, loggedIn: false },
-        qishui: { provider: 'qishui' as const, loggedIn: false }
+        netease: { provider: 'netease' as const, loggedIn: false }
       }
     })),
     startNeteaseQrLogin: vi.fn(async () => ({ ok: false })),
     pollNeteaseQrLogin: vi.fn(async () => ({ ok: false })),
-    openQishuiLoginWindow: vi.fn(async () => ({ ok: false })),
     setManualCookie: vi.fn(async () => ({ ok: false })),
     logout: vi.fn(async () => ({ ok: false })),
     getPlaylists: vi.fn(async () => ({ ok: true, data: [] })),
     getPlaylistTracks: vi.fn(async () => ({ ok: true, data: [] })),
+    getLikedTrackIds: vi.fn(async () => ({ ok: true, data: [] })),
+    toggleLikeTrack: vi.fn(async (_p, _id, liked) => ({ ok: true, data: liked })),
+    addTrackToPlaylist: vi.fn(async () => ({ ok: true, data: true })),
+    getHomeDiscover: vi.fn(async () => ({
+      ok: true,
+      data: {
+        dailyTracks: [],
+        dailyIsPersonalized: false,
+        recommendPlaylists: [],
+        curatedPlaylists: [],
+        updatedAt: 0
+      }
+    })),
     searchTracks: vi.fn(async () => ({ ok: true, data: [] })),
     resolveShareUrl: vi.fn(async () => ({ ok: false })),
     getTrackStream: vi.fn(async (_provider, id) => ({
@@ -95,27 +144,34 @@ function createMockQianliAPI(overrides: Partial<QianliAPI> = {}): QianliAPI {
     getTrackLyrics: vi.fn(async () => ({ ok: true, data: [] })),
     loadState: vi.fn(async () => ({ ok: true, data: null })),
     saveState: vi.fn(async () => {}),
+    saveStateSync: vi.fn(() => {}),
     onMediaAction: vi.fn(() => () => {}),
     onAuthUpdated: vi.fn(() => () => {}),
+    onSystemThemeUpdated: vi.fn(() => () => {}),
     ...overrides
   };
 }
 
 describe('queue-logic', () => {
-  it('支持网易云与汽水曲目去重混排入队', () => {
+  it('支持曲目去重入队', () => {
     const t1 = makeTrack('netease:1', 'netease');
-    const t2 = makeTrack('qishui:2', 'qishui');
+    const t2 = makeTrack('netease:2', 'netease');
     let q = createInitialQueueState().queue;
     q = enqueueTrack(q, t1);
     q = enqueueTrack(q, t2);
     q = enqueueTrack(q, t1);
-    expect(q.map((t) => t.uid)).toEqual(['netease:1', 'qishui:2']);
+    expect(q.map((t) => t.uid)).toEqual(['netease:1', 'netease:2']);
   });
 
-  it('按 list / repeat-one / shuffle 模式计算下一首索引', () => {
+  it('按 list / repeat-one / shuffle 及 reason 区分计算下一首索引', () => {
     expect(computeNextIndex(2, 3, 'list', 1)).toBe(0);
     expect(computeNextIndex(0, 3, 'list', -1)).toBe(2);
-    expect(computeNextIndex(1, 3, 'repeat-one', 1)).toBe(1);
+    // repeat-one: 自然播完循环当前曲目，手动切歌步进，出错停止 (-1)
+    expect(computeNextIndex(1, 3, 'repeat-one', 1, Math.random, 'ended')).toBe(1);
+    expect(computeNextIndex(1, 3, 'repeat-one', 1, Math.random, 'manual')).toBe(2);
+    expect(computeNextIndex(0, 3, 'repeat-one', -1, Math.random, 'manual')).toBe(2);
+    expect(computeNextIndex(1, 3, 'repeat-one', 1, Math.random, 'error')).toBe(-1);
+
     const nextShuffle = computeNextIndex(1, 4, 'shuffle', 1, () => 0.9);
     expect(nextShuffle).not.toBe(1);
     expect(nextShuffle).toBeGreaterThanOrEqual(0);
@@ -129,10 +185,65 @@ describe('queue-logic', () => {
     expect(computeNextIndex(1, 4, 'shuffle', 1, () => 0.25)).toBe(2);
   });
 
+  it('超过 200 首持久化队列时以 currentIndex 为中心截取窗口并校正索引', () => {
+    const longQueue = Array.from({ length: 300 }, (_, i) => makeTrack(`netease:${i}`));
+    const sliced = slicePersistedQueue(longQueue, 250, 200);
+    expect(sliced.queue).toHaveLength(200);
+    expect(sliced.queue[sliced.currentIndex].uid).toBe('netease:250');
+
+    const slicedTail = slicePersistedQueue(longQueue, 295, 200);
+    expect(slicedTail.queue).toHaveLength(200);
+    expect(slicedTail.queue[slicedTail.currentIndex].uid).toBe('netease:295');
+  });
+
   it('连续播放失败达 3 次触发熔断', () => {
     expect(recordPlaybackFailure(0)).toEqual({ nextCount: 1, shouldTripCircuit: false });
     expect(recordPlaybackFailure(1)).toEqual({ nextCount: 2, shouldTripCircuit: false });
     expect(recordPlaybackFailure(2)).toEqual({ nextCount: 3, shouldTripCircuit: true });
+  });
+
+  it('按当前播放曲目、歌单与登录状态推导激活播放器并过滤队列', () => {
+    const n1 = makeTrack('netease:1', 'netease');
+    const n2 = makeTrack('netease:2', 'netease');
+    const queue = [n1, n2];
+
+    expect(
+      resolveActiveQueueProvider({
+        currentTrack: n1,
+        activePlaylistProvider: null,
+        activeView: 'playlist',
+        searchFilter: 'all',
+        loggedInProviders: ['netease'],
+        queue
+      })
+    ).toBe('netease');
+
+    expect(
+      resolveActiveQueueProvider({
+        currentTrack: null,
+        activePlaylistProvider: 'netease',
+        activeView: 'playlist',
+        searchFilter: 'all',
+        loggedInProviders: ['netease'],
+        queue
+      })
+    ).toBe('netease');
+
+    expect(
+      resolveActiveQueueProvider({
+        currentTrack: null,
+        activePlaylistProvider: null,
+        activeView: 'playlist',
+        searchFilter: 'all',
+        loggedInProviders: [],
+        queue: []
+      })
+    ).toBeNull();
+
+    expect(filterQueueByProvider(queue, 'netease')).toEqual([
+      { track: n1, queueIndex: 0 },
+      { track: n2, queueIndex: 1 }
+    ]);
   });
 });
 
@@ -145,16 +256,25 @@ describe('player-store & audio-engine', () => {
       currentIndex: -1,
       isPlaying: false,
       isLoadingStream: false,
+      isTransitioning: false,
       hasLoadedCurrentTrack: false,
       currentTimeMs: 0,
       durationMs: 0,
       volume: 0.72,
+      lastNonZeroVolume: 0.72,
       playMode: 'list',
+      audioQuality: 'exhigh',
+      resolvedQuality: null,
+      currentBitrate: null,
       isPreviewOnly: false,
+      previewStartMs: 0,
+      previewEndMs: 0,
       lyrics: [],
       consecutiveFailures: 0
     });
-    useUiStore.setState({ theme: 'dark', toast: null });
+    audioEngine.setFadeEnabled(false);
+    audioEngine.setSmartTransitionEnabled(false);
+    useUiStore.setState({ theme: 'dark', settings: { ...DEFAULT_APP_SETTINGS }, toast: null });
   });
 
   it('区分恢复队列首次播放与 0s 处暂停恢复，不重复拉流', async () => {
@@ -174,6 +294,7 @@ describe('player-store & audio-engine', () => {
 
     await usePlayerStore.getState().init();
     expect(usePlayerStore.getState().hasLoadedCurrentTrack).toBe(false);
+    expect(usePlayerStore.getState().lastNonZeroVolume).toBe(0.5);
 
     // 首次点击播放：尚未加载到 <audio>，应触发拉流
     usePlayerStore.getState().togglePlay();
@@ -190,7 +311,7 @@ describe('player-store & audio-engine', () => {
     toggleSpy.mockRestore();
   });
 
-  it('init 后切换主题会自动防抖持久化最新 theme', async () => {
+  it('init 后切换主题会自动防抖持久化，flushPersist 立即调用 saveStateSync 并取消防抖', async () => {
     vi.useFakeTimers();
     const mockApi = createMockQianliAPI();
     vi.stubGlobal('window', { qianliAPI: mockApi });
@@ -198,10 +319,222 @@ describe('player-store & audio-engine', () => {
     await usePlayerStore.getState().init();
     useUiStore.getState().setTheme('light');
 
-    await vi.advanceTimersByTimeAsync(550);
-    expect(mockApi.saveState).toHaveBeenCalledWith(
+    // 未到 500ms 前调用 flushPersist，应立即同步落盘且不再触发异步 saveState
+    usePlayerStore.getState().flushPersist();
+    expect(mockApi.saveStateSync).toHaveBeenCalledWith(
       expect.objectContaining({ theme: 'light' })
     );
+    await vi.advanceTimersByTimeAsync(600);
+    expect(mockApi.saveState).not.toHaveBeenCalled();
+  });
+
+  it('【P0-4 回归】<audio> play 事件在 error 前触发时不重置 consecutiveFailures，仅 playing 清零', async () => {
+    const tracks = [
+      makeTrack('netease:1', 'netease'),
+      makeTrack('netease:2', 'netease'),
+      makeTrack('netease:3', 'netease'),
+      makeTrack('netease:4', 'netease')
+    ];
+    const mockApi = createMockQianliAPI();
+    vi.stubGlobal('window', { qianliAPI: mockApi });
+
+    let capturedCallbacks: Parameters<typeof audioEngine.init>[0] | null = null;
+    const initSpy = vi.spyOn(audioEngine, 'init').mockImplementation((cbs) => {
+      capturedCallbacks = cbs;
+    });
+    const prepareSpy = vi.spyOn(audioEngine, 'prepareLoad').mockImplementation(() => {});
+    const volumeSpy = vi.spyOn(audioEngine, 'setVolume').mockImplementation(() => {});
+    const loadAndPlaySpy = vi.spyOn(audioEngine, 'loadAndPlay').mockImplementation(async () => {
+      // 模拟真实 Chromium：el.play() 立即触发 play 事件（onPlayingChange(true)），随后流加载失败触发 onFatalError
+      capturedCallbacks?.onPlayingChange(true);
+      capturedCallbacks?.onFatalError('音频流加载失败');
+    });
+
+    try {
+      await usePlayerStore.getState().init();
+      await usePlayerStore.getState().playTrack(tracks[0], tracks);
+
+      await vi.waitFor(() => {
+        expect(usePlayerStore.getState().consecutiveFailures).toBe(3);
+      });
+
+      // 第 3 次失败后熔断停止，不会继续请求第 4 首曲目
+      expect(mockApi.getTrackStream).toHaveBeenCalledTimes(3);
+      expect(usePlayerStore.getState().currentIndex).toBe(2);
+      expect(useUiStore.getState().toast?.message).toContain('连续失败已暂停');
+
+      // 仅真正进入 playing（onPlaybackStarted）后清零失败计数
+      capturedCallbacks!.onPlayingChange(true);
+      expect(usePlayerStore.getState().consecutiveFailures).toBe(3);
+      capturedCallbacks!.onPlaybackStarted?.();
+      expect(usePlayerStore.getState().consecutiveFailures).toBe(0);
+    } finally {
+      initSpy.mockRestore();
+      prepareSpy.mockRestore();
+      volumeSpy.mockRestore();
+      loadAndPlaySpy.mockRestore();
+    }
+  });
+
+  it('getTrackStream 返回 AUTH_EXPIRED 或 RATE_LIMITED 时立即停止，不自动跳歌', async () => {
+    const tracks = [makeTrack('netease:1'), makeTrack('netease:2')];
+    const getTrackStream = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        error: { code: 'AUTH_EXPIRED', message: '登录态已失效' }
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        error: { code: 'RATE_LIMITED', message: '触发风控限流' }
+      });
+    const mockApi = createMockQianliAPI({ getTrackStream });
+    vi.stubGlobal('window', { qianliAPI: mockApi });
+    const prepareSpy = vi.spyOn(audioEngine, 'prepareLoad').mockImplementation(() => {});
+
+    try {
+      await usePlayerStore.getState().playTrack(tracks[0], tracks);
+      expect(getTrackStream).toHaveBeenCalledTimes(1);
+      expect(usePlayerStore.getState().currentIndex).toBe(0);
+      expect(usePlayerStore.getState().isPlaying).toBe(false);
+      expect(useUiStore.getState().toast?.message).toContain('登录态已失效');
+
+      await usePlayerStore.getState().playIndex(1);
+      expect(getTrackStream).toHaveBeenCalledTimes(2);
+      expect(usePlayerStore.getState().currentIndex).toBe(1);
+      expect(useUiStore.getState().toast?.message).toContain('风控限流');
+    } finally {
+      prepareSpy.mockRestore();
+    }
+  });
+
+  it('VIP 试听曲目保存 previewStartMs/previewEndMs 并在清空时重置，且弹出试听提示', async () => {
+    const t1 = makeTrack('netease:55');
+    const mockApi = createMockQianliAPI({
+      getTrackStream: vi.fn(async () => ({
+        ok: true,
+        data: {
+          streamUrl: 'http://127.0.0.1:9999/stream/55',
+          isPreviewOnly: true,
+          previewStartMs: 45_000,
+          previewEndMs: 75_000,
+          expiresAt: Date.now() + 60_000
+        }
+      }))
+    });
+    vi.stubGlobal('window', { qianliAPI: mockApi });
+    const loadSpy = vi.spyOn(audioEngine, 'loadAndPlay').mockImplementation(async () => {});
+    const clearSpy = vi.spyOn(audioEngine, 'clearSource').mockImplementation(() => {});
+
+    try {
+      await usePlayerStore.getState().playTrack(t1, [t1]);
+      expect(usePlayerStore.getState().isPreviewOnly).toBe(true);
+      expect(usePlayerStore.getState().previewStartMs).toBe(45_000);
+      expect(usePlayerStore.getState().previewEndMs).toBe(75_000);
+      expect(useUiStore.getState().toast?.message).toContain('30 秒试听');
+
+      usePlayerStore.getState().clearQueue();
+      expect(clearSpy).toHaveBeenCalledTimes(1);
+      expect(usePlayerStore.getState().previewStartMs).toBe(0);
+      expect(usePlayerStore.getState().previewEndMs).toBe(0);
+      expect(usePlayerStore.getState().isPreviewOnly).toBe(false);
+    } finally {
+      loadSpy.mockRestore();
+      clearSpy.mockRestore();
+    }
+  });
+
+  it('AudioEngine 真实 DOM readyState >= 1 时切换 src 仍等待 loadedmetadata 并钳制 seek 位置，多轮恢复保留进度', async () => {
+    const { MockAudio, instances } = createMockAudioClass({ readyState: 4 });
+    vi.stubGlobal('Audio', MockAudio);
+
+    const onRecovery = vi
+      .fn()
+      .mockResolvedValueOnce('http://127.0.0.1:9999/stream/1-retry1')
+      .mockResolvedValueOnce('http://127.0.0.1:9999/stream/1-retry2');
+
+    const engine = new AudioEngine();
+    engine.init({
+      onTimeUpdate: () => {},
+      onEnded: () => {},
+      onPlayingChange: () => {},
+      onStreamExpiredRecovery: onRecovery,
+      onFatalError: () => {},
+      onNext: () => {},
+      onPrev: () => {}
+    });
+
+    // 加载并携带 startTimeMs = 90s（模拟切音质），即使 readyState === 4 也不应立即覆盖 currentTime，须等 loadedmetadata
+    await engine.loadAndPlay('http://127.0.0.1:9999/stream/1', makeTrack('netease:1'), {
+      startTimeMs: 90_000
+    });
+    const audioEl = instances[0];
+    expect(audioEl.currentTime).toBe(0);
+
+    // 触发 loadedmetadata 后应用并钳制到 duration - 0.5
+    audioEl.duration = 30;
+    await audioEl.trigger('loadedmetadata');
+    expect(audioEl.currentTime).toBe(29.5);
+
+    // 模拟播放到 20s 触发第 1 轮错误恢复
+    audioEl.currentTime = 20;
+    audioEl.error = { code: 2 };
+    await audioEl.trigger('error');
+    expect(onRecovery).toHaveBeenNthCalledWith(1, 20, expect.objectContaining({ attempt: 1 }));
+
+    // 模拟新流尚未 loadedmetadata，currentTime 归 0 后即再次报错：第 2 轮仍保留 20s 进度
+    audioEl.currentTime = 0;
+    audioEl.error = { code: 2 };
+    await audioEl.trigger('error');
+    expect(onRecovery).toHaveBeenNthCalledWith(2, 20, expect.objectContaining({ attempt: 2 }));
+  });
+
+  it('prepareLoad/clearSource 彻底卸载 src 并阻断旧流事件，SMTC play 经由 onPlayRequest 回调', async () => {
+    const { MockAudio, instances } = createMockAudioClass();
+    vi.stubGlobal('Audio', MockAudio);
+
+    const handlers: Record<string, (() => void) | null> = {};
+    const mockMediaSession = {
+      metadata: null as unknown,
+      playbackState: 'none',
+      setActionHandler: vi.fn((action: string, handler: (() => void) | null) => {
+        handlers[action] = handler;
+      }),
+      setPositionState: vi.fn()
+    };
+    vi.stubGlobal('navigator', { mediaSession: mockMediaSession });
+
+    const onTimeUpdate = vi.fn();
+    const onPlayRequest = vi.fn();
+    const engine = new AudioEngine();
+    engine.init({
+      onTimeUpdate,
+      onEnded: () => {},
+      onPlayingChange: () => {},
+      onStreamExpiredRecovery: async () => null,
+      onFatalError: () => {},
+      onPlayRequest,
+      onNext: () => {},
+      onPrev: () => {}
+    });
+
+    await engine.loadAndPlay('http://127.0.0.1:9999/stream/1', makeTrack('netease:1'));
+    const audioEl = instances[0];
+    engine.clearSource();
+
+    expect(audioEl.removeAttribute).toHaveBeenCalledWith('src');
+    expect(audioEl.load).toHaveBeenCalled();
+    expect(mockMediaSession.metadata).toBeNull();
+    expect(mockMediaSession.playbackState).toBe('none');
+
+    // 清空后遗留事件不会触发回调
+    await audioEl.trigger('timeupdate');
+    expect(onTimeUpdate).not.toHaveBeenCalled();
+
+    // SMTC play 经由回调而非直接播放幽灵音频
+    handlers.play?.();
+    expect(onPlayRequest).toHaveBeenCalledTimes(1);
+    expect(audioEl.play).toHaveBeenCalledTimes(1);
   });
 
   it('音频流恢复在途切歌时忽略旧曲目的过期恢复结果', async () => {
@@ -214,11 +547,9 @@ describe('player-store & audio-engine', () => {
     });
     const onFatalError = vi.fn();
 
-    // 重新构造一个独立实例（通过调用 init 前后行为验证单例 srcSeq 防护）
     const t1 = makeTrack('netease:1', 'netease');
-    const t2 = makeTrack('qishui:2', 'qishui');
+    const t2 = makeTrack('netease:2', 'netease');
 
-    // 使用独立 AudioEngine 实例验证 srcSeq 防护，避免影响单例引用
     const engine = new AudioEngine();
     engine.init({
       onTimeUpdate: () => {},
@@ -243,61 +574,135 @@ describe('player-store & audio-engine', () => {
     expect(onFatalError).not.toHaveBeenCalled();
   });
 
-  it('getTrackStream 成功但 <audio> 连续失败 3 次时触发熔断并停止跳歌', async () => {
-    const tracks = [
-      makeTrack('netease:1', 'netease'),
-      makeTrack('netease:2', 'netease'),
-      makeTrack('qishui:3', 'qishui'),
-      makeTrack('qishui:4', 'qishui')
-    ];
-    const mockApi = createMockQianliAPI();
+  it('repeat-one 模式下手动 nextTrack 正常切到下一首，且失败时停止不死循环重试', async () => {
+    const tracks = [makeTrack('netease:1'), makeTrack('netease:2')];
+    const getTrackStream = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        data: { streamUrl: 'http://127.0.0.1:9999/stream/2', isPreviewOnly: false, expiresAt: Date.now() + 60_000 }
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        error: { code: 'UNAVAILABLE_TRACK', message: '无版权' }
+      });
+    const mockApi = createMockQianliAPI({ getTrackStream });
     vi.stubGlobal('window', { qianliAPI: mockApi });
-
-    let capturedCallbacks: Parameters<typeof audioEngine.init>[0] | null = null;
-    const initSpy = vi.spyOn(audioEngine, 'init').mockImplementation((cbs) => {
-      capturedCallbacks = cbs;
-    });
+    const loadSpy = vi.spyOn(audioEngine, 'loadAndPlay').mockImplementation(async () => {});
     const prepareSpy = vi.spyOn(audioEngine, 'prepareLoad').mockImplementation(() => {});
-    const volumeSpy = vi.spyOn(audioEngine, 'setVolume').mockImplementation(() => {});
-    const loadAndPlaySpy = vi.spyOn(audioEngine, 'loadAndPlay').mockImplementation(async () => {
-      capturedCallbacks?.onFatalError('音频流加载失败');
-    });
 
     try {
-      await usePlayerStore.getState().init();
-      await usePlayerStore.getState().playTrack(tracks[0], tracks);
-
-      await vi.waitFor(() => {
-        expect(usePlayerStore.getState().consecutiveFailures).toBe(3);
+      usePlayerStore.setState({
+        queue: tracks,
+        currentIndex: 0,
+        playMode: 'repeat-one'
       });
 
-      // 第 3 次失败后熔断停止，不会继续请求第 4 首曲目
-      expect(mockApi.getTrackStream).toHaveBeenCalledTimes(3);
-      expect(usePlayerStore.getState().currentIndex).toBe(2);
-      expect(useUiStore.getState().toast?.message).toContain('连续失败已暂停');
+      await usePlayerStore.getState().nextTrack();
+      expect(usePlayerStore.getState().currentIndex).toBe(1);
 
-      // 实际进入播放状态（onPlayingChange(true)）后清零失败计数
-      capturedCallbacks!.onPlayingChange(true);
-      expect(usePlayerStore.getState().consecutiveFailures).toBe(0);
+      // repeat-one 下目标曲目失败仅尝试 1 次即停，不反复重拉同一首
+      await usePlayerStore.getState().playIndex(0);
+      expect(getTrackStream).toHaveBeenCalledTimes(2);
+      expect(usePlayerStore.getState().currentIndex).toBe(0);
     } finally {
-      initSpy.mockRestore();
+      loadSpy.mockRestore();
       prepareSpy.mockRestore();
-      volumeSpy.mockRestore();
-      loadAndPlaySpy.mockRestore();
     }
   });
 
-  it('isLoadingStream 为 true 时 togglePlay 提前返回，且恢复队列越界 currentIndex 会安全钳制', async () => {
+  it('setAudioQuality 切换音质时读取最新进度与播放态，失败时回滚 audioQuality', async () => {
+    const t1 = makeTrack('netease:777', 'netease');
+    let resolveStream!: (val: Awaited<ReturnType<QianliAPI['getTrackStream']>>) => void;
+    const streamPromise = new Promise<Awaited<ReturnType<QianliAPI['getTrackStream']>>>((resolve) => {
+      resolveStream = resolve;
+    });
+    const getTrackStream = vi
+      .fn()
+      .mockReturnValueOnce(streamPromise)
+      .mockResolvedValueOnce({ ok: false, error: { code: 'NETWORK_ERROR', message: '网络失败' } });
+
+    const mockApi = createMockQianliAPI({ getTrackStream });
+    vi.stubGlobal('window', { qianliAPI: mockApi });
+    const loadSpy = vi.spyOn(audioEngine, 'loadAndPlay').mockImplementation(async () => {});
+
+    try {
+      usePlayerStore.setState({
+        queue: [t1],
+        currentIndex: 0,
+        hasLoadedCurrentTrack: true,
+        isPlaying: true,
+        currentTimeMs: 42_000,
+        audioQuality: 'exhigh'
+      });
+
+      const switchTask = usePlayerStore.getState().setAudioQuality('lossless');
+      // 模拟在异步拉流期间歌曲前进了 3 秒且用户暂停
+      usePlayerStore.setState({ currentTimeMs: 45_000, isPlaying: false });
+      resolveStream({
+        ok: true,
+        data: {
+          streamUrl: 'http://127.0.0.1:9999/stream/777?q=lossless',
+          isPreviewOnly: false,
+          quality: 'lossless',
+          bitrate: 921000,
+          expiresAt: Date.now() + 60_000
+        }
+      });
+      await switchTask;
+
+      expect(loadSpy).toHaveBeenCalledWith(
+        'http://127.0.0.1:9999/stream/777?q=lossless',
+        t1,
+        { startTimeMs: 45_000, autoPlay: false }
+      );
+      expect(usePlayerStore.getState().audioQuality).toBe('lossless');
+
+      // 再次切换 hires 失败时回滚至 lossless
+      await usePlayerStore.getState().setAudioQuality('hires');
+      expect(usePlayerStore.getState().audioQuality).toBe('lossless');
+    } finally {
+      loadSpy.mockRestore();
+    }
+  });
+
+  it('setVolume/seek 忽略非有限值并维护共享 lastNonZeroVolume', () => {
+    const volSpy = vi.spyOn(audioEngine, 'setVolume').mockImplementation(() => {});
+    const seekSpy = vi.spyOn(audioEngine, 'seek').mockImplementation(() => {});
+    try {
+      usePlayerStore.setState({ hasLoadedCurrentTrack: true });
+      usePlayerStore.getState().setVolume(0.35);
+      expect(usePlayerStore.getState().volume).toBe(0.35);
+      expect(usePlayerStore.getState().lastNonZeroVolume).toBe(0.35);
+
+      usePlayerStore.getState().setVolume(0);
+      expect(usePlayerStore.getState().volume).toBe(0);
+      expect(usePlayerStore.getState().lastNonZeroVolume).toBe(0.35);
+
+      usePlayerStore.getState().setVolume(Number.NaN);
+      usePlayerStore.getState().setVolume(Number.POSITIVE_INFINITY);
+      expect(usePlayerStore.getState().volume).toBe(0);
+
+      usePlayerStore.getState().seek(Number.NaN);
+      expect(seekSpy).not.toHaveBeenCalled();
+    } finally {
+      volSpy.mockRestore();
+      seekSpy.mockRestore();
+    }
+  });
+
+  it('isLoadingStream 为 true 时 togglePlay 提前返回，且恢复队列过滤旧平台曲目、钳制 currentIndex 与非法 volume', async () => {
     const t1 = makeTrack('netease:10', 'netease');
-    const t2 = makeTrack('qishui:20', 'qishui');
+    const t2 = makeTrack('netease:20', 'netease');
+    const legacyRemoved = { ...makeTrack('netease:99', 'netease'), uid: 'qishui:99', provider: 'qishui' } as unknown as UnifiedTrack;
     const mockApi = createMockQianliAPI({
       loadState: vi.fn(async () => ({
         ok: true,
         data: {
-          queue: [t1, t2],
+          queue: [t1, legacyRemoved, t2],
           currentIndex: 99,
           playMode: 'list' as const,
-          volume: 0.72,
+          volume: Number.NaN,
           theme: 'dark' as const
         }
       }))
@@ -305,7 +710,9 @@ describe('player-store & audio-engine', () => {
     vi.stubGlobal('window', { qianliAPI: mockApi });
 
     await usePlayerStore.getState().init();
+    expect(usePlayerStore.getState().queue.map((t) => t.uid)).toEqual(['netease:10', 'netease:20']);
     expect(usePlayerStore.getState().currentIndex).toBe(1);
+    expect(usePlayerStore.getState().volume).toBe(0.72);
 
     const toggleSpy = vi.spyOn(audioEngine, 'togglePlay').mockImplementation(() => {});
     try {
@@ -314,6 +721,291 @@ describe('player-store & audio-engine', () => {
       expect(toggleSpy).not.toHaveBeenCalled();
     } finally {
       toggleSpy.mockRestore();
+    }
+  });
+
+  it('clearQueue 清空队列并重置全部播放与元数据状态', () => {
+    const n1 = makeTrack('netease:1', 'netease');
+    const n2 = makeTrack('netease:2', 'netease');
+    const clearSpy = vi.spyOn(audioEngine, 'clearSource').mockImplementation(() => {});
+
+    try {
+      usePlayerStore.setState({
+        queue: [n1, n2],
+        currentIndex: 0,
+        isPlaying: true,
+        hasLoadedCurrentTrack: true,
+        durationMs: 180_000,
+        resolvedQuality: 'lossless',
+        currentBitrate: 921000,
+        isPreviewOnly: true,
+        previewStartMs: 30_000,
+        previewEndMs: 60_000
+      });
+      usePlayerStore.getState().clearQueue('netease');
+      expect(usePlayerStore.getState().queue).toEqual([]);
+      expect(usePlayerStore.getState().currentIndex).toBe(-1);
+      expect(usePlayerStore.getState().isPlaying).toBe(false);
+      expect(usePlayerStore.getState().durationMs).toBe(0);
+      expect(usePlayerStore.getState().resolvedQuality).toBeNull();
+      expect(usePlayerStore.getState().currentBitrate).toBeNull();
+      expect(usePlayerStore.getState().isPreviewOnly).toBe(false);
+      expect(usePlayerStore.getState().previewStartMs).toBe(0);
+      expect(clearSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      clearSpy.mockRestore();
+    }
+  });
+
+  it('<audio> 触发解码/格式不支持错误时自动降级音质重试，不直接跳歌', async () => {
+    const t1 = makeTrack('netease:411921901', 'netease');
+    const t2 = makeTrack('netease:411921902', 'netease');
+    const getTrackStream = vi.fn(async (_provider, id, quality) => ({
+      ok: true,
+      data: {
+        streamUrl: `http://127.0.0.1:9999/stream/${id}?q=${quality}`,
+        isPreviewOnly: false,
+        quality,
+        bitrate: quality === 'sky' ? 1400000 : quality === 'lossless' ? 921000 : 320000,
+        expiresAt: Date.now() + 60_000
+      }
+    }));
+    const mockApi = createMockQianliAPI({ getTrackStream });
+    vi.stubGlobal('window', { qianliAPI: mockApi });
+
+    let capturedCallbacks: Parameters<typeof audioEngine.init>[0] | null = null;
+    const initSpy = vi.spyOn(audioEngine, 'init').mockImplementation((cbs) => {
+      capturedCallbacks = cbs;
+    });
+    const prepareSpy = vi.spyOn(audioEngine, 'prepareLoad').mockImplementation(() => {});
+    const volumeSpy = vi.spyOn(audioEngine, 'setVolume').mockImplementation(() => {});
+    const loadSpy = vi.spyOn(audioEngine, 'loadAndPlay').mockImplementation(async () => {});
+
+    try {
+      await usePlayerStore.getState().init();
+      usePlayerStore.setState({ audioQuality: 'sky' });
+      await usePlayerStore.getState().playTrack(t1, [t1, t2]);
+
+      expect(getTrackStream).toHaveBeenNthCalledWith(1, 'netease', '411921901', 'sky');
+
+      // 模拟首帧 MEDIA_ERR_SRC_NOT_SUPPORTED (code=4)：应自动降级至 lossless 而不是重拉 sky
+      const fallbackUrl1 = await capturedCallbacks!.onStreamExpiredRecovery(0, {
+        resumeAtSec: 0,
+        attempt: 1,
+        errorCode: 4,
+        isDecodeOrUnsupported: true
+      });
+      expect(fallbackUrl1).toBe('http://127.0.0.1:9999/stream/411921901?q=lossless');
+      expect(usePlayerStore.getState().resolvedQuality).toBe('lossless');
+      expect(usePlayerStore.getState().currentIndex).toBe(0);
+
+      // 若 lossless 仍解码失败：继续降级至 exhigh
+      const fallbackUrl2 = await capturedCallbacks!.onStreamExpiredRecovery(0, {
+        resumeAtSec: 0,
+        attempt: 2,
+        errorCode: 3,
+        isDecodeOrUnsupported: true
+      });
+      expect(fallbackUrl2).toBe('http://127.0.0.1:9999/stream/411921901?q=exhigh');
+      expect(usePlayerStore.getState().resolvedQuality).toBe('exhigh');
+    } finally {
+      initSpy.mockRestore();
+      prepareSpy.mockRestore();
+      volumeSpy.mockRestore();
+      loadSpy.mockRestore();
+    }
+  });
+
+  it('AudioEngine 支持多轮自动降级恢复并忽略 MEDIA_ERR_ABORTED', async () => {
+    const { MockAudio, instances } = createMockAudioClass();
+    vi.stubGlobal('Audio', MockAudio);
+
+    const onRecovery = vi
+      .fn()
+      .mockResolvedValueOnce('http://127.0.0.1:9999/stream/1?q=lossless')
+      .mockResolvedValueOnce('http://127.0.0.1:9999/stream/1?q=exhigh');
+    const onFatalError = vi.fn();
+
+    const engine = new AudioEngine();
+    engine.init({
+      onTimeUpdate: () => {},
+      onEnded: () => {},
+      onPlayingChange: () => {},
+      onStreamExpiredRecovery: onRecovery,
+      onFatalError,
+      onNext: () => {},
+      onPrev: () => {}
+    });
+
+    await engine.loadAndPlay('http://127.0.0.1:9999/stream/1?q=sky', makeTrack('netease:1', 'netease'));
+    const audioEl = instances[0];
+
+    // MEDIA_ERR_ABORTED (code=1) 应直接忽略
+    audioEl.error = { code: 1 };
+    await audioEl.trigger('error');
+    expect(onRecovery).not.toHaveBeenCalled();
+    expect(onFatalError).not.toHaveBeenCalled();
+
+    // 第 1 次 MEDIA_ERR_SRC_NOT_SUPPORTED (code=4) -> 触发第 1 轮恢复
+    audioEl.error = { code: 4 };
+    await audioEl.trigger('error');
+    expect(onRecovery).toHaveBeenNthCalledWith(
+      1,
+      0,
+      expect.objectContaining({ attempt: 1, errorCode: 4, isDecodeOrUnsupported: true })
+    );
+    expect(audioEl.src).toBe('http://127.0.0.1:9999/stream/1?q=lossless');
+
+    // 第 2 次 MEDIA_ERR_DECODE (code=3) -> 触发第 2 轮降级恢复
+    audioEl.error = { code: 3 };
+    await audioEl.trigger('error');
+    expect(onRecovery).toHaveBeenNthCalledWith(
+      2,
+      0,
+      expect.objectContaining({ attempt: 2, errorCode: 3, isDecodeOrUnsupported: true })
+    );
+    expect(audioEl.src).toBe('http://127.0.0.1:9999/stream/1?q=exhigh');
+    expect(onFatalError).not.toHaveBeenCalled();
+  });
+
+  it('AudioEngine 开启淡入淡出时平滑升降音量，支持暂停淡出中途恢复且 setVolume 立即打断渐变', async () => {
+    vi.useFakeTimers();
+    const { MockAudio, instances } = createMockAudioClass({ emitPlayOnPlay: true });
+    vi.stubGlobal('Audio', MockAudio);
+
+    const onPlayingChange = vi.fn();
+    const engine = new AudioEngine();
+    engine.init({
+      onTimeUpdate: () => {},
+      onEnded: () => {},
+      onPlayingChange,
+      onStreamExpiredRecovery: async () => null,
+      onFatalError: () => {},
+      onNext: () => {},
+      onPrev: () => {}
+    });
+    engine.setVolume(0.8);
+    engine.setFadeEnabled(true);
+
+    await engine.loadAndPlay('http://127.0.0.1:9999/stream/1', makeTrack('netease:1'));
+    const audioEl = instances[0];
+    expect(audioEl.volume).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(300);
+    expect(audioEl.volume).toBeCloseTo(0.8, 5);
+
+    // 暂停淡出：立即通知 UI 暂停，100ms 后音量下降，中途再次 togglePlay 反向恢复至 0.8
+    engine.pause();
+    expect(onPlayingChange).toHaveBeenLastCalledWith(false);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(audioEl.volume).toBeLessThan(0.8);
+    expect(audioEl.paused).toBe(false);
+
+    engine.togglePlay();
+    expect(onPlayingChange).toHaveBeenLastCalledWith(true);
+    await vi.advanceTimersByTimeAsync(260);
+    expect(audioEl.volume).toBeCloseTo(0.8, 5);
+
+    // 手动 setVolume 立即打断渐变
+    engine.pause();
+    engine.setVolume(0.4);
+    expect(audioEl.volume).toBe(0.4);
+  });
+
+  it('skipPreviewTracks 开启时自动跳过 30 秒试听曲目，全试听队列达上限后安全熔断暂停', async () => {
+    const t1 = makeTrack('netease:1');
+    const t2 = makeTrack('netease:2');
+    const getTrackStream = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          streamUrl: 'http://127.0.0.1:9999/stream/1',
+          isPreviewOnly: true,
+          previewStartMs: 0,
+          previewEndMs: 30_000,
+          expiresAt: Date.now() + 60_000
+        }
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          streamUrl: 'http://127.0.0.1:9999/stream/2',
+          isPreviewOnly: false,
+          expiresAt: Date.now() + 60_000
+        }
+      });
+
+    const mockApi = createMockQianliAPI({ getTrackStream });
+    vi.stubGlobal('window', { qianliAPI: mockApi });
+    const loadSpy = vi.spyOn(audioEngine, 'loadAndPlay').mockImplementation(async () => {});
+    const prepareSpy = vi.spyOn(audioEngine, 'prepareLoad').mockImplementation(() => {});
+
+    try {
+      useUiStore.getState().updateSettings({ skipPreviewTracks: true });
+      await usePlayerStore.getState().playTrack(t1, [t1, t2]);
+      expect(getTrackStream).toHaveBeenCalledTimes(2);
+      expect(usePlayerStore.getState().currentIndex).toBe(1);
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+
+      // 全试听队列：跳过上限后安全停止，不死循环
+      const previewOnlyApi = createMockQianliAPI({
+        getTrackStream: vi.fn(async () => ({
+          ok: true,
+          data: {
+            streamUrl: 'http://127.0.0.1:9999/stream/preview',
+            isPreviewOnly: true,
+            previewStartMs: 0,
+            previewEndMs: 30_000,
+            expiresAt: Date.now() + 60_000
+          }
+        }))
+      });
+      vi.stubGlobal('window', { qianliAPI: previewOnlyApi });
+      await usePlayerStore.getState().playTrack(t1, [t1, t2]);
+      expect(usePlayerStore.getState().isPlaying).toBe(false);
+      expect(useUiStore.getState().toast?.message).toContain('无可播放的完整曲目');
+    } finally {
+      loadSpy.mockRestore();
+      prepareSpy.mockRestore();
+    }
+  });
+
+  it('rememberProgress 与 autoPlayOnStartup 恢复上次播放进度并在启动时自动续播', async () => {
+    const t1 = makeTrack('netease:901');
+    const saved: PersistedPlayerState = {
+      queue: [t1],
+      currentIndex: 0,
+      playMode: 'list',
+      volume: 0.65,
+      theme: 'dark',
+      resumeTimeMs: 42_500,
+      settings: {
+        ...DEFAULT_APP_SETTINGS,
+        rememberProgress: true,
+        autoPlayOnStartup: true
+      }
+    };
+
+    const mockApi = createMockQianliAPI({
+      loadState: vi.fn(async () => ({ ok: true, data: saved }))
+    });
+    vi.stubGlobal('window', { qianliAPI: mockApi });
+    const loadSpy = vi.spyOn(audioEngine, 'loadAndPlay').mockImplementation(async () => {});
+    const prepareSpy = vi.spyOn(audioEngine, 'prepareLoad').mockImplementation(() => {});
+
+    try {
+      await usePlayerStore.getState().init();
+      await vi.waitFor(() => {
+        expect(loadSpy).toHaveBeenCalledWith(
+          'http://127.0.0.1:9999/stream/901',
+          t1,
+          { startTimeMs: 42_500 }
+        );
+      });
+    } finally {
+      loadSpy.mockRestore();
+      prepareSpy.mockRestore();
     }
   });
 });

@@ -3,35 +3,35 @@ import { AlertCircle, X } from 'lucide-react';
 import type { ProviderId } from '@shared/types';
 import { useAuthStore } from '@renderer/stores/auth-store';
 import { useUiStore } from '@renderer/stores/ui-store';
+import { usePresence } from '@renderer/utils/use-presence';
+
+const TOAST_CLOSE_MS = 210;
 
 export function ExpiredAuthBanner() {
   const statuses = useAuthStore((s) => s.statuses);
   const openAuthModal = useUiStore((s) => s.openAuthModal);
   const [dismissed, setDismissed] = useState<Partial<Record<ProviderId, boolean>>>({});
 
-  // 当任一平台过期态恢复正常后重置其忽略标记，确保后续再次过期可重新提示
+  // 当过期态恢复正常后重置忽略标记，确保后续再次过期可重新提示
   useEffect(() => {
     setDismissed((prev) => {
-      let changed = false;
-      const next = { ...prev };
-      for (const p of ['netease', 'qishui'] as ProviderId[]) {
-        if (!statuses[p].expired && next[p]) {
-          delete next[p];
-          changed = true;
-        }
+      if (!statuses.netease.expired && prev.netease) {
+        const next = { ...prev };
+        delete next.netease;
+        return next;
       }
-      return changed ? next : prev;
+      return prev;
     });
-  }, [statuses.netease.expired, statuses.qishui.expired]);
+  }, [statuses.netease.expired]);
 
-  const expiredProviders = (['netease', 'qishui'] as ProviderId[]).filter(
+  const expiredProviders = (['netease'] as ProviderId[]).filter(
     (p) => statuses[p].expired && !dismissed[p]
   );
 
   if (expiredProviders.length === 0) return null;
 
   return (
-    <div className="relative z-20 shrink-0 px-4 py-1.5 space-y-1">
+    <div className="app-no-drag relative z-20 shrink-0 px-7 pt-1 pb-1.5 space-y-1">
       {expiredProviders.map((provider) => (
         <div
           key={provider}
@@ -42,9 +42,12 @@ export function ExpiredAuthBanner() {
           }}
         >
           <div className="flex items-center gap-2 min-w-0 text-[12px]">
-            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+            <AlertCircle
+              className="w-4 h-4 shrink-0"
+              style={{ color: 'var(--status-warning)' }}
+            />
             <span className="truncate" style={{ color: 'var(--text-primary)' }}>
-              {provider === 'netease' ? '网易云音乐' : '汽水音乐'}登录已过期，另一平台与当前播放队列不受影响
+              网易云音乐登录已过期，请重新扫码登录以同步歌单与会员音质
             </span>
           </div>
 
@@ -52,7 +55,8 @@ export function ExpiredAuthBanner() {
             <button
               type="button"
               onClick={() => openAuthModal(provider)}
-              className="h-6 px-2.5 rounded-lg text-[11.5px] font-medium cursor-pointer"
+              data-ripple="accent"
+              className="qianli-press qianli-ripple h-6 px-2.5 rounded-lg text-[11.5px] font-medium cursor-pointer"
               style={{
                 background: 'var(--accent-btn-bg)',
                 color: 'var(--accent-btn-text)'
@@ -64,7 +68,7 @@ export function ExpiredAuthBanner() {
               type="button"
               onClick={() => setDismissed((d) => ({ ...d, [provider]: true }))}
               aria-label="忽略提示"
-              className="w-6 h-6 rounded-lg flex items-center justify-center acrylic-hover cursor-pointer"
+              className="qianli-press-icon qianli-ripple w-6 h-6 rounded-lg flex items-center justify-center acrylic-hover cursor-pointer"
               style={{ color: 'var(--text-muted)' }}
             >
               <X className="w-3.5 h-3.5" />
@@ -78,23 +82,33 @@ export function ExpiredAuthBanner() {
 
 export function ToastBanner() {
   const toast = useUiStore((s) => s.toast);
+  const [cachedToast, setCachedToast] = useState(toast);
+  const { rendered, stateAttr } = usePresence(Boolean(toast), TOAST_CLOSE_MS);
 
-  if (!toast) return null;
+  useEffect(() => {
+    if (toast) {
+      setCachedToast(toast);
+    }
+  }, [toast]);
+
+  if (!rendered || !cachedToast) return null;
 
   return (
-    <div
-      key={toast.id}
-      role="status"
-      aria-live="polite"
-      className="pointer-events-none fixed top-[56px] left-1/2 -translate-x-1/2 z-[60] max-w-[440px] px-4 py-2 rounded-full backdrop-blur-2xl text-[12.5px] font-medium text-center animate-fade-soft"
-      style={{
-        background: 'var(--modal-bg)',
-        color: 'var(--text-primary)',
-        border: '1px solid var(--dock-border)',
-        boxShadow: 'var(--shadow-dock)'
-      }}
-    >
-      {toast.message}
+    <div className="pointer-events-none fixed top-[56px] left-1/2 -translate-x-1/2 z-[60]">
+      <div
+        role="status"
+        aria-live="polite"
+        data-state={stateAttr}
+        className="qianli-toast-pill max-w-[440px] px-4 py-2 rounded-full backdrop-blur-2xl text-[12.5px] font-medium text-center"
+        style={{
+          background: 'var(--modal-bg)',
+          color: 'var(--text-primary)',
+          border: '1px solid var(--dock-border)',
+          boxShadow: 'var(--shadow-dock)'
+        }}
+      >
+        {cachedToast.message}
+      </div>
     </div>
   );
 }

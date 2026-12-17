@@ -1,6 +1,9 @@
 import type {
   AppResult,
+  AudioQuality,
   AuthStatus,
+  HomeDiscoverData,
+  InitialWindowAppearance,
   LyricLine,
   PersistedPlayerState,
   ProviderId,
@@ -8,26 +11,34 @@ import type {
   QrLoginSession,
   ShareResolveResult,
   StreamResolution,
+  SystemSettingsPayload,
+  SystemSettingsResult,
   ThemeMode,
   UnifiedPlaylist,
-  UnifiedTrack
+  UnifiedTrack,
+  WindowStateSnapshot
 } from './types';
 
 export const IPC_CHANNELS = {
   WINDOW_MINIMIZE: 'window:minimize',
   WINDOW_TOGGLE_MAXIMIZE: 'window:toggle-maximize',
   WINDOW_CLOSE: 'window:close',
+  WINDOW_GET_STATE: 'window:get-state',
   THEME_SET: 'theme:set',
+  SETTINGS_APPLY_SYSTEM: 'settings:apply-system',
 
   AUTH_GET_ALL: 'auth:get-all',
   AUTH_NETEASE_QR_START: 'auth:netease-qr-start',
   AUTH_NETEASE_QR_POLL: 'auth:netease-qr-poll',
-  AUTH_QISHUI_OPEN_LOGIN: 'auth:qishui-open-login',
   AUTH_SET_COOKIE: 'auth:set-cookie',
   AUTH_LOGOUT: 'auth:logout',
 
   LIBRARY_GET_PLAYLISTS: 'library:get-playlists',
   LIBRARY_GET_PLAYLIST_TRACKS: 'library:get-playlist-tracks',
+  LIBRARY_GET_LIKED_IDS: 'library:get-liked-ids',
+  LIBRARY_TOGGLE_LIKE: 'library:toggle-like',
+  LIBRARY_ADD_TO_PLAYLIST: 'library:add-to-playlist',
+  DISCOVER_GET_HOME: 'discover:get-home',
   SEARCH_TRACKS: 'search:tracks',
   SHARE_RESOLVE: 'share:resolve',
 
@@ -36,37 +47,49 @@ export const IPC_CHANNELS = {
 
   STATE_LOAD: 'state:load',
   STATE_SAVE: 'state:save',
+  STATE_SAVE_SYNC: 'state:save-sync',
 
   EVENT_MEDIA_ACTION: 'event:media-action',
-  EVENT_AUTH_UPDATED: 'event:auth-updated'
+  EVENT_AUTH_UPDATED: 'event:auth-updated',
+  EVENT_SYSTEM_THEME_UPDATED: 'event:system-theme-updated',
+  EVENT_WINDOW_STATE: 'event:window-state'
 } as const;
 
 export type MediaAction = 'play-pause' | 'next' | 'prev';
 
 export interface QianliAPI {
+  initialAppearance?: InitialWindowAppearance;
   minimizeWindow(): Promise<void>;
   toggleMaximizeWindow(): Promise<void>;
   closeWindow(): Promise<void>;
+  getWindowState?(): Promise<WindowStateSnapshot>;
   setTheme(theme: ThemeMode): Promise<void>;
+  applySystemSettings(payload: SystemSettingsPayload): Promise<AppResult<SystemSettingsResult>>;
 
   getAllAuthStatus(): Promise<AppResult<Record<ProviderId, AuthStatus>>>;
   startNeteaseQrLogin(): Promise<AppResult<QrLoginSession>>;
   pollNeteaseQrLogin(key: string): Promise<AppResult<QrLoginPollResult>>;
-  openQishuiLoginWindow(): Promise<AppResult<AuthStatus>>;
   setManualCookie(provider: ProviderId, cookie: string): Promise<AppResult<AuthStatus>>;
   logout(provider: ProviderId): Promise<AppResult<AuthStatus>>;
 
   getPlaylists(provider: ProviderId): Promise<AppResult<UnifiedPlaylist[]>>;
   getPlaylistTracks(provider: ProviderId, playlistId: string, limit?: number, offset?: number): Promise<AppResult<UnifiedTrack[]>>;
+  getLikedTrackIds(provider: ProviderId): Promise<AppResult<string[]>>;
+  toggleLikeTrack(provider: ProviderId, trackId: string, liked: boolean): Promise<AppResult<boolean>>;
+  addTrackToPlaylist(provider: ProviderId, playlistId: string, trackId: string): Promise<AppResult<boolean>>;
+  getHomeDiscover(): Promise<AppResult<HomeDiscoverData>>;
   searchTracks(keyword: string, provider: ProviderId | 'all', limit?: number): Promise<AppResult<UnifiedTrack[]>>;
   resolveShareUrl(url: string): Promise<AppResult<ShareResolveResult>>;
 
-  getTrackStream(provider: ProviderId, trackId: string): Promise<AppResult<StreamResolution>>;
+  getTrackStream(provider: ProviderId, trackId: string, quality?: AudioQuality): Promise<AppResult<StreamResolution>>;
   getTrackLyrics(provider: ProviderId, trackId: string): Promise<AppResult<LyricLine[]>>;
 
   loadState(): Promise<AppResult<PersistedPlayerState | null>>;
   saveState(state: PersistedPlayerState): Promise<void>;
+  saveStateSync?(state: PersistedPlayerState): void;
 
   onMediaAction(cb: (action: MediaAction) => void): () => void;
   onAuthUpdated(cb: (status: AuthStatus) => void): () => void;
+  onSystemThemeUpdated: (cb: (theme: ThemeMode) => void) => () => void;
+  onWindowStateChanged?: (cb: (state: WindowStateSnapshot) => void) => () => void;
 }

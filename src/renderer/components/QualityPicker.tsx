@@ -1,0 +1,220 @@
+import { useEffect, useRef, useState } from 'react';
+import { AudioLines, Check } from 'lucide-react';
+import { AUDIO_QUALITY_OPTIONS, getAudioQualityMeta } from '@shared/audio-quality';
+import { usePlayerStore } from '@renderer/stores/player-store';
+import { usePresence } from '@renderer/utils/use-presence';
+
+const POPOVER_CLOSE_MS = 170;
+
+interface QualityPickerProps {
+  isDark: boolean;
+  align?: 'left' | 'center' | 'right';
+  variant?: 'apple-badge';
+  compact?: boolean;
+  disabled?: boolean;
+}
+
+export function QualityPicker({
+  isDark,
+  align = 'right',
+  compact = false,
+  disabled = false
+}: QualityPickerProps) {
+  const audioQuality = usePlayerStore((s) => s.audioQuality);
+  const resolvedQuality = usePlayerStore((s) => s.resolvedQuality);
+  const currentBitrate = usePlayerStore((s) => s.currentBitrate);
+  const setAudioQuality = usePlayerStore((s) => s.setAudioQuality);
+
+  const [open, setOpen] = useState(false);
+  const { rendered: popoverRendered, stateAttr: popoverState } = usePresence(open, POPOVER_CLOSE_MS);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (wrapRef.current && target && !wrapRef.current.contains(target)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  const currentMeta = getAudioQualityMeta(audioQuality);
+  const actualMeta = resolvedQuality ? getAudioQualityMeta(resolvedQuality) : null;
+  const bitrateKbps = currentBitrate ? Math.round(currentBitrate / 1000) : null;
+
+  const titleParts = [`切换音质（当前偏好：${currentMeta.label}`];
+  if (actualMeta && resolvedQuality !== audioQuality) {
+    titleParts.push(`，当前曲目实际：${actualMeta.label}`);
+  }
+  if (bitrateKbps) {
+    titleParts.push(` · ${bitrateKbps} kbps`);
+  }
+  titleParts.push('）');
+
+  const isSpatialQuality =
+    currentMeta.value === 'vivid' ||
+    currentMeta.value === 'sky' ||
+    currentMeta.value === 'jyeffect' ||
+    currentMeta.value === 'jymaster';
+
+  const compactAppleLabel =
+    currentMeta.value === 'jymaster'
+      ? '母带'
+      : currentMeta.value === 'vivid'
+        ? '全景声'
+        : currentMeta.value === 'sky'
+          ? '环绕声'
+          : currentMeta.value === 'jyeffect'
+            ? '臻音'
+            : currentMeta.value === 'hires'
+              ? 'Hi-Res'
+              : currentMeta.value === 'lossless'
+                ? '无损'
+                : currentMeta.value === 'exhigh'
+                  ? '极高'
+                  : currentMeta.value === 'higher'
+                    ? '较高'
+                    : '标准';
+
+  const displayAppleLabel = compact ? compactAppleLabel : currentMeta.label;
+
+  const popoverAlignClass =
+    align === 'left'
+      ? 'left-0'
+      : align === 'center'
+        ? 'left-1/2 -translate-x-1/2'
+        : 'right-0';
+
+  return (
+    <div ref={wrapRef} className="relative shrink-0">
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => setOpen((v) => !v)}
+        title={titleParts.join('')}
+        aria-label="切换音质"
+        aria-expanded={open}
+        className={`qianli-press qianli-ripple ${compact ? 'h-7 px-2' : 'h-[22px] px-2'} rounded-full text-[11px] font-medium tracking-[0.02em] inline-flex items-center gap-1 acrylic-hover disabled:opacity-40 cursor-pointer whitespace-nowrap`}
+        style={{
+          background: open
+            ? isDark
+              ? 'rgba(255, 255, 255, 0.14)'
+              : 'rgba(15, 23, 42, 0.08)'
+            : 'transparent',
+          color: open
+            ? 'var(--text-primary)'
+            : currentMeta.premium
+              ? isDark
+                ? 'rgba(255, 255, 255, 0.88)'
+                : 'rgba(15, 23, 42, 0.82)'
+              : 'var(--text-secondary)'
+        }}
+      >
+        {isSpatialQuality ? (
+          <svg
+            className="w-3 h-3 opacity-85 shrink-0"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="9" />
+            <path d="M8.5 9.5a3.5 3.5 0 0 1 0 5M15.5 9.5a3.5 3.5 0 0 0 0 5" />
+          </svg>
+        ) : (
+          <AudioLines className="w-3 h-3 opacity-85 shrink-0" />
+        )}
+        <span>{displayAppleLabel}</span>
+      </button>
+
+      {popoverRendered && (
+        <div className={`absolute bottom-full mb-2.5 z-30 ${popoverAlignClass}`}>
+          <div
+            data-state={popoverState}
+            className="am-popover w-[244px] rounded-2xl overflow-hidden backdrop-blur-2xl"
+            style={{
+              background: 'var(--modal-bg)',
+              border: '1px solid var(--dock-border)',
+              boxShadow: 'var(--shadow-dock)'
+            }}
+          >
+            <div
+              className="px-3 py-2 flex items-center justify-between text-[11px]"
+              style={{
+                color: 'var(--text-muted)',
+                borderBottom: '1px solid var(--divider)'
+              }}
+            >
+              <span>网易云全部音质</span>
+              {(actualMeta || bitrateKbps) && (
+                <span className="tabular-nums">
+                  {actualMeta ? actualMeta.short : ''}
+                  {actualMeta && bitrateKbps ? ' · ' : ''}
+                  {bitrateKbps ? `${bitrateKbps}k` : ''}
+                </span>
+              )}
+            </div>
+
+            <div className="max-h-[304px] overflow-y-auto thin-scroll p-1.5 space-y-0.5">
+              {AUDIO_QUALITY_OPTIONS.map((opt) => {
+                const active = audioQuality === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      void setAudioQuality(opt.value);
+                    }}
+                    data-current={active ? 'true' : 'false'}
+                    className="qianli-press-row qianli-ripple w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-left cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className="text-[12.5px] font-semibold truncate"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {opt.label}
+                        </span>
+                        <span
+                          className="text-[9.5px] px-1.5 py-[1px] rounded font-semibold shrink-0"
+                          style={{
+                            background: opt.premium ? 'var(--badge-preview-bg)' : 'var(--pill-bg)',
+                            color: opt.premium ? 'var(--badge-preview-text)' : 'var(--text-secondary)'
+                          }}
+                        >
+                          {opt.short}
+                        </span>
+                      </div>
+                      <div className="text-[10.5px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
+                        {opt.desc}
+                      </div>
+                    </div>
+                    {active && (
+                      <Check className="w-4 h-4 shrink-0" style={{ color: 'var(--text-primary)' }} />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

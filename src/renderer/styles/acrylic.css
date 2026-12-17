@@ -25,34 +25,52 @@ body,
 
 :root,
 [data-theme="dark"] {
+  --ease-press-in: cubic-bezier(0.2, 0, 0, 1);
+  --ease-spring-out: cubic-bezier(0.22, 1.06, 0.36, 1);
+  --ease-fluid: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-apple-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-exit: cubic-bezier(0.32, 0, 0.67, 0);
   --win-bg: rgba(16, 19, 27, 0.54);
   --sidebar-bg: rgba(255, 255, 255, 0.035);
   --surface-1: rgba(255, 255, 255, 0.055);
   --surface-2: rgba(255, 255, 255, 0.095);
   --surface-hover: rgba(255, 255, 255, 0.08);
-  --dock-bg: rgba(22, 26, 36, 0.64);
+  --surface-press: rgba(255, 255, 255, 0.13);
+  --nav-hover-bg: rgba(255, 255, 255, 0.065);
+  --nav-active-bg: rgba(255, 255, 255, 0.095);
+  --hero-card-bg: linear-gradient(145deg, rgba(255, 255, 255, 0.075) 0%, rgba(255, 255, 255, 0.038) 100%);
+  --hero-card-border: rgba(255, 255, 255, 0.10);
+  --hero-shadow: 0 14px 36px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+  --hero-watermark: rgba(255, 255, 255, 0.05);
+  --win-pill-bg: rgba(22, 26, 36, 0.64);
+  --dock-surface-grad: linear-gradient(180deg, rgba(28, 33, 48, 0.76) 0%, rgba(18, 22, 33, 0.84) 100%);
+  --dock-specular: rgba(255, 255, 255, 0.16);
   --dock-border: rgba(255, 255, 255, 0.14);
   --border-subtle: rgba(255, 255, 255, 0.10);
   --divider: rgba(255, 255, 255, 0.08);
   --text-primary: rgba(247, 249, 252, 0.96);
-  --text-secondary: rgba(235, 240, 248, 0.60);
-  --text-muted: rgba(235, 240, 248, 0.38);
+  --text-secondary: rgba(235, 240, 248, 0.68);
+  --text-muted: rgba(235, 240, 248, 0.58);
   --pill-bg: rgba(255, 255, 255, 0.10);
   --pill-active-bg: rgba(255, 255, 255, 0.92);
   --pill-active-text: #10131b;
   --accent-btn-bg: rgba(255, 255, 255, 0.92);
   --accent-btn-text: #10131b;
-  --overlay-bg: rgba(13, 15, 22, 0.74);
   --modal-bg: rgba(22, 25, 35, 0.84);
+  --status-success: #34d399;
+  --status-warning: #fbbf24;
+  --focus-ring: rgba(255, 255, 255, 0.35);
   --badge-netease-bg: rgba(244, 63, 94, 0.16);
   --badge-netease-text: rgba(253, 164, 175, 0.95);
-  --badge-qishui-bg: rgba(6, 182, 212, 0.16);
-  --badge-qishui-text: rgba(103, 232, 249, 0.95);
   --badge-preview-bg: rgba(245, 158, 11, 0.16);
   --badge-preview-text: rgba(252, 211, 77, 0.95);
   --orb-opacity: 0.20;
   --btn-hover: rgba(255, 255, 255, 0.10);
+  --btn-press: rgba(255, 255, 255, 0.16);
+  --ripple-color: rgba(255, 255, 255, 0.20);
+  --ripple-color-accent: rgba(16, 19, 27, 0.18);
   --shadow-dock: 0 18px 48px rgba(0, 0, 0, 0.38);
+  --queue-scrim-bg: rgba(6, 8, 14, 0.24);
 }
 
 [data-theme="light"] {
@@ -61,29 +79,63 @@ body,
   --surface-1: rgba(255, 255, 255, 0.44);
   --surface-2: rgba(255, 255, 255, 0.68);
   --surface-hover: rgba(255, 255, 255, 0.56);
-  --dock-bg: rgba(255, 255, 255, 0.64);
+  --surface-press: rgba(15, 23, 42, 0.085);
+  --nav-hover-bg: rgba(255, 255, 255, 0.44);
+  --nav-active-bg: rgba(255, 255, 255, 0.68);
+  --hero-card-bg: linear-gradient(145deg, rgba(255, 255, 255, 0.68) 0%, rgba(248, 250, 253, 0.48) 100%);
+  --hero-card-border: rgba(255, 255, 255, 0.78);
+  --hero-shadow: 0 12px 32px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.90);
+  --hero-watermark: rgba(18, 23, 34, 0.055);
+  --win-pill-bg: rgba(255, 255, 255, 0.64);
+  --dock-surface-grad: linear-gradient(180deg, rgba(255, 255, 255, 0.80) 0%, rgba(246, 249, 254, 0.70) 100%);
+  --dock-specular: rgba(255, 255, 255, 0.96);
   --dock-border: rgba(255, 255, 255, 0.84);
   --border-subtle: rgba(255, 255, 255, 0.78);
   --divider: rgba(15, 23, 42, 0.075);
   --text-primary: rgba(18, 23, 34, 0.94);
-  --text-secondary: rgba(18, 23, 34, 0.56);
-  --text-muted: rgba(18, 23, 34, 0.38);
+  --text-secondary: rgba(18, 23, 34, 0.66);
+  --text-muted: rgba(18, 23, 34, 0.56);
   --pill-bg: rgba(15, 23, 42, 0.06);
   --pill-active-bg: rgba(18, 23, 34, 0.90);
   --pill-active-text: #f8fafc;
   --accent-btn-bg: rgba(18, 23, 34, 0.92);
   --accent-btn-text: #ffffff;
-  --overlay-bg: rgba(246, 248, 252, 0.78);
-  --modal-bg: rgba(255, 255, 255, 0.82);
+  --modal-bg: rgba(255, 255, 255, 0.86);
+  --status-success: #047857;
+  --status-warning: #b45309;
+  --focus-ring: rgba(15, 23, 42, 0.30);
   --badge-netease-bg: rgba(225, 29, 72, 0.11);
   --badge-netease-text: rgba(190, 18, 60, 0.92);
-  --badge-qishui-bg: rgba(8, 145, 178, 0.11);
-  --badge-qishui-text: rgba(14, 116, 144, 0.92);
   --badge-preview-bg: rgba(217, 119, 6, 0.12);
   --badge-preview-text: rgba(180, 83, 9, 0.95);
   --orb-opacity: 0.18;
   --btn-hover: rgba(15, 23, 42, 0.08);
+  --btn-press: rgba(15, 23, 42, 0.12);
+  --ripple-color: rgba(15, 23, 42, 0.13);
+  --ripple-color-accent: rgba(255, 255, 255, 0.32);
   --shadow-dock: 0 14px 40px rgba(15, 23, 42, 0.10);
+  --queue-scrim-bg: rgba(15, 23, 42, 0.08);
+}
+
+/* 窗口材质差异化叠色：Mica / Tabbed 更通透以透出系统桌面采样，Solid 使用高质感不透明底色 */
+[data-theme="dark"][data-material="mica"],
+[data-theme="dark"][data-material="tabbed"] {
+  --win-bg: rgba(16, 19, 27, 0.28);
+}
+
+[data-theme="light"][data-material="mica"],
+[data-theme="light"][data-material="tabbed"] {
+  --win-bg: rgba(248, 250, 253, 0.32);
+}
+
+[data-theme="dark"][data-material="solid"] {
+  --win-bg: #10131b;
+  --modal-bg: #181c27;
+}
+
+[data-theme="light"][data-material="solid"] {
+  --win-bg: #f4f7fb;
+  --modal-bg: #ffffff;
 }
 
 .app-drag {
@@ -94,8 +146,465 @@ body,
   -webkit-app-region: no-drag;
 }
 
-.acrylic-hover:hover {
+.acrylic-hover {
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.acrylic-hover:hover:not(:disabled) {
   background: var(--btn-hover);
+}
+
+/* 统一琉璃点击微交互体系：按下瞬时响应（70ms），松手轻弹性回弹（230ms） */
+.qianli-press {
+  transition:
+    transform 230ms var(--ease-spring-out),
+    scale 220ms var(--ease-spring-out),
+    background-color 150ms ease,
+    color 150ms ease,
+    border-color 160ms ease,
+    opacity 150ms ease,
+    box-shadow 180ms ease;
+}
+
+.qianli-press:active:not(:disabled) {
+  transform: scale(0.965);
+  transition-duration: 70ms, 70ms, 80ms, 80ms, 80ms, 80ms, 80ms;
+  transition-timing-function: var(--ease-press-in), var(--ease-press-in), ease, ease, ease, ease, ease;
+}
+
+.qianli-press-icon {
+  transition:
+    transform 240ms var(--ease-spring-out),
+    scale 220ms var(--ease-spring-out),
+    background-color 140ms ease,
+    color 140ms ease,
+    opacity 140ms ease;
+}
+
+.qianli-press-icon:active:not(:disabled) {
+  transform: scale(0.89);
+  transition-duration: 65ms, 65ms, 70ms, 70ms, 70ms;
+  transition-timing-function: var(--ease-press-in), var(--ease-press-in), ease, ease, ease;
+}
+
+/* 顶部窗控按钮：外框贴边不位移，内部图标轻按微缩 */
+.qianli-press-win {
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.qianli-press-win svg {
+  transition: transform 220ms var(--ease-spring-out);
+}
+
+.qianli-press-win:active svg {
+  transform: scale(0.84);
+  transition-duration: 65ms;
+  transition-timing-function: var(--ease-press-in);
+}
+
+/* 列表行（曲目行 / 队列行 / 浮层选项行）：纯 CSS 悬停、激活、按压反馈，避免 JS 内联样式冲突 */
+.qianli-press-row {
+  background: transparent;
+  transition:
+    transform 220ms var(--ease-spring-out),
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.qianli-press-row:hover {
+  background: var(--row-hover-bg, var(--surface-hover));
+}
+
+.qianli-press-row[data-current="true"] {
+  background: var(--row-active-bg, var(--surface-2));
+}
+
+.qianli-press-row:active:not(:has(button:active)) {
+  background: var(--row-press-bg, var(--surface-press));
+  transform: scale(0.992);
+  transition-duration: 70ms, 70ms, 70ms;
+  transition-timing-function: var(--ease-press-in), ease, ease;
+}
+
+/* 指针起点琉璃高光脉冲（纯合成器动画，无 DOM 增删、无回流、不阻塞连续点击） */
+.qianli-ripple {
+  position: relative;
+  overflow: hidden;
+}
+
+.qianli-ripple::after {
+  content: '';
+  position: absolute;
+  left: var(--rx, 50%);
+  top: var(--ry, 50%);
+  width: var(--rsize, 120px);
+  height: var(--rsize, 120px);
+  border-radius: 9999px;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate3d(-50%, -50%, 0) scale(0.22);
+  background: radial-gradient(
+    circle,
+    var(--ripple-tone, var(--ripple-color)) 0%,
+    transparent 70%
+  );
+}
+
+.qianli-ripple[data-ripple="accent"] {
+  --ripple-tone: var(--ripple-color-accent);
+}
+
+.qianli-ripple[data-pulse="a"]::after {
+  will-change: transform, opacity;
+  animation: glaze-ripple-a 380ms var(--ease-fluid) forwards;
+}
+
+.qianli-ripple[data-pulse="b"]::after {
+  will-change: transform, opacity;
+  animation: glaze-ripple-b 380ms var(--ease-fluid) forwards;
+}
+
+@keyframes glaze-ripple-a {
+  0% {
+    opacity: 0.72;
+    transform: translate3d(-50%, -50%, 0) scale(0.24);
+  }
+  45% {
+    opacity: 0.34;
+    transform: translate3d(-50%, -50%, 0) scale(1.02);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, -50%, 0) scale(1.32);
+  }
+}
+
+@keyframes glaze-ripple-b {
+  0% {
+    opacity: 0.72;
+    transform: translate3d(-50%, -50%, 0) scale(0.24);
+  }
+  45% {
+    opacity: 0.34;
+    transform: translate3d(-50%, -50%, 0) scale(1.02);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, -50%, 0) scale(1.32);
+  }
+}
+
+/* 喜欢红心切换弹性跳动 */
+@keyframes glaze-heart-pop {
+  0% {
+    transform: scale(0.76);
+  }
+  46% {
+    transform: scale(1.24);
+  }
+  100% {
+    transform: scale(1.05);
+  }
+}
+
+.qianli-heart-pop {
+  animation: glaze-heart-pop 340ms var(--ease-spring-out) both;
+}
+
+/* 设置开关弹性滑块 */
+.qianli-switch-thumb {
+  transition:
+    transform 240ms var(--ease-spring-out),
+    width 140ms ease,
+    background-color 180ms ease;
+}
+
+/* 视图与弹窗平滑进出场 */
+@keyframes glaze-view-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.996);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.qianli-view-enter {
+  animation: glaze-view-enter 300ms var(--ease-apple-sheet) both;
+}
+
+@keyframes glaze-track-meta-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 5px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.am-track-meta-enter {
+  animation: glaze-track-meta-in 320ms var(--ease-apple-sheet) both;
+}
+
+@keyframes glaze-sidebar-label-in {
+  from {
+    opacity: 0;
+    transform: translate3d(-4px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.am-sidebar-label-enter {
+  animation: glaze-sidebar-label-in 240ms var(--ease-apple-sheet) both;
+}
+
+.qianli-toast-pill {
+  opacity: 0;
+  transform: translate3d(0, -10px, 0) scale(0.96);
+  will-change: transform, opacity;
+  transition:
+    transform 200ms var(--ease-exit),
+    opacity 180ms var(--ease-exit);
+}
+
+.qianli-toast-pill[data-state="open"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    transform 320ms var(--ease-apple-sheet),
+    opacity 240ms var(--ease-apple-sheet);
+}
+
+.qianli-modal-backdrop {
+  opacity: 0;
+  transition: opacity 200ms var(--ease-exit);
+}
+
+.qianli-modal-backdrop[data-state="open"] {
+  opacity: 1;
+  transition: opacity 280ms var(--ease-apple-sheet);
+}
+
+.qianli-modal-panel {
+  opacity: 0;
+  transform: translate3d(0, 14px, 0) scale(0.965);
+  will-change: transform, opacity;
+  transition:
+    transform 200ms var(--ease-exit),
+    opacity 180ms var(--ease-exit);
+}
+
+.qianli-modal-panel[data-state="open"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    transform 340ms var(--ease-apple-sheet),
+    opacity 260ms var(--ease-apple-sheet);
+}
+
+/* 悬浮底栏：与侧边栏同频滑移，展开沉浸歌词时顺滑下沉退让，收起时微错峰轻盈回弹 */
+.qianli-dock-positioner {
+  transition: left 280ms var(--ease-apple-sheet);
+}
+
+.qianli-dock-shell {
+  transform: translate3d(0, 0, 0);
+  opacity: 1;
+  transition:
+    transform 320ms var(--ease-apple-sheet) 45ms,
+    opacity 240ms var(--ease-apple-sheet) 45ms,
+    box-shadow 360ms ease,
+    border-color 240ms ease;
+}
+
+.qianli-dock-shell[data-lyrics-open="true"] {
+  transform: translate3d(0, 14px, 0);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 260ms var(--ease-apple-sheet),
+    opacity 200ms var(--ease-exit),
+    box-shadow 360ms ease,
+    border-color 240ms ease;
+}
+
+/* Electron 主窗口生命周期协同过渡（仅在过渡期间激活合成变换，静止态零额外图层开销） */
+.qianli-window-shell {
+  transform-origin: center center;
+}
+
+@keyframes glaze-win-enter {
+  from {
+    opacity: 0.22;
+    transform: scale(0.985) translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes glaze-win-restore {
+  from {
+    opacity: 0.25;
+    transform: scale(0.982) translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes glaze-win-restore-native {
+  from {
+    opacity: 0.88;
+    transform: scale(0.988) translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes glaze-win-resize {
+  from {
+    opacity: 0.94;
+    transform: scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.qianli-window-shell[data-window-transition="enter"] {
+  will-change: transform, opacity;
+  animation: glaze-win-enter 220ms var(--ease-fluid) both;
+}
+
+.qianli-window-shell[data-window-transition="restore"] {
+  will-change: transform, opacity;
+  animation: glaze-win-restore 210ms var(--ease-fluid) both;
+}
+
+.qianli-window-shell[data-window-transition="restore-native"] {
+  will-change: transform, opacity;
+  animation: glaze-win-restore-native 190ms var(--ease-fluid) both;
+}
+
+.qianli-window-shell[data-window-transition="maximize"],
+.qianli-window-shell[data-window-transition="unmaximize"] {
+  will-change: transform, opacity;
+  animation: glaze-win-resize 180ms var(--ease-fluid) both;
+}
+
+.qianli-window-shell[data-window-transition="hide"],
+.qianli-window-shell[data-window-transition="close"] {
+  will-change: transform, opacity;
+  opacity: 0.14;
+  transform: scale(0.976) translate3d(0, 6px, 0);
+  transition:
+    transform 135ms var(--ease-exit),
+    opacity 135ms var(--ease-exit);
+}
+
+.qianli-window-shell[data-window-transition="minimize"] {
+  will-change: transform, opacity;
+  opacity: 0.14;
+  transform: scale(0.972) translate3d(0, 12px, 0);
+  transition:
+    transform 120ms var(--ease-exit),
+    opacity 120ms var(--ease-exit);
+}
+
+/* 窗口最小化或隐藏到托盘时暂停背景流光动画，降低后台 GPU 占用并避免唤醒掉帧 */
+.qianli-window-shell[data-window-transition="hidden"] .ambient-orb-a,
+.qianli-window-shell[data-window-transition="hidden"] .ambient-orb-b,
+.qianli-window-shell[data-window-transition="hidden"] .am-fluid-orb-a,
+.qianli-window-shell[data-window-transition="hidden"] .am-fluid-orb-b,
+.qianli-window-shell[data-window-transition="hidden"] .am-fluid-orb-c,
+.qianli-window-shell[data-window-transition="hidden"] .am-cover-mesh-a,
+.qianli-window-shell[data-window-transition="hidden"] .am-cover-mesh-b,
+.qianli-window-shell[data-window-transition="hidden"] .am-cover-mesh-c,
+.qianli-window-shell[data-window-transition="minimized"] .ambient-orb-a,
+.qianli-window-shell[data-window-transition="minimized"] .ambient-orb-b,
+.qianli-window-shell[data-window-transition="minimized"] .am-fluid-orb-a,
+.qianli-window-shell[data-window-transition="minimized"] .am-fluid-orb-b,
+.qianli-window-shell[data-window-transition="minimized"] .am-fluid-orb-c,
+.qianli-window-shell[data-window-transition="minimized"] .am-cover-mesh-a,
+.qianli-window-shell[data-window-transition="minimized"] .am-cover-mesh-b,
+.qianli-window-shell[data-window-transition="minimized"] .am-cover-mesh-c {
+  animation-play-state: paused !important;
+}
+
+.sidebar-shell {
+  transition: width 280ms var(--ease-apple-sheet), background-color 240ms ease;
+}
+
+.qianli-nav-item {
+  color: var(--text-secondary);
+  transition:
+    transform 230ms var(--ease-spring-out),
+    background-color 150ms ease,
+    color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.qianli-nav-item:hover {
+  background: var(--nav-hover-bg);
+  color: var(--text-primary);
+}
+
+.qianli-nav-item:active {
+  background: var(--surface-press);
+  transform: scale(0.975);
+  transition-duration: 70ms, 70ms, 70ms, 70ms;
+  transition-timing-function: var(--ease-press-in), ease, ease, ease;
+}
+
+.qianli-nav-item[data-active="true"] {
+  background: var(--nav-active-bg);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.qianli-card-lift {
+  transition: transform 230ms var(--ease-fluid);
+}
+
+.qianli-card-lift:hover {
+  transform: translateY(-3px);
+}
+
+.qianli-card-lift:active:not(:has(.qianli-card-fab:active)) {
+  transform: translateY(-1px) scale(0.984);
+  transition-duration: 75ms;
+  transition-timing-function: var(--ease-press-in);
+}
+
+.qianli-card-fab {
+  opacity: 0;
+  transform: translateY(6px) scale(0.92);
+  transition: opacity 190ms ease, transform 220ms var(--ease-spring-out);
+}
+
+.qianli-card-lift:hover .qianli-card-fab,
+.qianli-card-lift:focus-within .qianli-card-fab {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.qianli-card-fab:active {
+  transform: translateY(0) scale(0.89) !important;
+  transition-duration: 65ms;
+  transition-timing-function: var(--ease-press-in);
 }
 
 .acrylic-noise {
@@ -118,36 +627,6 @@ body,
 
 .thin-scroll::-webkit-scrollbar-thumb:hover {
   background: var(--text-muted);
-}
-
-input[type="range"].acrylic-range {
-  -webkit-appearance: none;
-  appearance: none;
-  background: transparent;
-  cursor: pointer;
-}
-
-input[type="range"].acrylic-range::-webkit-slider-runnable-track {
-  height: 3px;
-  border-radius: 99px;
-  background: var(--divider);
-}
-
-input[type="range"].acrylic-range::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 10px;
-  height: 10px;
-  margin-top: -3.5px;
-  border-radius: 999px;
-  background: var(--text-primary);
-  opacity: 0;
-  transition: opacity 0.15s ease, transform 0.15s ease;
-}
-
-.range-group:hover input[type="range"].acrylic-range::-webkit-slider-thumb,
-input[type="range"].acrylic-range:focus-visible::-webkit-slider-thumb {
-  opacity: 1;
 }
 
 .tabular-nums {
@@ -204,61 +683,480 @@ input[type="range"].acrylic-range:focus-visible::-webkit-slider-thumb {
   }
 }
 
-@keyframes slide-in-right {
-  from {
-    opacity: 0;
-    transform: translateX(20px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-@keyframes lyrics-enter {
-  from {
-    opacity: 0;
-    transform: translateY(16px) scale(0.99);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
 .animate-fade-soft {
   animation: fade-in-soft 0.2s ease-out both;
 }
 
-.animate-slide-right {
-  animation: slide-in-right 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+/* 播放列表抽屉：锚定右下角入口的 Apple 风格等比玻璃展开/收起动效 */
+.queue-backdrop {
+  background: var(--queue-scrim-bg);
+  opacity: 0;
+  transition: opacity 220ms var(--ease-exit);
 }
 
-.animate-lyrics-enter {
-  animation: lyrics-enter 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+.queue-backdrop[data-state="open"] {
+  opacity: 1;
+  transition: opacity 300ms var(--ease-apple-sheet);
+}
+
+.queue-drawer-panel {
+  transform-origin: calc(100% - 28px) 100%;
+  opacity: 0;
+  transform: translate3d(0, 18px, 0) scale(0.96);
+  will-change: transform, opacity;
+  transition:
+    transform 240ms var(--ease-exit),
+    opacity 190ms var(--ease-exit);
+}
+
+.queue-drawer-panel[data-state="open"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    transform 380ms var(--ease-apple-sheet),
+    opacity 260ms var(--ease-apple-sheet);
+}
+
+.queue-drawer-body {
+  opacity: 0;
+  transform: translate3d(0, 8px, 0);
+  transition:
+    transform 180ms var(--ease-exit),
+    opacity 150ms var(--ease-exit);
+}
+
+.queue-drawer-body[data-state="open"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 340ms var(--ease-apple-sheet) 35ms,
+    opacity 260ms var(--ease-apple-sheet) 35ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .queue-backdrop,
+  .queue-backdrop[data-state="open"],
+  .queue-drawer-panel,
+  .queue-drawer-panel[data-state="open"],
+  .queue-drawer-body,
+  .queue-drawer-body[data-state="open"] {
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+  }
 }
 
 .lyrics-mask {
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0%,
-    rgba(0, 0, 0, 1) 14%,
-    rgba(0, 0, 0, 1) 86%,
+    rgba(0, 0, 0, 0.72) 8%,
+    rgba(0, 0, 0, 1) 16%,
+    rgba(0, 0, 0, 1) 74%,
+    rgba(0, 0, 0, 0.65) 88%,
     transparent 100%
   );
   mask-image: linear-gradient(
     to bottom,
     transparent 0%,
-    rgba(0, 0, 0, 1) 14%,
-    rgba(0, 0, 0, 1) 86%,
+    rgba(0, 0, 0, 0.72) 8%,
+    rgba(0, 0, 0, 1) 16%,
+    rgba(0, 0, 0, 1) 74%,
+    rgba(0, 0, 0, 0.65) 88%,
     transparent 100%
   );
 }
 
-.lyric-line-transition {
+/* Apple Music 沉浸歌词字体与渲染优化 */
+.am-lyrics-font {
+  font-family: -apple-system, "SF Pro Display", "PingFang SC", "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  font-kerning: normal;
+  text-rendering: optimizeLegibility;
+}
+
+/* Apple Music 逐行弹性波浪级联滚动（仅近视口行提升合成层，避免百行 GPU 纹理爆炸） */
+.am-cascade-row {
+  transform-origin: left center;
+  transition-property: transform, opacity, filter, background-color;
+  transition-duration: 760ms, 520ms, 540ms, 200ms;
+  transition-timing-function:
+    cubic-bezier(0.22, 1.02, 0.32, 1),
+    cubic-bezier(0.25, 0.8, 0.25, 1),
+    cubic-bezier(0.25, 0.8, 0.25, 1),
+    ease;
+}
+
+.am-cascade-row[data-near="true"] {
+  will-change: transform, opacity, filter;
+}
+
+.am-lyric-text {
   transition:
-    opacity 0.36s cubic-bezier(0.22, 1, 0.36, 1),
-    filter 0.36s cubic-bezier(0.22, 1, 0.36, 1),
-    transform 0.36s cubic-bezier(0.22, 1, 0.36, 1),
-    color 0.3s ease;
+    color 420ms cubic-bezier(0.25, 0.8, 0.25, 1),
+    text-shadow 520ms cubic-bezier(0.25, 0.8, 0.25, 1),
+    opacity 420ms cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+
+.am-manual-mode .am-cascade-row {
+  transition-duration: 140ms, 240ms, 240ms, 150ms !important;
+  transition-delay: 0ms !important;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+.am-instant-mode .am-cascade-row {
+  transition-duration: 0ms !important;
+  transition-delay: 0ms !important;
+}
+
+.am-cascade-row:hover {
+  opacity: 0.96 !important;
+  filter: blur(0px) !important;
+  background-color: var(--am-row-hover, rgba(255, 255, 255, 0.08));
+}
+
+.am-cascade-row:active {
+  background-color: var(--am-row-active, rgba(255, 255, 255, 0.12));
+}
+
+/* L1：Apple Music 流光沉浸歌词页进出场（纯位移+透明度合成器滑行，关闭期间冻结内部超大模糊动画避免掉帧） */
+.am-lyrics-overlay {
+  contain: layout paint style;
+  backface-visibility: hidden;
+  opacity: 0;
+  transform: translate3d(0, 32px, 0);
+  will-change: transform, opacity;
+  pointer-events: none;
+  transition:
+    transform 280ms var(--ease-apple-sheet),
+    opacity 210ms cubic-bezier(0.32, 0, 0.55, 1);
+}
+
+.am-lyrics-overlay[data-state="open"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  pointer-events: auto;
+  transition:
+    transform 420ms var(--ease-apple-sheet),
+    opacity 280ms var(--ease-apple-sheet);
+}
+
+/* 收起/进场首帧冻结内部多层超大半径模糊动画，让 GPU 专注于主壳层 60fps 滑行 */
+.am-lyrics-overlay[data-state="closed"] .am-fluid-orb-a,
+.am-lyrics-overlay[data-state="closed"] .am-fluid-orb-b,
+.am-lyrics-overlay[data-state="closed"] .am-fluid-orb-c,
+.am-lyrics-overlay[data-state="closed"] .am-cover-mesh-a,
+.am-lyrics-overlay[data-state="closed"] .am-cover-mesh-b,
+.am-lyrics-overlay[data-state="closed"] .am-cover-mesh-c,
+.am-lyrics-overlay[data-state="closed"] .am-interlude-dot-1,
+.am-lyrics-overlay[data-state="closed"] .am-interlude-dot-2,
+.am-lyrics-overlay[data-state="closed"] .am-interlude-dot-3 {
+  animation-play-state: paused !important;
+}
+
+.am-fluid-canvas {
+  contain: strict;
+  transform: translateZ(0);
+}
+
+@keyframes am-fluid-drift-a {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+  }
+  33% {
+    transform: translate3d(7%, -5%, 0) scale(1.16) rotate(12deg);
+  }
+  66% {
+    transform: translate3d(-5%, 6%, 0) scale(0.96) rotate(-10deg);
+  }
+}
+
+@keyframes am-fluid-drift-b {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1.04) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(-8%, -6%, 0) scale(1.18) rotate(-16deg);
+  }
+}
+
+@keyframes am-fluid-drift-c {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(6%, 8%, 0) scale(1.14) rotate(14deg);
+  }
+}
+
+.am-fluid-orb-a {
+  animation: am-fluid-drift-a 22s ease-in-out infinite;
+}
+
+.am-fluid-orb-b {
+  animation: am-fluid-drift-b 26s ease-in-out infinite;
+}
+
+.am-fluid-orb-c {
+  animation: am-fluid-drift-c 19s ease-in-out infinite;
+}
+
+@keyframes am-cover-mesh-a {
+  0%, 100% {
+    transform: translate3d(-5%, -4%, 0) scale(1.42) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(6%, 4%, 0) scale(1.58) rotate(22deg);
+  }
+}
+
+@keyframes am-cover-mesh-b {
+  0%, 100% {
+    transform: translate3d(6%, 5%, 0) scale(1.38) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(-7%, -5%, 0) scale(1.54) rotate(-24deg);
+  }
+}
+
+@keyframes am-cover-mesh-c {
+  0%, 100% {
+    transform: translate3d(0%, 2%, 0) scale(1.46) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(-4%, -6%, 0) scale(1.62) rotate(18deg);
+  }
+}
+
+.am-cover-mesh-a {
+  animation: am-cover-mesh-a 28s ease-in-out infinite;
+}
+
+.am-cover-mesh-b {
+  animation: am-cover-mesh-b 34s ease-in-out infinite;
+}
+
+.am-cover-mesh-c {
+  animation: am-cover-mesh-c 38s ease-in-out infinite;
+}
+
+.am-popover {
+  transform-origin: bottom center;
+  opacity: 0;
+  transform: translate3d(0, 8px, 0) scale(0.96);
+  will-change: transform, opacity;
+  transition:
+    transform 160ms var(--ease-exit),
+    opacity 150ms var(--ease-exit);
+}
+
+.am-popover[data-state="open"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    transform 260ms var(--ease-apple-sheet),
+    opacity 200ms var(--ease-apple-sheet);
+}
+
+@keyframes am-popover-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.am-popover-enter {
+  animation: am-popover-in 220ms var(--ease-apple-sheet) both;
+}
+
+@keyframes am-interlude-dot {
+  0%, 100% {
+    opacity: 0.24;
+    transform: scale(0.76);
+  }
+  42% {
+    opacity: 1;
+    transform: scale(1.22);
+  }
+  72% {
+    opacity: 0.42;
+    transform: scale(0.9);
+  }
+}
+
+.am-interlude-dot-1 {
+  animation: am-interlude-dot 1.5s cubic-bezier(0.45, 0.05, 0.55, 0.95) 0s infinite;
+}
+
+.am-interlude-dot-2 {
+  animation: am-interlude-dot 1.5s cubic-bezier(0.45, 0.05, 0.55, 0.95) 0.24s infinite;
+}
+
+.am-interlude-dot-3 {
+  animation: am-interlude-dot 1.5s cubic-bezier(0.45, 0.05, 0.55, 0.95) 0.48s infinite;
+}
+
+.am-cover-spring {
+  transition:
+    transform 620ms var(--ease-apple-sheet),
+    box-shadow 520ms var(--ease-apple-sheet);
+}
+
+/* 沉浸歌词页顶部居中下拉收起横条（方案 B） */
+.am-grabber-bar {
+  background: rgba(255, 255, 255, 0.28);
+  transition:
+    width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms ease,
+    transform 160ms ease;
+}
+
+[data-theme="light"] .am-grabber-bar {
+  background: rgba(18, 23, 34, 0.22);
+}
+
+.am-grabber-btn:hover .am-grabber-bar,
+.am-grabber-btn:focus-visible .am-grabber-bar {
+  width: 54px;
+  height: 5px;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+[data-theme="light"] .am-grabber-btn:hover .am-grabber-bar,
+[data-theme="light"] .am-grabber-btn:focus-visible .am-grabber-bar {
+  background: rgba(18, 23, 34, 0.58);
+}
+
+.am-grabber-btn:active .am-grabber-bar {
+  transform: scaleX(0.92);
+}
+
+.am-grabber-hint {
+  opacity: 0;
+  transform: translateY(-3px);
+  transition: opacity 200ms ease, transform 200ms ease;
+}
+
+.am-grabber-btn:hover .am-grabber-hint,
+.am-grabber-btn:focus-visible .am-grabber-hint {
+  opacity: 0.78;
+  transform: translateY(0);
+}
+
+/* 沉浸播放页右侧：歌词与播放列表无缝景深切换 */
+.am-stage-pane {
+  will-change: transform, opacity;
+  transition:
+    transform 400ms var(--ease-apple-sheet),
+    opacity 300ms var(--ease-apple-sheet);
+}
+
+.am-stage-pane[data-pane="lyrics"][data-active="false"] {
+  opacity: 0;
+  transform: translate3d(0, -14px, 0) scale(0.98);
+  pointer-events: none;
+}
+
+.am-stage-pane[data-pane="lyrics"][data-active="true"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  pointer-events: auto;
+}
+
+.am-stage-pane[data-pane="queue"][data-active="false"] {
+  opacity: 0;
+  transform: translate3d(0, 18px, 0) scale(0.98);
+  pointer-events: none;
+}
+
+.am-stage-pane[data-pane="queue"][data-active="true"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  pointer-events: auto;
+}
+
+/* Apple Music 胶囊进度条（悬停或拖动时丝滑增厚） */
+.am-capsule-bar:hover .am-capsule-track,
+.am-capsule-bar[data-dragging="true"] .am-capsule-track {
+  height: 7px;
+}
+
+/* D1：灵动玻璃胶囊底栏顶置流光进度线 */
+.dock-top-thumb {
+  opacity: 0;
+  transform: translate(50%, -50%) scale(0.72);
+}
+
+.dock-top-progress:hover .dock-top-track,
+.dock-top-progress[data-dragging="true"] .dock-top-track {
+  height: 4px;
+}
+
+.dock-top-progress:hover .dock-top-thumb,
+.dock-top-progress[data-dragging="true"] .dock-top-thumb {
+  opacity: 1;
+  transform: translate(50%, -50%) scale(1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .am-lyrics-overlay,
+  .am-lyrics-overlay[data-state="open"],
+  .am-cover-spring,
+  .am-stage-pane,
+  .am-cascade-row,
+  .am-popover,
+  .am-popover[data-state="open"],
+  .qianli-dock-positioner,
+  .qianli-dock-shell,
+  .qianli-dock-shell[data-lyrics-open="true"],
+  .qianli-toast-pill,
+  .qianli-toast-pill[data-state="open"],
+  .qianli-press,
+  .qianli-press-icon,
+  .qianli-press-win,
+  .qianli-press-win svg,
+  .qianli-press-row,
+  .qianli-nav-item,
+  .qianli-card-lift,
+  .qianli-card-fab,
+  .qianli-switch-thumb,
+  .qianli-modal-backdrop,
+  .qianli-modal-backdrop[data-state="open"],
+  .qianli-modal-panel,
+  .qianli-modal-panel[data-state="open"],
+  .qianli-window-shell {
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+  }
+
+  .qianli-ripple::after {
+    display: none !important;
+  }
+
+  .ambient-orb-a,
+  .ambient-orb-b,
+  .eq-bar-1,
+  .eq-bar-2,
+  .eq-bar-3,
+  .animate-fade-soft,
+  .qianli-heart-pop,
+  .qianli-view-enter,
+  .am-track-meta-enter,
+  .am-sidebar-label-enter,
+  .qianli-window-shell,
+  .am-fluid-orb-a,
+  .am-fluid-orb-b,
+  .am-fluid-orb-c,
+  .am-cover-mesh-a,
+  .am-cover-mesh-b,
+  .am-cover-mesh-c,
+  .am-popover-enter,
+  .am-interlude-dot-1,
+  .am-interlude-dot-2,
+  .am-interlude-dot-3 {
+    animation: none !important;
+  }
 }
