@@ -8,6 +8,7 @@ import type {
   CloseAction,
   PersistedPlayerState,
   ProviderId,
+  SearchType,
   SystemSettingsPayload,
   ThemeMode,
   ThemePreference,
@@ -57,6 +58,13 @@ export function assertProviderId(value: unknown): ProviderId {
 export function assertSearchScope(value: unknown): ProviderId | 'all' {
   if (value === 'netease' || value === 'all') return value;
   throw new ProviderError('UNKNOWN_ERROR', '不支持的搜索范围');
+}
+
+export function assertSearchType(value: unknown): SearchType {
+  if (value === 'song' || value === 'playlist' || value === 'album' || value === 'artist') {
+    return value;
+  }
+  throw new ProviderError('UNKNOWN_ERROR', '不支持的搜索分类');
 }
 
 export function assertNumericId(value: unknown, fieldName: string): string {
@@ -424,6 +432,31 @@ export function registerIpcHandlers(deps: {
       const validScope = assertSearchScope(provider);
       const validLimit = assertBoundedInt(limit, 25, 1, 100, 'limit');
       return registry.search(validKeyword, validScope, validLimit);
+    })
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.SEARCH_COMPOSITE,
+    (e, keyword: unknown, type: unknown, limit?: unknown, offset?: unknown) =>
+      wrapResult(async () => {
+        checkSender(e);
+        const validKeyword = assertOptionalString(keyword, 'keyword', 500);
+        const validType = assertSearchType(type);
+        const validLimit = assertBoundedInt(limit, 30, 1, 100, 'limit');
+        const validOffset = assertBoundedInt(offset, 0, 0, 100_000, 'offset');
+        return registry.searchComposite(validKeyword, validType, validLimit, validOffset);
+      })
+  );
+  ipcMain.handle(IPC_CHANNELS.SEARCH_SUGGEST, (e, keyword: unknown) =>
+    wrapResult(async () => {
+      checkSender(e);
+      const validKeyword = assertOptionalString(keyword, 'keyword', 200);
+      return registry.getSearchSuggestions(validKeyword);
+    })
+  );
+  ipcMain.handle(IPC_CHANNELS.SEARCH_HOT, (e) =>
+    wrapResult(async () => {
+      checkSender(e);
+      return registry.getHotSearches();
     })
   );
   ipcMain.handle(IPC_CHANNELS.SHARE_RESOLVE, (e, url: unknown) =>

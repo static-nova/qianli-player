@@ -3,12 +3,16 @@ import type {
   AudioQuality,
   AuthStatus,
   HomeDiscoverData,
+  HotSearchItem,
   InitialWindowAppearance,
   LyricLine,
   PersistedPlayerState,
   ProviderId,
   QrLoginPollResult,
   QrLoginSession,
+  SearchPageResult,
+  SearchSuggestResult,
+  SearchType,
   ShareResolveResult,
   StreamResolution,
   SystemSettingsPayload,
@@ -40,6 +44,9 @@ export const IPC_CHANNELS = {
   LIBRARY_ADD_TO_PLAYLIST: 'library:add-to-playlist',
   DISCOVER_GET_HOME: 'discover:get-home',
   SEARCH_TRACKS: 'search:tracks',
+  SEARCH_COMPOSITE: 'search:composite',
+  SEARCH_SUGGEST: 'search:suggest',
+  SEARCH_HOT: 'search:hot',
   SHARE_RESOLVE: 'share:resolve',
 
   TRACK_GET_STREAM: 'track:get-stream',
@@ -87,6 +94,14 @@ export interface QianliAPI {
   addTrackToPlaylist(provider: ProviderId, playlistId: string, trackId: string): Promise<AppResult<boolean>>;
   getHomeDiscover(): Promise<AppResult<HomeDiscoverData>>;
   searchTracks(keyword: string, provider: ProviderId | 'all', limit?: number): Promise<AppResult<UnifiedTrack[]>>;
+  searchComposite(
+    keyword: string,
+    type: SearchType,
+    limit?: number,
+    offset?: number
+  ): Promise<AppResult<SearchPageResult>>;
+  getSearchSuggestions(keyword: string): Promise<AppResult<SearchSuggestResult>>;
+  getHotSearches(): Promise<AppResult<HotSearchItem[]>>;
   resolveShareUrl(url: string): Promise<AppResult<ShareResolveResult>>;
 
   getTrackStream(provider: ProviderId, trackId: string, quality?: AudioQuality): Promise<AppResult<StreamResolution>>;

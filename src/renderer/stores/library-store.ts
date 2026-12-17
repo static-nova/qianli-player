@@ -1,8 +1,13 @@
 import { create } from 'zustand';
 import type {
   HomeDiscoverData,
+  HotSearchItem,
   ProviderId,
+  SearchSuggestResult,
+  SearchType,
   ShareResolveResult,
+  UnifiedAlbum,
+  UnifiedArtist,
   UnifiedPlaylist,
   UnifiedTrack
 } from '@shared/types';
@@ -11,6 +16,9 @@ import { usePlayerStore } from './player-store';
 import { useUiStore } from './ui-store';
 
 export const PLAYLIST_PAGE_SIZE = 200;
+export const SEARCH_PAGE_SIZE = 30;
+export const MAX_SEARCH_HISTORY = 12;
+export const SEARCH_HISTORY_STORAGE_KEY = 'qianli:search-history';
 
 interface LibraryStore {
   playlists: Record<ProviderId, UnifiedPlaylist[]>;
@@ -30,7 +38,18 @@ interface LibraryStore {
   searchKeyword: string;
   /** 保留只读字段以兼容 useActiveQueue */
   readonly searchFilter: ProviderId | 'all';
+  searchType: SearchType;
   searchResults: UnifiedTrack[];
+  searchPlaylists: UnifiedPlaylist[];
+  searchAlbums: UnifiedAlbum[];
+  searchArtists: UnifiedArtist[];
+  searchTotal: number;
+  searchHasMore: boolean;
+  loadingMoreSearch: boolean;
+  searchHistory: string[];
+  hotSearches: HotSearchItem[];
+  loadingHotSearches: boolean;
+  searchSuggest: SearchSuggestResult | null;
   searching: boolean;
   resolvedShare: ShareResolveResult | null;
 
@@ -46,7 +65,13 @@ interface LibraryStore {
   playPlaylistDirect(playlist: UnifiedPlaylist): Promise<void>;
   openLikedPlaylist(): Promise<void>;
   setSearchKeyword(keyword: string): void;
-  executeSearch(keyword?: string): Promise<void>;
+  setSearchType(type: SearchType): void;
+  executeSearch(keyword?: string, overrideType?: SearchType): Promise<void>;
+  loadMoreSearchResults(): Promise<void>;
+  fetchHotSearches(force?: boolean): Promise<void>;
+  fetchSearchSuggestions(keyword: string): Promise<void>;
+  removeSearchHistoryItem(word: string): void;
+  clearSearchHistory(): void;
   clearResolvedShare(): void;
 }
 
@@ -56,9 +81,51 @@ let playlistReqSeq = 0;
 let loadAllActiveSeq = 0;
 let directPlayReqSeq = 0;
 let searchReqSeq = 0;
+let searchMoreReqSeq = 0;
+let hotSearchReqSeq = 0;
+let searchSuggestReqSeq = 0;
 let homeReqSeq = 0;
+let activeSearchKeyword = '';
 
 const MAX_PLAYLIST_AUTO_PAGES = 50;
+
+function loadSearchHistory(): string[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(SEARCH_HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const item of parsed) {
+      if (typeof item !== 'string') continue;
+      const word = item.trim();
+      if (!word || seen.has(word)) continue;
+      seen.add(word);
+      result.push(word);
+      if (result.length >= MAX_SEARCH_HISTORY) break;
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+function saveSearchHistory(history: string[]): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(SEARCH_HISTORY_STORAGE_KEY, JSON.stringify(history));
+  } catch {
+    // 忽略本地存储配额或环境异常
+  }
+}
+
+function pushSearchHistory(history: string[], word: string): string[] {
+  const trimmed = word.trim();
+  if (!trimmed) return history;
+  return [trimmed, ...history.filter((item) => item !== trimmed)].slice(0, MAX_SEARCH_HISTORY);
+}
 
 /** 按歌名、歌手、专辑对歌单内曲目执行大小写不敏感的多关键词筛选。 */
 export function filterPlaylistTracks(tracks: UnifiedTrack[], rawQuery: string): UnifiedTrack[] {
@@ -73,21 +140,31 @@ export function filterPlaylistTracks(tracks: UnifiedTrack[], rawQuery: string): 
   });
 }
 
-function mergeUniqueTracks(existing: UnifiedTrack[], incoming: UnifiedTrack[]): {
-  merged: UnifiedTrack[];
+function mergeUniqueByUid<T extends { uid: string }>(
+  existing: T[],
+  incoming: T[]
+): {
+  merged: T[];
   addedCount: number;
 } {
-  const seen = new Set(existing.map((t) => t.uid));
+  const seen = new Set(existing.map((item) => item.uid));
   const next = [...existing];
   let addedCount = 0;
-  for (const track of incoming) {
-    if (!seen.has(track.uid)) {
-      seen.add(track.uid);
-      next.push(track);
+  for (const item of incoming) {
+    if (!seen.has(item.uid)) {
+      seen.add(item.uid);
+      next.push(item);
       addedCount++;
     }
   }
   return { merged: next, addedCount };
+}
+
+function mergeUniqueTracks(existing: UnifiedTrack[], incoming: UnifiedTrack[]): {
+  merged: UnifiedTrack[];
+  addedCount: number;
+} {
+  return mergeUniqueByUid(existing, incoming);
 }
 
 export const useLibraryStore = create<LibraryStore>((set, get) => ({
@@ -107,7 +184,18 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
 
   searchKeyword: '',
   searchFilter: 'all',
+  searchType: 'song',
   searchResults: [],
+  searchPlaylists: [],
+  searchAlbums: [],
+  searchArtists: [],
+  searchTotal: 0,
+  searchHasMore: false,
+  loadingMoreSearch: false,
+  searchHistory: loadSearchHistory(),
+  hotSearches: [],
+  loadingHotSearches: false,
+  searchSuggest: null,
   searching: false,
   resolvedShare: null,
 
@@ -435,17 +523,65 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   },
 
   setSearchKeyword(searchKeyword) {
+    if (!searchKeyword.trim()) {
+      searchSuggestReqSeq++;
+      set({ searchKeyword, searchSuggest: null });
+      return;
+    }
     set({ searchKeyword });
   },
 
-  async executeSearch(explicitKeyword) {
+  setSearchType(type) {
+    if (get().searchType === type) return;
+    set({ searchType: type });
+    const keyword = get().searchKeyword.trim();
+    if (keyword && !/https?:\/\//i.test(keyword)) {
+      void get().executeSearch(keyword, type);
+    }
+  },
+
+  async executeSearch(explicitKeyword, overrideType) {
     const mySeq = ++searchReqSeq;
-    const keyword = (explicitKeyword ?? get().searchKeyword).trim();
+    searchMoreReqSeq++;
+    searchSuggestReqSeq++;
+
+    const activeType = overrideType ?? get().searchType;
+    const rawKeyword = explicitKeyword ?? get().searchKeyword;
+    const keyword = rawKeyword.trim();
+
     if (!keyword) {
-      set({ searchResults: [], resolvedShare: null, searching: false });
+      activeSearchKeyword = '';
+      set({
+        ...(explicitKeyword !== undefined ? { searchKeyword: explicitKeyword } : {}),
+        ...(overrideType ? { searchType: overrideType } : {}),
+        searchResults: [],
+        searchPlaylists: [],
+        searchAlbums: [],
+        searchArtists: [],
+        searchTotal: 0,
+        searchHasMore: false,
+        loadingMoreSearch: false,
+        resolvedShare: null,
+        searchSuggest: null,
+        searching: false
+      });
       return;
     }
-    set({ searching: true, resolvedShare: null });
+
+    set({
+      ...(explicitKeyword !== undefined ? { searchKeyword: explicitKeyword } : {}),
+      ...(overrideType ? { searchType: overrideType } : {}),
+      searching: true,
+      loadingMoreSearch: false,
+      resolvedShare: null,
+      searchSuggest: null,
+      searchResults: [],
+      searchPlaylists: [],
+      searchAlbums: [],
+      searchArtists: [],
+      searchTotal: 0,
+      searchHasMore: false
+    });
 
     try {
       if (/https?:\/\//i.test(keyword)) {
@@ -455,21 +591,48 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
           set({
             resolvedShare: shareRes.data,
             searchResults: shareRes.data.track ? [shareRes.data.track] : [],
+            searchPlaylists: [],
+            searchAlbums: [],
+            searchArtists: [],
+            searchTotal: shareRes.data.track ? 1 : 0,
+            searchHasMore: false,
             searching: false
           });
           return;
         }
-        set({ searchResults: [], resolvedShare: null, searching: false });
+        set({
+          searchResults: [],
+          searchPlaylists: [],
+          searchAlbums: [],
+          searchArtists: [],
+          searchTotal: 0,
+          searchHasMore: false,
+          resolvedShare: null,
+          searching: false
+        });
         useUiStore
           .getState()
           .showToast(shareRes.error?.message ?? '无法解析该分享链接，请确认是否为有效的网易云链接');
         return;
       }
 
-      const res = await window.qianliAPI.searchTracks(keyword, get().searchFilter, 30);
+      activeSearchKeyword = keyword;
+      const nextHistory = pushSearchHistory(get().searchHistory, keyword);
+      saveSearchHistory(nextHistory);
+      set({ searchHistory: nextHistory });
+
+      const res = await window.qianliAPI.searchComposite(keyword, activeType, SEARCH_PAGE_SIZE, 0);
       if (mySeq !== searchReqSeq) return;
       if (res.ok && res.data) {
-        set({ searchResults: res.data, searching: false });
+        set({
+          searchResults: activeType === 'song' ? res.data.tracks : [],
+          searchPlaylists: activeType === 'playlist' ? res.data.playlists : [],
+          searchAlbums: activeType === 'album' ? res.data.albums : [],
+          searchArtists: activeType === 'artist' ? res.data.artists : [],
+          searchTotal: res.data.total,
+          searchHasMore: res.data.hasMore,
+          searching: false
+        });
       } else {
         set({ searching: false });
         useUiStore.getState().showToast(res.error?.message ?? '搜索失败');
@@ -479,6 +642,140 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       set({ searching: false });
       useUiStore.getState().showToast('搜索失败');
     }
+  },
+
+  async loadMoreSearchResults() {
+    const {
+      searchKeyword,
+      searchType,
+      searching,
+      loadingMoreSearch,
+      searchHasMore,
+      resolvedShare
+    } = get();
+    const keyword = (activeSearchKeyword || searchKeyword).trim();
+    if (!keyword || resolvedShare || searching || loadingMoreSearch || !searchHasMore) {
+      return;
+    }
+
+    const offset =
+      searchType === 'song'
+        ? get().searchResults.length
+        : searchType === 'playlist'
+          ? get().searchPlaylists.length
+          : searchType === 'album'
+            ? get().searchAlbums.length
+            : get().searchArtists.length;
+
+    const mySearchSeq = searchReqSeq;
+    const myMoreSeq = ++searchMoreReqSeq;
+    set({ loadingMoreSearch: true });
+
+    try {
+      const res = await window.qianliAPI.searchComposite(
+        keyword,
+        searchType,
+        SEARCH_PAGE_SIZE,
+        offset
+      );
+      if (mySearchSeq !== searchReqSeq || myMoreSeq !== searchMoreReqSeq) return;
+
+      if (res.ok && res.data) {
+        if (searchType === 'song') {
+          const { merged, addedCount } = mergeUniqueByUid(get().searchResults, res.data.tracks);
+          set({
+            searchResults: merged,
+            searchTotal: res.data.total,
+            searchHasMore: res.data.hasMore && addedCount > 0,
+            loadingMoreSearch: false
+          });
+        } else if (searchType === 'playlist') {
+          const { merged, addedCount } = mergeUniqueByUid(
+            get().searchPlaylists,
+            res.data.playlists
+          );
+          set({
+            searchPlaylists: merged,
+            searchTotal: res.data.total,
+            searchHasMore: res.data.hasMore && addedCount > 0,
+            loadingMoreSearch: false
+          });
+        } else if (searchType === 'album') {
+          const { merged, addedCount } = mergeUniqueByUid(get().searchAlbums, res.data.albums);
+          set({
+            searchAlbums: merged,
+            searchTotal: res.data.total,
+            searchHasMore: res.data.hasMore && addedCount > 0,
+            loadingMoreSearch: false
+          });
+        } else {
+          const { merged, addedCount } = mergeUniqueByUid(get().searchArtists, res.data.artists);
+          set({
+            searchArtists: merged,
+            searchTotal: res.data.total,
+            searchHasMore: res.data.hasMore && addedCount > 0,
+            loadingMoreSearch: false
+          });
+        }
+      } else {
+        set({ loadingMoreSearch: false });
+        useUiStore.getState().showToast(res.error?.message ?? '加载更多搜索结果失败');
+      }
+    } catch {
+      if (mySearchSeq !== searchReqSeq || myMoreSeq !== searchMoreReqSeq) return;
+      set({ loadingMoreSearch: false });
+      useUiStore.getState().showToast('加载更多搜索结果失败');
+    }
+  },
+
+  async fetchHotSearches(force = false) {
+    if (!force && get().hotSearches.length > 0) return;
+    const mySeq = ++hotSearchReqSeq;
+    set({ loadingHotSearches: true });
+    try {
+      const res = await window.qianliAPI.getHotSearches();
+      if (mySeq !== hotSearchReqSeq) return;
+      if (res.ok && Array.isArray(res.data)) {
+        set({ hotSearches: res.data, loadingHotSearches: false });
+      } else {
+        set({ loadingHotSearches: false });
+      }
+    } catch {
+      if (mySeq !== hotSearchReqSeq) return;
+      set({ loadingHotSearches: false });
+    }
+  },
+
+  async fetchSearchSuggestions(keyword) {
+    const mySeq = ++searchSuggestReqSeq;
+    const trimmed = keyword.trim();
+    if (!trimmed || /https?:\/\//i.test(trimmed)) {
+      set({ searchSuggest: null });
+      return;
+    }
+    try {
+      const res = await window.qianliAPI.getSearchSuggestions(trimmed);
+      if (mySeq !== searchSuggestReqSeq) return;
+      if (res.ok && res.data) {
+        set({ searchSuggest: res.data });
+      } else {
+        set({ searchSuggest: null });
+      }
+    } catch {
+      if (mySeq !== searchSuggestReqSeq) return;
+      set({ searchSuggest: null });
+    }
+  },
+
+  removeSearchHistoryItem(word) {
+    const next = get().searchHistory.filter((item) => item !== word);
+    saveSearchHistory(next);
+    set({ searchHistory: next });
+  },
+
+  clearSearchHistory() {
+    saveSearchHistory([]);
+    set({ searchHistory: [] });
   },
 
   clearResolvedShare() {

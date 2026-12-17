@@ -1,6 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { QianliAPI } from '@shared/ipc-channels';
-import type { AppResult, UnifiedPlaylist, UnifiedTrack } from '@shared/types';
+import type {
+  AppResult,
+  HotSearchItem,
+  SearchPageResult,
+  SearchSuggestResult,
+  UnifiedAlbum,
+  UnifiedArtist,
+  UnifiedPlaylist,
+  UnifiedTrack
+} from '@shared/types';
 import { extractAmbientColors } from '@renderer/audio/cover-palette';
 import { useAuthStore } from '@renderer/stores/auth-store';
 import { filterPlaylistTracks, PLAYLIST_PAGE_SIZE, useLibraryStore } from '@renderer/stores/library-store';
@@ -64,6 +73,15 @@ function createMockApi(overrides: Partial<QianliAPI> = {}): QianliAPI {
       }
     })),
     searchTracks: vi.fn(async () => ({ ok: true, data: [] })),
+    searchComposite: vi.fn(async (_kw, type) => ({
+      ok: true,
+      data: { type, tracks: [], playlists: [], albums: [], artists: [], total: 0, hasMore: false }
+    })),
+    getSearchSuggestions: vi.fn(async () => ({
+      ok: true,
+      data: { keywords: [], songs: [], artists: [], albums: [], playlists: [] }
+    })),
+    getHotSearches: vi.fn(async () => ({ ok: true, data: [] })),
     resolveShareUrl: vi.fn(async () => ({ ok: false })),
     getTrackStream: vi.fn(async () => ({ ok: false })),
     getTrackLyrics: vi.fn(async () => ({ ok: true, data: [] })),
@@ -94,7 +112,18 @@ describe('library-store', () => {
       homeDiscover: null,
       loadingHome: false,
       searchKeyword: '',
+      searchType: 'song',
       searchResults: [],
+      searchPlaylists: [],
+      searchAlbums: [],
+      searchArtists: [],
+      searchTotal: 0,
+      searchHasMore: false,
+      loadingMoreSearch: false,
+      searchHistory: [],
+      hotSearches: [],
+      loadingHotSearches: false,
+      searchSuggest: null,
       searching: false,
       resolvedShare: null
     });
@@ -332,6 +361,213 @@ describe('library-store', () => {
     expect(getPlaylistTracks).toHaveBeenCalledTimes(3);
     expect(useLibraryStore.getState().activeTracks).toHaveLength(PLAYLIST_PAGE_SIZE * 2 + 1);
     expect(useLibraryStore.getState().activePlaylistHasMore).toBe(false);
+  });
+
+  it('搜索历史支持去重前置、上限 12 条持久化以及单条删除与清空', async () => {
+    const storageMap = new Map<string, string>();
+    const mockLocalStorage = {
+      getItem: vi.fn((k: string) => storageMap.get(k) ?? null),
+      setItem: vi.fn((k: string, v: string) => {
+        storageMap.set(k, v);
+      }),
+      removeItem: vi.fn((k: string) => {
+        storageMap.delete(k);
+      })
+    };
+    const searchComposite = vi.fn(async (_kw, type) => ({
+      ok: true as const,
+      data: { type, tracks: [], playlists: [], albums: [], artists: [], total: 0, hasMore: false }
+    }));
+    vi.stubGlobal('localStorage', mockLocalStorage);
+    vi.stubGlobal('window', { qianliAPI: createMockApi({ searchComposite }) });
+
+    for (let i = 1; i <= 13; i++) {
+      await useLibraryStore.getState().executeSearch(`关键词${i}`);
+    }
+    expect(useLibraryStore.getState().searchHistory).toHaveLength(12);
+    expect(useLibraryStore.getState().searchHistory[0]).toBe('关键词13');
+    expect(useLibraryStore.getState().searchHistory).not.toContain('关键词1');
+
+    // 重复搜索旧词时去重并前置
+    await useLibraryStore.getState().executeSearch('关键词5');
+    expect(useLibraryStore.getState().searchHistory).toHaveLength(12);
+    expect(useLibraryStore.getState().searchHistory[0]).toBe('关键词5');
+    expect(useLibraryStore.getState().searchHistory.filter((w) => w === '关键词5')).toHaveLength(1);
+
+    // 单条删除与清空
+    useLibraryStore.getState().removeSearchHistoryItem('关键词5');
+    expect(useLibraryStore.getState().searchHistory).not.toContain('关键词5');
+    useLibraryStore.getState().clearSearchHistory();
+    expect(useLibraryStore.getState().searchHistory).toEqual([]);
+  });
+
+  it('支持多分类搜索、loadMoreSearchResults 去重分页及 seq 竞态防护', async () => {
+    let resolvePage2!: (v: AppResult<SearchPageResult>) => void;
+    const album1: UnifiedAlbum = {
+      uid: 'netease:a1',
+      id: 'a1',
+      provider: 'netease',
+      name: '叶惠美',
+      artist: '周杰伦',
+      artistId: '6452',
+      coverUrl: ''
+    };
+    const artist1: UnifiedArtist = {
+      uid: 'netease:ar1',
+      id: 'ar1',
+      provider: 'netease',
+      name: '周杰伦',
+      avatarUrl: ''
+    };
+
+    const searchComposite = vi
+      .fn()
+      // 1. 首次单曲搜索
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          type: 'song',
+          tracks: [makeTrack('1'), makeTrack('2')],
+          playlists: [],
+          albums: [],
+          artists: [],
+          total: 4,
+          hasMore: true
+        }
+      })
+      // 2. 加载更多单曲（含重复项 '2'）
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          type: 'song',
+          tracks: [makeTrack('2'), makeTrack('3'), makeTrack('4')],
+          playlists: [],
+          albums: [],
+          artists: [],
+          total: 4,
+          hasMore: false
+        }
+      })
+      // 3. 切到专辑分类
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          type: 'album',
+          tracks: [],
+          playlists: [],
+          albums: [album1],
+          artists: [],
+          total: 2,
+          hasMore: true
+        }
+      })
+      // 4. 专辑加载更多（挂起模拟慢响应）
+      .mockImplementationOnce(
+        () =>
+          new Promise<AppResult<SearchPageResult>>((resolve) => {
+            resolvePage2 = resolve;
+          })
+      )
+      // 5. 慢分页未返回时切到歌手分类
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          type: 'artist',
+          tracks: [],
+          playlists: [],
+          albums: [],
+          artists: [artist1],
+          total: 1,
+          hasMore: false
+        }
+      });
+
+    vi.stubGlobal('window', { qianliAPI: createMockApi({ searchComposite }) });
+
+    await useLibraryStore.getState().executeSearch('周杰伦');
+    expect(useLibraryStore.getState().searchResults.map((t) => t.id)).toEqual(['1', '2']);
+    expect(useLibraryStore.getState().searchHasMore).toBe(true);
+
+    await useLibraryStore.getState().loadMoreSearchResults();
+    expect(searchComposite).toHaveBeenNthCalledWith(2, '周杰伦', 'song', 30, 2);
+    expect(useLibraryStore.getState().searchResults.map((t) => t.id)).toEqual(['1', '2', '3', '4']);
+    expect(useLibraryStore.getState().searchHasMore).toBe(false);
+
+    // 切换分类自动重搜
+    useLibraryStore.getState().setSearchType('album');
+    await vi.waitFor(() => {
+      expect(useLibraryStore.getState().searchAlbums).toEqual([album1]);
+    });
+
+    // 发起慢分页请求，然后立刻切到 artist 分类
+    const staleMore = useLibraryStore.getState().loadMoreSearchResults();
+    useLibraryStore.getState().setSearchType('artist');
+    await vi.waitFor(() => {
+      expect(useLibraryStore.getState().searchArtists).toEqual([artist1]);
+    });
+
+    // 慢分页晚到后必须被 seq 丢弃，不能污染当前状态
+    resolvePage2({
+      ok: true,
+      data: {
+        type: 'album',
+        tracks: [],
+        playlists: [],
+        albums: [{ ...album1, uid: 'netease:a2', id: 'a2', name: '范特西' }],
+        artists: [],
+        total: 2,
+        hasMore: false
+      }
+    });
+    await staleMore;
+    expect(useLibraryStore.getState().searchType).toBe('artist');
+    expect(useLibraryStore.getState().searchAlbums).toEqual([]);
+    expect(useLibraryStore.getState().searchArtists).toEqual([artist1]);
+  });
+
+  it('fetchHotSearches 与 fetchSearchSuggestions 具备 seq 防竞态覆盖', async () => {
+    let resolveSlowSuggest!: (v: AppResult<SearchSuggestResult>) => void;
+    const hotItems: HotSearchItem[] = [{ searchWord: '晴天', score: 88888, content: '经典' }];
+    const fastSuggest: SearchSuggestResult = {
+      keywords: ['周杰伦'],
+      songs: [],
+      artists: [{ id: '6452', name: '周杰伦' }],
+      albums: [],
+      playlists: []
+    };
+    const slowSuggest: SearchSuggestResult = {
+      keywords: ['旧联想'],
+      songs: [],
+      artists: [],
+      albums: [],
+      playlists: []
+    };
+
+    const getHotSearches = vi.fn(async () => ({ ok: true as const, data: hotItems }));
+    const getSearchSuggestions = vi.fn((kw: string) => {
+      if (kw === '周') {
+        return new Promise<AppResult<SearchSuggestResult>>((resolve) => {
+          resolveSlowSuggest = resolve;
+        });
+      }
+      return Promise.resolve<AppResult<SearchSuggestResult>>({ ok: true, data: fastSuggest });
+    });
+
+    vi.stubGlobal('window', {
+      qianliAPI: createMockApi({ getHotSearches, getSearchSuggestions })
+    });
+
+    await useLibraryStore.getState().fetchHotSearches();
+    expect(useLibraryStore.getState().hotSearches).toEqual(hotItems);
+
+    const slowTask = useLibraryStore.getState().fetchSearchSuggestions('周');
+    const fastTask = useLibraryStore.getState().fetchSearchSuggestions('周杰伦');
+    await fastTask;
+    expect(useLibraryStore.getState().searchSuggest).toEqual(fastSuggest);
+
+    resolveSlowSuggest({ ok: true, data: slowSuggest });
+    await slowTask;
+    expect(useLibraryStore.getState().searchSuggest).toEqual(fastSuggest);
   });
 });
 

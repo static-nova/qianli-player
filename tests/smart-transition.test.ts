@@ -137,6 +137,15 @@ function createMockAPI(overrides: Partial<QianliAPI> = {}): QianliAPI {
       }
     })),
     searchTracks: vi.fn(async () => ({ ok: true, data: [] })),
+    searchComposite: vi.fn(async (_kw, type) => ({
+      ok: true,
+      data: { type, tracks: [], playlists: [], albums: [], artists: [], total: 0, hasMore: false }
+    })),
+    getSearchSuggestions: vi.fn(async () => ({
+      ok: true,
+      data: { keywords: [], songs: [], artists: [], albums: [], playlists: [] }
+    })),
+    getHotSearches: vi.fn(async () => ({ ok: true, data: [] })),
     resolveShareUrl: vi.fn(async () => ({ ok: false })),
     getTrackStream: vi.fn(async (_provider, id) => ({
       ok: true,

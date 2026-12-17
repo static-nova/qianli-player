@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  mapNeteaseAlbum,
+  mapNeteaseArtist,
   mapNeteaseDiscoverPlaylist,
   mapNeteaseNewSong,
   mapNeteasePlaylist,
@@ -129,5 +131,105 @@ describe('netease-mapper', () => {
     expect(mapNeteasePlaylist(undefined, 1)).toMatchObject({ id: '', name: '未命名歌单', trackCount: 0 });
     expect(mapNeteaseDiscoverPlaylist(null)).toMatchObject({ id: '', isLiked: false, isMine: false });
     expect(mapNeteaseNewSong(null)).toMatchObject({ id: '', title: '未知歌曲' });
+  });
+
+  it('从 ar/artists 与 al/album 提取 artistIds 与 albumId 并过滤无效 0 ID', () => {
+    const trackFromAr = mapNeteaseTrack({
+      id: 186016,
+      name: '晴天',
+      ar: [
+        { id: 6452, name: '周杰伦' },
+        { id: 0, name: '伴唱' },
+        { id: 2116, name: '合唱' }
+      ],
+      al: { id: 18907, name: '叶惠美', picUrl: 'http://p1.music.126.net/cover.jpg' },
+      dt: 269000
+    });
+    expect(trackFromAr.artistIds).toEqual(['6452', '2116']);
+    expect(trackFromAr.albumId).toBe('18907');
+
+    const trackFromArtists = mapNeteaseTrack({
+      id: 5566,
+      name: 'Modern Loneliness',
+      artists: [{ id: 12002248, name: 'LAUV' }],
+      album: { id: 86209123, name: 'How I am Feeling' },
+      duration: 252000
+    });
+    expect(trackFromArtists.artistIds).toEqual(['12002248']);
+    expect(trackFromArtists.albumId).toBe('86209123');
+
+    const zeroAlbum = mapNeteaseTrack({
+      id: 99,
+      name: '无专辑ID',
+      ar: [{ id: 0, name: '未知' }],
+      al: { id: 0, name: '未知' }
+    });
+    expect(zeroAlbum.artistIds).toBeUndefined();
+    expect(zeroAlbum.albumId).toBeUndefined();
+  });
+
+  it('mapNeteaseArtist 与 mapNeteaseAlbum 正确映射字段、升级 https 封面并防御畸形输入', () => {
+    const artist = mapNeteaseArtist({
+      id: 6452,
+      name: '周杰伦',
+      picUrl: 'http://p1.music.126.net/jay.jpg',
+      alias: ['Jay Chou'],
+      albumSize: 38,
+      musicSize: 520
+    });
+    expect(artist).toEqual({
+      uid: 'netease:6452',
+      id: '6452',
+      provider: 'netease',
+      name: '周杰伦',
+      avatarUrl: 'https://p1.music.126.net/jay.jpg?param=400y400',
+      alias: 'Jay Chou',
+      albumCount: 38,
+      musicCount: 520
+    });
+
+    const fallbackArtist = mapNeteaseArtist({
+      id: 2116,
+      name: '陈奕迅',
+      picUrl: '',
+      img1v1Url: 'http://p2.music.126.net/eason.jpg'
+    });
+    expect(fallbackArtist.avatarUrl).toBe('https://p2.music.126.net/eason.jpg?param=400y400');
+    expect(mapNeteaseArtist(null)).toEqual({
+      uid: 'netease:',
+      id: '',
+      provider: 'netease',
+      name: '未知歌手',
+      avatarUrl: ''
+    });
+
+    const album = mapNeteaseAlbum({
+      id: 18907,
+      name: '叶惠美',
+      artist: { id: 6452, name: '周杰伦' },
+      picUrl: 'http://p3.music.126.net/yhm.jpg',
+      publishTime: 1059580800000,
+      size: 11
+    });
+    expect(album).toEqual({
+      uid: 'netease:18907',
+      id: '18907',
+      provider: 'netease',
+      name: '叶惠美',
+      artist: '周杰伦',
+      artistId: '6452',
+      coverUrl: 'https://p3.music.126.net/yhm.jpg?param=400y400',
+      publishTime: 1059580800000,
+      size: 11
+    });
+
+    expect(mapNeteaseAlbum(undefined)).toEqual({
+      uid: 'netease:',
+      id: '',
+      provider: 'netease',
+      name: '未知专辑',
+      artist: '',
+      coverUrl: ''
+    });
   });
 });

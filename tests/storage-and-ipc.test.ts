@@ -141,6 +141,7 @@ import {
   assertOptionalAudioQuality,
   assertPersistedState,
   assertProviderId,
+  assertSearchType,
   assertSystemSettingsPayload,
   assertThemeMode,
   registerIpcHandlers
@@ -375,6 +376,48 @@ describe('StateStore & Sanitization', () => {
     expect(cleaned?.settings?.themePreference).toBe('system');
     expect(cleaned?.settings?.windowMaterial).toBe('solid');
     expect(cleaned?.settings?.ambientGlow).toBe(false);
+  });
+
+  it('sanitizes optional artistIds and albumId on persisted tracks safely', () => {
+    const cleaned = sanitizePersistedState({
+      theme: 'dark',
+      volume: 0.7,
+      playMode: 'list',
+      currentIndex: 0,
+      queue: [
+        {
+          uid: 'netease:186016',
+          id: '186016',
+          provider: 'netease',
+          title: '晴天',
+          artists: ['周杰伦'],
+          artistIds: ['6452', '', 123, 'x'.repeat(80), ' 2116 '],
+          album: '叶惠美',
+          albumId: ' 18907 ',
+          coverUrl: 'https://p1.music.126.net/a.jpg',
+          durationMs: 269000,
+          playable: true
+        },
+        {
+          uid: 'netease:999',
+          id: '999',
+          provider: 'netease',
+          title: '非法ID字段',
+          artists: ['测试'],
+          artistIds: 'not-array',
+          album: '专辑',
+          albumId: 'y'.repeat(100),
+          coverUrl: '',
+          durationMs: 1000,
+          playable: true
+        }
+      ]
+    });
+
+    expect(cleaned?.queue[0].artistIds).toEqual(['6452', '2116']);
+    expect(cleaned?.queue[0].albumId).toBe('18907');
+    expect(cleaned?.queue[1].artistIds).toBeUndefined();
+    expect(cleaned?.queue[1].albumId).toBeUndefined();
   });
 });
 
@@ -778,6 +821,97 @@ describe('IPC Validation & registerIpcHandlers', () => {
     expect(unlikeItem?.click).toBeTypeOf('function');
     unlikeItem!.click!();
     expect(mockWebContents.send).toHaveBeenCalledWith(IPC_CHANNELS.EVENT_MEDIA_ACTION, 'toggle-like');
+  });
+
+  it('validates SEARCH_COMPOSITE, SEARCH_SUGGEST, and SEARCH_HOT IPC parameters and sender', async () => {
+    expect(assertSearchType('song')).toBe('song');
+    expect(assertSearchType('playlist')).toBe('playlist');
+    expect(assertSearchType('album')).toBe('album');
+    expect(assertSearchType('artist')).toBe('artist');
+    expect(() => assertSearchType('mv')).toThrow(ProviderError);
+    expect(() => assertSearchType('__proto__')).toThrow(ProviderError);
+    expect(() => assertSearchType(1)).toThrow(ProviderError);
+
+    const mockWebContents = { send: vi.fn() };
+    const mockWindow = {
+      isDestroyed: () => false,
+      webContents: mockWebContents
+    };
+    const searchComposite = vi.fn(async () => ({
+      type: 'song',
+      tracks: [],
+      playlists: [],
+      albums: [],
+      artists: [],
+      total: 0,
+      hasMore: false
+    }));
+    const getSearchSuggestions = vi.fn(async () => ({
+      keywords: ['晴天'],
+      songs: [],
+      artists: [],
+      albums: [],
+      playlists: []
+    }));
+    const getHotSearches = vi.fn(async () => [{ searchWord: '晴天', score: 100 }]);
+
+    registerIpcHandlers({
+      getWindow: () => mockWindow as unknown as Electron.BrowserWindow,
+      registry: {
+        searchComposite,
+        getSearchSuggestions,
+        getHotSearches
+      } as never,
+      audioProxy: { registerStream: vi.fn() } as never,
+      stateStore: new StateStore(tmpDir),
+      allowedUrlCheck: (url) => url.startsWith('http://localhost:5173/')
+    });
+
+    const validEvent = {
+      sender: mockWebContents,
+      senderFrame: { url: 'http://localhost:5173/index.html' }
+    };
+    const untrustedEvent = {
+      sender: mockWebContents,
+      senderFrame: { url: 'https://evil.example/' }
+    };
+
+    const compositeHandler = electronMock.invokeHandlers.get(IPC_CHANNELS.SEARCH_COMPOSITE)!;
+    const suggestHandler = electronMock.invokeHandlers.get(IPC_CHANNELS.SEARCH_SUGGEST)!;
+    const hotHandler = electronMock.invokeHandlers.get(IPC_CHANNELS.SEARCH_HOT)!;
+
+    expect(compositeHandler).toBeTypeOf('function');
+    expect(suggestHandler).toBeTypeOf('function');
+    expect(hotHandler).toBeTypeOf('function');
+
+    // 未授权来源全部拒绝
+    expect(((await compositeHandler(untrustedEvent, '周杰伦', 'song')) as { ok: boolean }).ok).toBe(false);
+    expect(((await suggestHandler(untrustedEvent, '周杰伦')) as { ok: boolean }).ok).toBe(false);
+    expect(((await hotHandler(untrustedEvent)) as { ok: boolean }).ok).toBe(false);
+
+    // 非法 type、越界 limit/offset、非法 keyword 全部拦截
+    expect(((await compositeHandler(validEvent, '周杰伦', 'mv', 30, 0)) as { ok: boolean }).ok).toBe(false);
+    expect(((await compositeHandler(validEvent, '周杰伦', 'song', 0, 0)) as { ok: boolean }).ok).toBe(false);
+    expect(((await compositeHandler(validEvent, '周杰伦', 'song', 101, 0)) as { ok: boolean }).ok).toBe(false);
+    expect(((await compositeHandler(validEvent, '周杰伦', 'song', 30, -1)) as { ok: boolean }).ok).toBe(false);
+    expect(((await compositeHandler(validEvent, '周杰伦', 'song', 30, 100_001)) as { ok: boolean }).ok).toBe(false);
+    expect(((await compositeHandler(validEvent, 123, 'song', 30, 0)) as { ok: boolean }).ok).toBe(false);
+    expect(((await suggestHandler(validEvent, 'x'.repeat(201))) as { ok: boolean }).ok).toBe(false);
+    expect(searchComposite).not.toHaveBeenCalled();
+    expect(getSearchSuggestions).not.toHaveBeenCalled();
+
+    // 合法请求正常透传
+    const okComp = (await compositeHandler(validEvent, '周杰伦', 'album', 20, 40)) as { ok: boolean };
+    expect(okComp.ok).toBe(true);
+    expect(searchComposite).toHaveBeenCalledWith('周杰伦', 'album', 20, 40);
+
+    const okSuggest = (await suggestHandler(validEvent, '晴天')) as { ok: boolean };
+    expect(okSuggest.ok).toBe(true);
+    expect(getSearchSuggestions).toHaveBeenCalledWith('晴天');
+
+    const okHot = (await hotHandler(validEvent)) as { ok: boolean; data?: unknown[] };
+    expect(okHot.ok).toBe(true);
+    expect(okHot.data).toEqual([{ searchWord: '晴天', score: 100 }]);
   });
 });
 

@@ -11,6 +11,7 @@ import type {
   InitialWindowAppearance,
   PersistedPlayerState,
   ProviderId,
+  SearchType,
   SystemSettingsPayload,
   ThemeMode,
   WindowMaterial,
@@ -63,6 +64,11 @@ const api: QianliAPI = {
   getHomeDiscover: () => ipcRenderer.invoke(IPC_CHANNELS.DISCOVER_GET_HOME),
   searchTracks: (keyword: string, provider: ProviderId | 'all', limit?: number) =>
     ipcRenderer.invoke(IPC_CHANNELS.SEARCH_TRACKS, keyword, provider, limit),
+  searchComposite: (keyword: string, type: SearchType, limit?: number, offset?: number) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SEARCH_COMPOSITE, keyword, type, limit, offset),
+  getSearchSuggestions: (keyword: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SEARCH_SUGGEST, keyword),
+  getHotSearches: () => ipcRenderer.invoke(IPC_CHANNELS.SEARCH_HOT),
   resolveShareUrl: (url: string) => ipcRenderer.invoke(IPC_CHANNELS.SHARE_RESOLVE, url),
 
   getTrackStream: (provider: ProviderId, trackId: string, quality?: AudioQuality) =>

@@ -40,6 +40,22 @@ function sanitizeTrack(raw: unknown): UnifiedTrack | null {
         .slice(0, 30)
         .map((a) => a.slice(0, 120))
     : [];
+  const artistIds = Array.isArray(obj.artistIds)
+    ? obj.artistIds
+        .filter((aid): aid is string => {
+          if (typeof aid !== 'string') return false;
+          const trimmed = aid.trim();
+          return trimmed.length > 0 && trimmed.length <= 64;
+        })
+        .slice(0, 30)
+        .map((aid) => aid.trim())
+    : undefined;
+  const albumId =
+    typeof obj.albumId === 'string' &&
+    obj.albumId.trim().length > 0 &&
+    obj.albumId.trim().length <= 64
+      ? obj.albumId.trim()
+      : undefined;
 
   let coverUrl = '';
   if (typeof obj.coverUrl === 'string' && obj.coverUrl.length <= 2048) {
@@ -62,7 +78,9 @@ function sanitizeTrack(raw: unknown): UnifiedTrack | null {
     provider: 'netease',
     title,
     artists,
+    ...(artistIds && artistIds.length > 0 ? { artistIds } : {}),
     album,
+    ...(albumId ? { albumId } : {}),
     coverUrl,
     durationMs,
     playable,

@@ -85,11 +85,63 @@ export interface UnifiedTrack {
   provider: ProviderId;
   title: string;
   artists: string[];
+  artistIds?: string[];
   album: string;
+  albumId?: string;
   coverUrl: string;
   durationMs: number;
   isPreviewOnly?: boolean;
   playable: boolean;
+}
+
+export type SearchType = 'song' | 'playlist' | 'album' | 'artist';
+
+export interface UnifiedArtist {
+  uid: string;
+  id: string;
+  provider: ProviderId;
+  name: string;
+  avatarUrl: string;
+  alias?: string;
+  albumCount?: number;
+  musicCount?: number;
+}
+
+export interface UnifiedAlbum {
+  uid: string;
+  id: string;
+  provider: ProviderId;
+  name: string;
+  artist: string;
+  artistId?: string;
+  coverUrl: string;
+  publishTime?: number;
+  size?: number;
+}
+
+export interface SearchPageResult {
+  type: SearchType;
+  tracks: UnifiedTrack[];
+  playlists: UnifiedPlaylist[];
+  albums: UnifiedAlbum[];
+  artists: UnifiedArtist[];
+  total: number;
+  hasMore: boolean;
+}
+
+export interface SearchSuggestResult {
+  keywords: string[];
+  songs: Array<{ id: string; name: string; artist: string }>;
+  artists: Array<{ id: string; name: string }>;
+  albums: Array<{ id: string; name: string; artist: string }>;
+  playlists: Array<{ id: string; name: string }>;
+}
+
+export interface HotSearchItem {
+  searchWord: string;
+  score: number;
+  content?: string;
+  iconType?: number;
 }
 
 export interface UnifiedPlaylist {

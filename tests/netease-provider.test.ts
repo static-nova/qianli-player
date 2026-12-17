@@ -22,7 +22,11 @@ const ncmMocks = vi.hoisted(() => ({
   personalized: vi.fn(),
   personalized_newsong: vi.fn(),
   top_playlist: vi.fn(),
-  top_playlist_highquality: vi.fn()
+  top_playlist_highquality: vi.fn(),
+  cloudsearch: vi.fn(),
+  search_suggest: vi.fn(),
+  search_hot_detail: vi.fn(),
+  search_hot: vi.fn()
 }));
 
 vi.mock('@neteasecloudmusicapienhanced/api', () => ncmMocks);
@@ -696,6 +700,194 @@ describe('NeteaseProvider', () => {
         nickname: 'bu_luu',
         vipLabel: 'SVIP'
       });
+    });
+  });
+
+  describe('searchComposite, getSearchSuggestions, and getHotSearches', () => {
+    it('searchComposite 支持单曲/歌单/专辑/歌手 4 分类映射并精确计算 total 与 hasMore', async () => {
+      const provider = new NeteaseProvider(createCredentialStore(''));
+
+      // 单曲 type=1，还有下一页
+      ncmMocks.cloudsearch.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          result: {
+            songCount: 45,
+            songs: [
+              {
+                id: 186016,
+                name: '晴天',
+                ar: [{ id: 6452, name: '周杰伦' }],
+                al: { id: 18907, name: '叶惠美', picUrl: 'http://p1.music.126.net/a.jpg' },
+                dt: 269000
+              }
+            ]
+          }
+        }
+      });
+      const songPage = await provider.searchComposite('周杰伦', 'song', 30, 0);
+      expect(ncmMocks.cloudsearch).toHaveBeenLastCalledWith(
+        expect.objectContaining({ keywords: '周杰伦', type: 1, limit: 30, offset: 0 })
+      );
+      expect(songPage.type).toBe('song');
+      expect(songPage.tracks).toHaveLength(1);
+      expect(songPage.tracks[0].artistIds).toEqual(['6452']);
+      expect(songPage.tracks[0].albumId).toBe('18907');
+      expect(songPage.total).toBe(45);
+      expect(songPage.hasMore).toBe(true);
+
+      // 歌单 type=1000，最后一页 hasMore=false
+      ncmMocks.cloudsearch.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          result: {
+            playlistCount: 31,
+            playlists: [
+              {
+                id: 5001,
+                name: '周杰伦精选集',
+                coverImgUrl: 'http://p1.music.126.net/pl.jpg',
+                trackCount: 50,
+                playCount: 99000
+              }
+            ]
+          }
+        }
+      });
+      const plPage = await provider.searchComposite('周杰伦', 'playlist', 30, 30);
+      expect(ncmMocks.cloudsearch).toHaveBeenLastCalledWith(
+        expect.objectContaining({ keywords: '周杰伦', type: 1000, limit: 30, offset: 30 })
+      );
+      expect(plPage.playlists).toHaveLength(1);
+      expect(plPage.playlists[0].isLiked).toBe(false);
+      expect(plPage.total).toBe(31);
+      expect(plPage.hasMore).toBe(false);
+
+      // 专辑 type=10
+      ncmMocks.cloudsearch.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          result: {
+            albumCount: 2,
+            albums: [
+              {
+                id: 18907,
+                name: '叶惠美',
+                artist: { id: 6452, name: '周杰伦' },
+                picUrl: 'http://p1.music.126.net/al.jpg',
+                publishTime: 1059580800000,
+                size: 11
+              }
+            ]
+          }
+        }
+      });
+      const albumPage = await provider.searchComposite('叶惠美', 'album', 1, 0);
+      expect(ncmMocks.cloudsearch).toHaveBeenLastCalledWith(
+        expect.objectContaining({ keywords: '叶惠美', type: 10, limit: 1, offset: 0 })
+      );
+      expect(albumPage.albums[0]).toMatchObject({ id: '18907', name: '叶惠美', artistId: '6452' });
+      expect(albumPage.hasMore).toBe(true);
+
+      // 歌手 type=100，空列表时即便 total > 0 也应返回 hasMore=false
+      ncmMocks.cloudsearch.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          result: {
+            artistCount: 5,
+            artists: []
+          }
+        }
+      });
+      const emptyArtistPage = await provider.searchComposite('周杰伦', 'artist', 30, 0);
+      expect(ncmMocks.cloudsearch).toHaveBeenLastCalledWith(
+        expect.objectContaining({ keywords: '周杰伦', type: 100, limit: 30, offset: 0 })
+      );
+      expect(emptyArtistPage.artists).toEqual([]);
+      expect(emptyArtistPage.hasMore).toBe(false);
+
+      // 空白关键词直接返回空结果，不发起请求
+      const callCountBefore = ncmMocks.cloudsearch.mock.calls.length;
+      const blankRes = await provider.searchComposite('   ', 'song', 30, 0);
+      expect(ncmMocks.cloudsearch).toHaveBeenCalledTimes(callCountBefore);
+      expect(blankRes).toEqual({
+        type: 'song',
+        tracks: [],
+        playlists: [],
+        albums: [],
+        artists: [],
+        total: 0,
+        hasMore: false
+      });
+    });
+
+    it('getSearchSuggestions 提取多分类建议并去重汇总 keywords', async () => {
+      const provider = new NeteaseProvider(createCredentialStore(''));
+      ncmMocks.search_suggest.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          result: {
+            songs: [{ id: 186016, name: '晴天', artists: [{ name: '周杰伦' }] }],
+            artists: [{ id: 6452, name: '周杰伦' }],
+            albums: [{ id: 18907, name: '叶惠美', artist: { name: '周杰伦' } }],
+            playlists: [{ id: 5001, name: '周杰伦精选' }]
+          }
+        }
+      });
+
+      const suggest = await provider.getSearchSuggestions('周杰伦');
+      expect(ncmMocks.search_suggest).toHaveBeenCalledWith(expect.objectContaining({ keywords: '周杰伦' }));
+      expect(suggest.songs).toEqual([{ id: '186016', name: '晴天', artist: '周杰伦' }]);
+      expect(suggest.artists).toEqual([{ id: '6452', name: '周杰伦' }]);
+      expect(suggest.albums).toEqual([{ id: '18907', name: '叶惠美', artist: '周杰伦' }]);
+      expect(suggest.playlists).toEqual([{ id: '5001', name: '周杰伦精选' }]);
+      expect(suggest.keywords).toEqual(['周杰伦', '晴天', '叶惠美', '周杰伦精选']);
+    });
+
+    it('getHotSearches 优先调用 search_hot_detail，失败时自动兜底 search_hot', async () => {
+      const provider = new NeteaseProvider(createCredentialStore(''));
+      ncmMocks.search_hot_detail.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          data: [
+            { searchWord: '周杰伦', score: 987654, content: '青春回忆', iconType: 1 },
+            { searchWord: '晴天', score: 654321, content: '', iconType: 0 }
+          ]
+        }
+      });
+
+      const hotDetail = await provider.getHotSearches();
+      expect(hotDetail).toEqual([
+        { searchWord: '周杰伦', score: 987654, content: '青春回忆', iconType: 1 },
+        { searchWord: '晴天', score: 654321, iconType: 0 }
+      ]);
+
+      ncmMocks.search_hot_detail.mockRejectedValueOnce(new Error('detail unavailable'));
+      ncmMocks.search_hot.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          result: {
+            hots: [
+              { first: '稻香', second: 50000, iconType: 1 },
+              { first: '七里香', second: 40000 }
+            ]
+          }
+        }
+      });
+
+      const fallbackHot = await provider.getHotSearches();
+      expect(ncmMocks.search_hot).toHaveBeenCalledTimes(1);
+      expect(fallbackHot).toEqual([
+        { searchWord: '稻香', score: 50000, iconType: 1 },
+        { searchWord: '七里香', score: 40000 }
+      ]);
     });
   });
 });

@@ -10,9 +10,13 @@ import type {
   AudioQuality,
   AuthStatus,
   HomeDiscoverData,
+  HotSearchItem,
   LyricLine,
   QrLoginPollResult,
   QrLoginSession,
+  SearchPageResult,
+  SearchSuggestResult,
+  SearchType,
   ShareResolveResult,
   UnifiedPlaylist,
   UnifiedTrack
@@ -20,6 +24,8 @@ import type {
 import type { CredentialStore } from '@main/storage/credential-store';
 import { ProviderError, type MusicProvider, type RawStreamResult } from '../provider.interface';
 import {
+  mapNeteaseAlbum,
+  mapNeteaseArtist,
   mapNeteaseDiscoverPlaylist,
   mapNeteaseNewSong,
   mapNeteasePlaylist,
@@ -592,6 +598,252 @@ export class NeteaseProvider implements MusicProvider {
     const body = await this.callApi('cloudsearch', { keywords: keyword, type: 1, limit, offset });
     const songs = Array.isArray(body.result?.songs) ? body.result.songs : [];
     return songs.map((s: Record<string, any>) => mapNeteaseTrack(s));
+  }
+
+  async searchComposite(
+    keyword: string,
+    type: SearchType,
+    limit = 30,
+    offset = 0
+  ): Promise<SearchPageResult> {
+    const q = keyword.trim();
+    if (!q) {
+      return {
+        type,
+        tracks: [],
+        playlists: [],
+        albums: [],
+        artists: [],
+        total: 0,
+        hasMore: false
+      };
+    }
+
+    const typeCodeMap: Record<SearchType, number> = {
+      song: 1,
+      album: 10,
+      artist: 100,
+      playlist: 1000
+    };
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const safeOffset = Math.max(0, Math.floor(offset));
+
+    const body = await this.callApi('cloudsearch', {
+      keywords: q,
+      type: typeCodeMap[type],
+      limit: safeLimit,
+      offset: safeOffset
+    });
+    const result = body.result && typeof body.result === 'object' ? body.result : {};
+
+    const toCount = (val: unknown): number => {
+      const n = Number(val);
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    };
+
+    if (type === 'song') {
+      const rawItems = Array.isArray(result.songs) ? result.songs : [];
+      const tracks = rawItems.map((s: Record<string, any>) => mapNeteaseTrack(s));
+      const total = toCount(result.songCount);
+      return {
+        type,
+        tracks,
+        playlists: [],
+        albums: [],
+        artists: [],
+        total,
+        hasMore: safeOffset + tracks.length < total && tracks.length > 0
+      };
+    }
+
+    if (type === 'playlist') {
+      const rawItems = Array.isArray(result.playlists) ? result.playlists : [];
+      const playlists = rawItems.map((p: Record<string, any>) => mapNeteaseDiscoverPlaylist(p));
+      const total = toCount(result.playlistCount);
+      return {
+        type,
+        tracks: [],
+        playlists,
+        albums: [],
+        artists: [],
+        total,
+        hasMore: safeOffset + playlists.length < total && playlists.length > 0
+      };
+    }
+
+    if (type === 'album') {
+      const rawItems = Array.isArray(result.albums) ? result.albums : [];
+      const albums = rawItems.map((a: Record<string, any>) => mapNeteaseAlbum(a));
+      const total = toCount(result.albumCount);
+      return {
+        type,
+        tracks: [],
+        playlists: [],
+        albums,
+        artists: [],
+        total,
+        hasMore: safeOffset + albums.length < total && albums.length > 0
+      };
+    }
+
+    const rawItems = Array.isArray(result.artists) ? result.artists : [];
+    const artists = rawItems.map((ar: Record<string, any>) => mapNeteaseArtist(ar));
+    const total = toCount(result.artistCount);
+    return {
+      type,
+      tracks: [],
+      playlists: [],
+      albums: [],
+      artists,
+      total,
+      hasMore: safeOffset + artists.length < total && artists.length > 0
+    };
+  }
+
+  async getSearchSuggestions(keyword: string): Promise<SearchSuggestResult> {
+    const q = keyword.trim();
+    if (!q) {
+      return { keywords: [], songs: [], artists: [], albums: [], playlists: [] };
+    }
+
+    const body = await this.callApi('search_suggest', { keywords: q });
+    const result = body.result && typeof body.result === 'object' ? body.result : {};
+
+    const rawSongs: unknown[] = Array.isArray(result.songs) ? result.songs : [];
+    const songs = rawSongs
+      .map((rawItem) => {
+        if (!rawItem || typeof rawItem !== 'object') return null;
+        const s = rawItem as Record<string, any>;
+        const id = s.id != null ? String(s.id).trim() : '';
+        const name = typeof s.name === 'string' ? s.name.trim() : '';
+        if (!id || !name) return null;
+        const artistList = Array.isArray(s.artists) ? s.artists : Array.isArray(s.ar) ? s.ar : [];
+        const artist = artistList
+          .map((a: Record<string, any>) => (a && typeof a.name === 'string' ? a.name.trim() : ''))
+          .filter(Boolean)
+          .join(' / ');
+        return { id, name, artist };
+      })
+      .filter((x): x is { id: string; name: string; artist: string } => x !== null);
+
+    const rawArtists: unknown[] = Array.isArray(result.artists) ? result.artists : [];
+    const artists = rawArtists
+      .map((rawItem) => {
+        if (!rawItem || typeof rawItem !== 'object') return null;
+        const a = rawItem as Record<string, any>;
+        const id = a.id != null ? String(a.id).trim() : '';
+        const name = typeof a.name === 'string' ? a.name.trim() : '';
+        if (!id || !name) return null;
+        return { id, name };
+      })
+      .filter((x): x is { id: string; name: string } => x !== null);
+
+    const rawAlbums: unknown[] = Array.isArray(result.albums) ? result.albums : [];
+    const albums = rawAlbums
+      .map((rawItem) => {
+        if (!rawItem || typeof rawItem !== 'object') return null;
+        const al = rawItem as Record<string, any>;
+        const id = al.id != null ? String(al.id).trim() : '';
+        const name = typeof al.name === 'string' ? al.name.trim() : '';
+        if (!id || !name) return null;
+        const artist =
+          al.artist && typeof al.artist === 'object' && typeof al.artist.name === 'string'
+            ? al.artist.name.trim()
+            : Array.isArray(al.artists)
+              ? al.artists
+                  .map((a: Record<string, any>) => (a && typeof a.name === 'string' ? a.name.trim() : ''))
+                  .filter(Boolean)
+                  .join(' / ')
+              : '';
+        return { id, name, artist };
+      })
+      .filter((x): x is { id: string; name: string; artist: string } => x !== null);
+
+    const rawPlaylists: unknown[] = Array.isArray(result.playlists) ? result.playlists : [];
+    const playlists = rawPlaylists
+      .map((rawItem) => {
+        if (!rawItem || typeof rawItem !== 'object') return null;
+        const p = rawItem as Record<string, any>;
+        const id = p.id != null ? String(p.id).trim() : '';
+        const name = typeof p.name === 'string' ? p.name.trim() : '';
+        if (!id || !name) return null;
+        return { id, name };
+      })
+      .filter((x): x is { id: string; name: string } => x !== null);
+
+    const keywordSet = new Set<string>();
+    if (Array.isArray(result.allMatch)) {
+      for (const m of result.allMatch) {
+        const kw = m && typeof m === 'object' && typeof m.keyword === 'string' ? m.keyword.trim() : '';
+        if (kw) keywordSet.add(kw);
+      }
+    }
+    for (const a of artists) keywordSet.add(a.name);
+    for (const s of songs) keywordSet.add(s.name);
+    for (const al of albums) keywordSet.add(al.name);
+    for (const p of playlists) keywordSet.add(p.name);
+
+    return {
+      keywords: Array.from(keywordSet),
+      songs,
+      artists,
+      albums,
+      playlists
+    };
+  }
+
+  async getHotSearches(): Promise<HotSearchItem[]> {
+    const toScore = (val: unknown): number => {
+      const n = Number(val);
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    };
+
+    try {
+      const body = await this.callApi('search_hot_detail');
+      const rawList: unknown[] = Array.isArray(body.data) ? body.data : [];
+      const items = rawList
+        .map((rawItem) => {
+          if (!rawItem || typeof rawItem !== 'object') return null;
+          const item = rawItem as Record<string, any>;
+          const searchWord = typeof item.searchWord === 'string' ? item.searchWord.trim() : '';
+          if (!searchWord) return null;
+          const content = typeof item.content === 'string' ? item.content.trim() : '';
+          const iconType =
+            typeof item.iconType === 'number' && Number.isFinite(item.iconType)
+              ? item.iconType
+              : undefined;
+          return {
+            searchWord,
+            score: toScore(item.score),
+            ...(content ? { content } : {}),
+            ...(iconType !== undefined ? { iconType } : {})
+          } as HotSearchItem;
+        })
+        .filter((x): x is HotSearchItem => x !== null);
+      if (items.length > 0) return items;
+    } catch {
+      // search_hot_detail 失败时自动回退至基础热搜 search_hot
+    }
+
+    const fallbackBody = await this.callApi('search_hot');
+    const hots: unknown[] = Array.isArray(fallbackBody.result?.hots) ? fallbackBody.result.hots : [];
+    return hots
+      .map((rawItem) => {
+        if (!rawItem || typeof rawItem !== 'object') return null;
+        const item = rawItem as Record<string, any>;
+        const searchWord = typeof item.first === 'string' ? item.first.trim() : '';
+        if (!searchWord) return null;
+        const iconType =
+          typeof item.iconType === 'number' && Number.isFinite(item.iconType)
+            ? item.iconType
+            : undefined;
+        return {
+          searchWord,
+          score: toScore(item.second),
+          ...(iconType !== undefined ? { iconType } : {})
+        } as HotSearchItem;
+      })
+      .filter((x): x is HotSearchItem => x !== null);
   }
 
   async resolveShare(kind: 'track' | 'playlist' | 'shortlink', idOrUrl: string): Promise<ShareResolveResult> {

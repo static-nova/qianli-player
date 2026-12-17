@@ -1,4 +1,4 @@
-import type { UnifiedPlaylist, UnifiedTrack } from '@shared/types';
+import type { UnifiedAlbum, UnifiedArtist, UnifiedPlaylist, UnifiedTrack } from '@shared/types';
 
 function toHttpsCover(url?: unknown): string {
   if (typeof url !== 'string' || !url.trim()) return '';
@@ -9,6 +9,12 @@ function toHttpsCover(url?: unknown): string {
 function toSafeNonNegNumber(value: unknown): number {
   const num = Number(value);
   return Number.isFinite(num) && num > 0 ? num : 0;
+}
+
+function toSafeEntityId(value: unknown): string {
+  if (value == null) return '';
+  const trimmed = String(value).trim();
+  return trimmed && trimmed !== '0' ? trimmed : '';
 }
 
 export function mapNeteaseTrack(raw: Record<string, any> | null | undefined): UnifiedTrack {
@@ -36,6 +42,13 @@ export function mapNeteaseTrack(raw: Record<string, any> | null | undefined): Un
     payed === 0 &&
     (privilege.pl === 0 || freeTrialPrivilege?.userConsumable === false);
 
+  const artistIds = artistsRaw
+    .map((a: Record<string, any> | null | undefined) =>
+      a && typeof a === 'object' ? toSafeEntityId(a.id) : ''
+    )
+    .filter(Boolean);
+  const albumId = toSafeEntityId(albumRaw.id);
+
   return {
     uid: `netease:${id}`,
     id,
@@ -44,7 +57,9 @@ export function mapNeteaseTrack(raw: Record<string, any> | null | undefined): Un
     artists: artistsRaw
       .map((a: Record<string, any> | null | undefined) => (a && typeof a === 'object' ? String(a.name ?? '') : ''))
       .filter(Boolean),
+    ...(artistIds.length > 0 ? { artistIds } : {}),
     album: typeof albumRaw.name === 'string' ? albumRaw.name : String(albumRaw.name ?? ''),
+    ...(albumId ? { albumId } : {}),
     coverUrl: toHttpsCover(albumRaw.picUrl),
     durationMs: toSafeNonNegNumber(item.dt ?? item.duration),
     isPreviewOnly: isVipPreviewHint,
@@ -116,4 +131,89 @@ export function mapNeteaseNewSong(raw: Record<string, any> | null | undefined): 
       picUrl
     }
   });
+}
+
+/** 映射网易云歌手条目 */
+export function mapNeteaseArtist(raw: Record<string, any> | null | undefined): UnifiedArtist {
+  const item = raw && typeof raw === 'object' ? raw : {};
+  const id = item.id != null ? String(item.id) : '';
+  const name =
+    typeof item.name === 'string' && item.name.trim()
+      ? item.name.trim()
+      : item.name != null && String(item.name).trim()
+        ? String(item.name).trim()
+        : '未知歌手';
+
+  const rawAlias = Array.isArray(item.alias)
+    ? item.alias.find((x: unknown) => typeof x === 'string' && x.trim())
+    : typeof item.alias === 'string'
+      ? item.alias
+      : Array.isArray(item.tns)
+        ? item.tns.find((x: unknown) => typeof x === 'string' && x.trim())
+        : typeof item.trans === 'string'
+          ? item.trans
+          : '';
+  const alias = typeof rawAlias === 'string' ? rawAlias.trim() : '';
+
+  const albumCount = toSafeNonNegNumber(item.albumSize ?? item.albumCount);
+  const musicCount = toSafeNonNegNumber(item.musicSize ?? item.musicCount);
+
+  return {
+    uid: `netease:${id}`,
+    id,
+    provider: 'netease',
+    name,
+    avatarUrl: toHttpsCover(item.picUrl || item.img1v1Url || item.avatar),
+    ...(alias ? { alias } : {}),
+    ...(albumCount > 0 ? { albumCount } : {}),
+    ...(musicCount > 0 ? { musicCount } : {})
+  };
+}
+
+/** 映射网易云专辑条目 */
+export function mapNeteaseAlbum(raw: Record<string, any> | null | undefined): UnifiedAlbum {
+  const item = raw && typeof raw === 'object' ? raw : {};
+  const id = item.id != null ? String(item.id) : '';
+  const name =
+    typeof item.name === 'string' && item.name.trim()
+      ? item.name.trim()
+      : item.name != null && String(item.name).trim()
+        ? String(item.name).trim()
+        : '未知专辑';
+
+  const artistsArr = Array.isArray(item.artists) ? item.artists : [];
+  const primaryArtist =
+    item.artist && typeof item.artist === 'object'
+      ? (item.artist as Record<string, any>)
+      : artistsArr[0] && typeof artistsArr[0] === 'object'
+        ? (artistsArr[0] as Record<string, any>)
+        : null;
+
+  const artistNames = artistsArr
+    .map((a: Record<string, any> | null | undefined) =>
+      a && typeof a === 'object' && typeof a.name === 'string' ? a.name.trim() : ''
+    )
+    .filter(Boolean);
+  const artist =
+    artistNames.length > 0
+      ? artistNames.join(' / ')
+      : primaryArtist && typeof primaryArtist.name === 'string'
+        ? primaryArtist.name.trim()
+        : '';
+
+  const artistId = toSafeEntityId(primaryArtist?.id);
+  const publishTime = toSafeNonNegNumber(item.publishTime);
+  const size = toSafeNonNegNumber(item.size);
+
+  return {
+    uid: `netease:${id}`,
+    id,
+    provider: 'netease',
+    name,
+    artist,
+    ...(artistId ? { artistId } : {}),
+    coverUrl: toHttpsCover(item.picUrl || item.blurPicUrl),
+    ...(publishTime > 0 ? { publishTime } : {}),
+    ...(size > 0 ? { size } : {})
+  };
 }

@@ -3,8 +3,12 @@ import type {
   AudioQuality,
   AuthStatus,
   HomeDiscoverData,
+  HotSearchItem,
   LyricLine,
   ProviderId,
+  SearchPageResult,
+  SearchSuggestResult,
+  SearchType,
   ShareResolveResult,
   UnifiedPlaylist,
   UnifiedTrack
@@ -37,6 +41,23 @@ export class ProviderRegistry {
     if (!q) return [];
     const provider = scope === 'all' ? this.netease : this.get(scope);
     return provider.searchTracks(q, limit);
+  }
+
+  searchComposite(
+    keyword: string,
+    type: SearchType,
+    limit = 30,
+    offset = 0
+  ): Promise<SearchPageResult> {
+    return this.netease.searchComposite(keyword, type, limit, offset);
+  }
+
+  getSearchSuggestions(keyword: string): Promise<SearchSuggestResult> {
+    return this.netease.getSearchSuggestions(keyword);
+  }
+
+  getHotSearches(): Promise<HotSearchItem[]> {
+    return this.netease.getHotSearches();
   }
 
   async resolveShareUrl(input: string): Promise<ShareResolveResult> {
