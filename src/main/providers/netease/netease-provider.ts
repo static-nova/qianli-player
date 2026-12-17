@@ -4,7 +4,7 @@ import {
   getNeteaseQualityFallbackOrder,
   parseAudioQuality
 } from '@shared/audio-quality';
-import { parseLrc } from '@shared/lyrics';
+import { parseLyricsBundle } from '@shared/lyrics';
 import { detectShareTarget } from '@shared/share-url';
 import type {
   AlbumDetailData,
@@ -1025,12 +1025,29 @@ export class NeteaseProvider implements MusicProvider {
   }
 
   async getLyrics(trackId: string): Promise<LyricLine[]> {
-    const body = await this.callApi('lyric', { id: trackId });
-    return parseLrc(
-      String(body.lrc?.lyric ?? ''),
-      String(body.tlyric?.lyric ?? ''),
-      String(body.romalrc?.lyric ?? '')
-    );
+    const toBundle = (body: Record<string, any>) => ({
+      yrc: typeof body.yrc?.lyric === 'string' ? body.yrc.lyric : '',
+      lrc: typeof body.lrc?.lyric === 'string' ? body.lrc.lyric : '',
+      tlyric: typeof body.tlyric?.lyric === 'string' ? body.tlyric.lyric : '',
+      romalrc: typeof body.romalrc?.lyric === 'string' ? body.romalrc.lyric : '',
+      ytlrc: typeof body.ytlrc?.lyric === 'string' ? body.ytlrc.lyric : '',
+      yromalrc: typeof body.yromalrc?.lyric === 'string' ? body.yromalrc.lyric : ''
+    });
+
+    try {
+      const body = await this.callApi('lyric_new', { id: trackId });
+      const lines = parseLyricsBundle(toBundle(body));
+      if (lines.length > 0) return lines;
+    } catch (err) {
+      const pe = toNeteaseProviderError(err);
+      if (pe.code === 'AUTH_EXPIRED' || pe.code === 'RATE_LIMITED') {
+        throw pe;
+      }
+      // 非鉴权/风控异常自动回退经典 lyric 接口
+    }
+
+    const fallbackBody = await this.callApi('lyric', { id: trackId });
+    return parseLyricsBundle(toBundle(fallbackBody));
   }
 
   /**

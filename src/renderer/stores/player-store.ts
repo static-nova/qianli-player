@@ -58,6 +58,7 @@ interface PlayerStore {
   previewStartMs: number;
   previewEndMs: number;
   lyrics: LyricLine[];
+  lyricOffsetMs: number;
   consecutiveFailures: number;
   shuffleOrder: number[];
   playHistory: string[];
@@ -80,6 +81,8 @@ interface PlayerStore {
   nextTrack(): Promise<void>;
   prevTrack(): Promise<void>;
   seek(timeMs: number): void;
+  adjustLyricOffset(deltaMs: number): void;
+  resetLyricOffset(): void;
   setVolume(volume: number): void;
   setAudioQuality(quality: AudioQuality): Promise<void>;
   cyclePlayMode(): void;
@@ -88,6 +91,8 @@ interface PlayerStore {
 
 const DEFAULT_VOLUME = 0.72;
 const MAX_PLAY_HISTORY = 100;
+const MIN_LYRIC_OFFSET_MS = -5000;
+const MAX_LYRIC_OFFSET_MS = 5000;
 
 interface PreloadedNextTrack {
   forSeq: number;
@@ -388,6 +393,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       previewStartMs,
       previewEndMs,
       lyrics: preloaded.lyrics,
+      lyricOffsetMs: 0,
       consecutiveFailures: 0,
       playHistory: nextHistory,
       ...(preloaded.nextShuffleOrder ? { shuffleOrder: preloaded.nextShuffleOrder } : {})
@@ -622,6 +628,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       previewStartMs: 0,
       previewEndMs: 0,
       lyrics: cachedPreload ? cachedPreload.lyrics : [],
+      lyricOffsetMs: 0,
       playHistory: nextHistory,
       ...(options.nextShuffleOrder ? { shuffleOrder: options.nextShuffleOrder } : {}),
       ...(options.resetFailures ? { consecutiveFailures: 0 } : {})
@@ -824,6 +831,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     previewStartMs: 0,
     previewEndMs: 0,
     lyrics: [],
+    lyricOffsetMs: 0,
     consecutiveFailures: 0,
     shuffleOrder: [],
     playHistory: [],
@@ -1021,7 +1029,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
             durationMs: restoredTrack?.durationMs ?? 0,
             hasLoadedCurrentTrack: false,
             previewStartMs: 0,
-            previewEndMs: 0
+            previewEndMs: 0,
+            lyricOffsetMs: 0
           });
           audioEngine.setVolume(restoredVolume);
 
@@ -1269,7 +1278,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
               isPreviewOnly: Boolean(nextTrack?.isPreviewOnly),
               previewStartMs: 0,
               previewEndMs: 0,
-              lyrics: []
+              lyrics: [],
+              lyricOffsetMs: 0
             }
           : nextQueue.length === 0
             ? { isPlaying: false }
@@ -1301,6 +1311,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           previewStartMs: 0,
           previewEndMs: 0,
           lyrics: [],
+          lyricOffsetMs: 0,
           currentTimeMs: 0,
           durationMs: 0
         });
@@ -1351,6 +1362,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
               previewStartMs: 0,
               previewEndMs: 0,
               lyrics: [],
+              lyricOffsetMs: 0,
               currentTimeMs: 0,
               durationMs: 0
             }
@@ -1470,6 +1482,24 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       set({ currentTimeMs: clamped });
       if (useUiStore.getState().settings.rememberProgress) {
         schedulePersist();
+      }
+    },
+
+    adjustLyricOffset(deltaMs) {
+      if (!Number.isFinite(deltaMs) || deltaMs === 0) return;
+      set((s) => {
+        const next = Math.min(
+          MAX_LYRIC_OFFSET_MS,
+          Math.max(MIN_LYRIC_OFFSET_MS, Math.round(s.lyricOffsetMs + deltaMs))
+        );
+        if (next === s.lyricOffsetMs) return s;
+        return { lyricOffsetMs: next };
+      });
+    },
+
+    resetLyricOffset() {
+      if (get().lyricOffsetMs !== 0) {
+        set({ lyricOffsetMs: 0 });
       }
     },
 

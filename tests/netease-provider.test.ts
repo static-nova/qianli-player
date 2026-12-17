@@ -38,7 +38,9 @@ const ncmMocks = vi.hoisted(() => ({
   fm_trash: vi.fn(),
   user_cloud: vi.fn(),
   record_recent_song: vi.fn(),
-  scrobble: vi.fn()
+  scrobble: vi.fn(),
+  lyric: vi.fn(),
+  lyric_new: vi.fn()
 }));
 
 vi.mock('@neteasecloudmusicapienhanced/api', () => ncmMocks);
@@ -1119,6 +1121,84 @@ describe('NeteaseProvider', () => {
 
       ncmMocks.scrobble.mockRejectedValueOnce(new Error('network error'));
       expect(await authed.scrobbleTrack('901', '', 10)).toBe(false);
+    });
+  });
+
+  describe('getLyrics', () => {
+    it('优先调用 lyric_new 解析 yrc 逐字歌词并优先配对 ytlrc/yromalrc', async () => {
+      const provider = new NeteaseProvider(createCredentialStore('MUSIC_U=tok'));
+      ncmMocks.lyric_new.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          yrc: { lyric: '[1000,1500](1000,500,0)晴(1500,1000,0)天' },
+          ytlrc: { lyric: '[00:01.00]Sunny Day' },
+          tlyric: { lyric: '[00:01.00]Legacy Translation' },
+          yromalrc: { lyric: '[00:01.00]qing tian' }
+        }
+      });
+
+      const lines = await provider.getLyrics('186016');
+      expect(ncmMocks.lyric_new).toHaveBeenCalledWith(expect.objectContaining({ id: '186016' }));
+      expect(ncmMocks.lyric).not.toHaveBeenCalled();
+      expect(lines).toEqual([
+        {
+          timeMs: 1000,
+          endMs: 2500,
+          text: '晴天',
+          words: [
+            { startMs: 1000, durationMs: 500, text: '晴' },
+            { startMs: 1500, durationMs: 1000, text: '天' }
+          ],
+          translation: 'Sunny Day',
+          romanization: 'qing tian'
+        }
+      ]);
+    });
+
+    it('lyric_new 抛非鉴权异常或返回空歌词时自动回退经典 lyric 接口', async () => {
+      const provider = new NeteaseProvider(createCredentialStore('MUSIC_U=tok'));
+
+      ncmMocks.lyric_new.mockRejectedValueOnce(new Error('network timeout'));
+      ncmMocks.lyric.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          lrc: { lyric: '[00:03.00]回退歌词' },
+          tlyric: { lyric: '[00:03.00]Fallback' }
+        }
+      });
+      const fromErr = await provider.getLyrics('101');
+      expect(ncmMocks.lyric).toHaveBeenCalledWith(expect.objectContaining({ id: '101' }));
+      expect(fromErr).toEqual([{ timeMs: 3000, text: '回退歌词', translation: 'Fallback' }]);
+
+      ncmMocks.lyric_new.mockResolvedValueOnce({ status: 200, body: { code: 200, yrc: { lyric: '' }, lrc: { lyric: '' } } });
+      ncmMocks.lyric.mockResolvedValueOnce({
+        status: 200,
+        body: { code: 200, lrc: { lyric: '[00:04.00]空结果回退' } }
+      });
+      const fromEmpty = await provider.getLyrics('102');
+      expect(fromEmpty).toEqual([{ timeMs: 4000, text: '空结果回退' }]);
+    });
+
+    it('lyric_new 返回 AUTH_EXPIRED 或 RATE_LIMITED 时直接上抛，不吞掉也不回退 lyric', async () => {
+      const provider = new NeteaseProvider(createCredentialStore('MUSIC_U=expired'));
+
+      ncmMocks.lyric_new.mockResolvedValueOnce({ status: 200, body: { code: 301 } });
+      await expect(provider.getLyrics('201')).rejects.toMatchObject({
+        name: 'ProviderError',
+        code: 'AUTH_EXPIRED',
+        provider: 'netease'
+      });
+      expect(ncmMocks.lyric).not.toHaveBeenCalled();
+
+      ncmMocks.lyric_new.mockResolvedValueOnce({ status: 200, body: { code: -460, message: '风控拦截' } });
+      await expect(provider.getLyrics('202')).rejects.toMatchObject({
+        name: 'ProviderError',
+        code: 'RATE_LIMITED',
+        provider: 'netease'
+      });
+      expect(ncmMocks.lyric).not.toHaveBeenCalled();
     });
   });
 });

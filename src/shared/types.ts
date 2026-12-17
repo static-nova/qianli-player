@@ -198,9 +198,17 @@ export interface RecentTrackEntry {
   playedAt: number;
 }
 
+export interface LyricWord {
+  startMs: number;
+  durationMs: number;
+  text: string;
+}
+
 export interface LyricLine {
   timeMs: number;
+  endMs?: number;
   text: string;
+  words?: LyricWord[];
   translation?: string;
   romanization?: string;
 }

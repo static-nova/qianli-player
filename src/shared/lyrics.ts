@@ -1,9 +1,10 @@
-import type { LyricLine } from './types';
+import type { LyricLine, LyricWord } from './types';
 
 const TIME_TAG_RE = /\[(\d{1,3}):(\d{2})(?:[.:](\d+))?\]/g;
 const OFFSET_TAG_RE = /^\[offset:\s*([+-]?\d+)\s*\]$/i;
 const META_TAG_RE = /^\[[a-zA-Z]+:.*\]$/;
 const KRC_LINE_RE = /^\[(\d+),\s*(\d+)\](.*)$/;
+const YRC_WORD_TAG_RE = /\((\d+),\s*(\d+),\s*-?\d+\)/g;
 const MAX_TRANS_DELTA_MS = 250;
 
 function parseRawLines(raw: string, allowPlainFallback = false): Array<{ timeMs: number; text: string }> {
@@ -127,6 +128,173 @@ export function parseLrc(lrc: string, translationLrc?: string, romanizationLrc?:
       ...(romanization !== undefined ? { romanization } : {})
     };
   });
+}
+
+/**
+ * 解析网易云 YRC 逐字歌词格式：
+ * `[lineStartMs,lineDurationMs](wordStartMs,wordDurationMs,0)字...`
+ * 忽略 JSON 元数据行与空行，兼容绝对与相对词时间戳，按 timeMs 排序。
+ */
+export function parseYrc(raw: string): LyricLine[] {
+  if (!raw?.trim()) return [];
+  const rawLines = raw.split(/\r?\n/);
+  const result: LyricLine[] = [];
+
+  for (const rawLine of rawLines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) continue;
+    if (META_TAG_RE.test(trimmed)) continue;
+
+    const lineMatch = KRC_LINE_RE.exec(trimmed);
+    if (!lineMatch) continue;
+
+    const lineStartMs = Number(lineMatch[1]);
+    const lineDurationMs = Number(lineMatch[2]);
+    if (!Number.isFinite(lineStartMs) || !Number.isFinite(lineDurationMs)) continue;
+
+    const body = lineMatch[3];
+    YRC_WORD_TAG_RE.lastIndex = 0;
+    const tagMatches: Array<{ startMs: number; durationMs: number; matchStart: number; matchEnd: number }> = [];
+    let match: RegExpExecArray | null;
+    while ((match = YRC_WORD_TAG_RE.exec(body)) !== null) {
+      const startMs = Number(match[1]);
+      const durationMs = Number(match[2]);
+      if (!Number.isFinite(startMs) || !Number.isFinite(durationMs)) continue;
+      tagMatches.push({
+        startMs,
+        durationMs: Math.max(0, durationMs),
+        matchStart: match.index,
+        matchEnd: match.index + match[0].length
+      });
+    }
+    if (tagMatches.length === 0) continue;
+
+    const rawWords: Array<{ rawStartMs: number; durationMs: number; text: string }> = [];
+    for (let i = 0; i < tagMatches.length; i++) {
+      const cur = tagMatches[i];
+      const nextStart = i + 1 < tagMatches.length ? tagMatches[i + 1].matchStart : body.length;
+      const wordText = body.slice(cur.matchEnd, nextStart);
+      if (wordText.length === 0) continue;
+      rawWords.push({
+        rawStartMs: cur.startMs,
+        durationMs: cur.durationMs,
+        text: wordText
+      });
+    }
+    if (rawWords.length === 0) continue;
+
+    const fullText = rawWords
+      .map((w) => w.text)
+      .join('')
+      .trim();
+    if (!fullText) continue;
+
+    // 当行起始 > 0 且整行所有词首参均 < lineStartMs 时视为相对偏移，否则视为绝对毫秒
+    const isRelative = lineStartMs > 0 && rawWords.every((w) => w.rawStartMs < lineStartMs);
+    const words: LyricWord[] = rawWords.map((w) => ({
+      startMs: isRelative ? lineStartMs + w.rawStartMs : w.rawStartMs,
+      durationMs: w.durationMs,
+      text: w.text
+    }));
+
+    result.push({
+      timeMs: lineStartMs,
+      endMs: lineStartMs + Math.max(0, lineDurationMs),
+      text: fullText,
+      words
+    });
+  }
+
+  result.sort((a, b) => a.timeMs - b.timeMs);
+  return result;
+}
+
+function parseAuxLines(raw?: string): Array<{ timeMs: number; text: string }> {
+  if (!raw?.trim()) return [];
+  const yrcLines = parseYrc(raw);
+  if (yrcLines.length > 0) return yrcLines;
+  return parseRawLines(raw, false);
+}
+
+export interface LyricsBundlePayload {
+  yrc?: string;
+  lrc?: string;
+  tlyric?: string;
+  romalrc?: string;
+  ytlrc?: string;
+  yromalrc?: string;
+}
+
+/**
+ * 综合解析歌词包：优先解析 YRC 逐字歌词并对齐译文/罗马音（ytlrc/yromalrc 优先，缺失回退 tlyric/romalrc），
+ * 若无有效 YRC 则无缝回退至标准 LRC。
+ */
+export function parseLyricsBundle(payload: LyricsBundlePayload): LyricLine[] {
+  const yrcLines = payload.yrc?.trim() ? parseYrc(payload.yrc) : [];
+  if (yrcLines.length === 0) {
+    return parseLrc(
+      payload.lrc ?? '',
+      payload.tlyric?.trim() ? payload.tlyric : payload.ytlrc,
+      payload.romalrc?.trim() ? payload.romalrc : payload.yromalrc
+    );
+  }
+
+  const ytlrcLines = parseAuxLines(payload.ytlrc);
+  const transLines = ytlrcLines.length > 0 ? ytlrcLines : parseAuxLines(payload.tlyric);
+  const yromalrcLines = parseAuxLines(payload.yromalrc);
+  const romaLines = yromalrcLines.length > 0 ? yromalrcLines : parseAuxLines(payload.romalrc);
+
+  if (transLines.length === 0 && romaLines.length === 0) return yrcLines;
+
+  const transMap = alignAuxLines(yrcLines, transLines);
+  const romaMap = alignAuxLines(yrcLines, romaLines);
+
+  return yrcLines.map((line, mainIdx) => {
+    const translation = transMap.get(mainIdx);
+    const romanization = romaMap.get(mainIdx);
+    if (translation === undefined && romanization === undefined) return line;
+    return {
+      ...line,
+      ...(translation !== undefined ? { translation } : {}),
+      ...(romanization !== undefined ? { romanization } : {})
+    };
+  });
+}
+
+function formatLrcTimestamp(timeMs: number): string {
+  const safeMs = Number.isFinite(timeMs) ? Math.max(0, timeMs) : 0;
+  const totalCentis = Math.floor(safeMs / 10);
+  const cs = totalCentis % 100;
+  const totalSec = Math.floor(totalCentis / 100);
+  const sec = totalSec % 60;
+  const min = Math.floor(totalSec / 60);
+  return `[${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${String(cs).padStart(2, '0')}]`;
+}
+
+/**
+ * 将歌词行导出为标准 `[mm:ss.xx]` 格式 LRC 文本，支持时间戳偏移（钳制 >= 0）与可选译文行。
+ */
+export function exportLinesToLrc(
+  lines: LyricLine[],
+  options?: { includeTranslation?: boolean; offsetMs?: number }
+): string {
+  if (!Array.isArray(lines) || lines.length === 0) return '';
+  const includeTranslation = Boolean(options?.includeTranslation);
+  const offsetMs =
+    typeof options?.offsetMs === 'number' && Number.isFinite(options.offsetMs) ? options.offsetMs : 0;
+
+  const output: string[] = [];
+  for (const line of lines) {
+    const text = line.text?.trim();
+    if (!text) continue;
+    const tag = formatLrcTimestamp(Math.max(0, line.timeMs + offsetMs));
+    output.push(`${tag}${text}`);
+    if (includeTranslation && line.translation?.trim()) {
+      output.push(`${tag}${line.translation.trim()}`);
+    }
+  }
+  return output.join('\n');
 }
 
 /**

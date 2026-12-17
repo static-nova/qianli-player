@@ -1030,6 +1030,28 @@ body,
     opacity 420ms cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 
+/* Apple Music 风格逐字卡拉 OK 扫色（仅激活行挂载，柔边线性渐变裁剪） */
+.am-karaoke-line {
+  display: inline;
+}
+
+.am-karaoke-word {
+  display: inline;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  background-image: linear-gradient(
+    90deg,
+    var(--am-karaoke-filled, #ffffff) 0%,
+    var(--am-karaoke-filled, #ffffff) var(--am-word-fill, 0%),
+    var(--am-karaoke-unfilled, rgba(255, 255, 255, 0.36)) var(--am-word-soft, 0%),
+    var(--am-karaoke-unfilled, rgba(255, 255, 255, 0.36)) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
 .am-manual-mode .am-cascade-row {
   transition-duration: 140ms, 240ms, 240ms, 150ms !important;
   transition-delay: 0ms !important;
@@ -1369,6 +1391,14 @@ body,
 
   .qianli-ripple::after {
     display: none !important;
+  }
+
+  .am-karaoke-word {
+    background-image: none !important;
+    -webkit-background-clip: border-box !important;
+    background-clip: border-box !important;
+    color: var(--am-karaoke-filled, var(--text-primary)) !important;
+    -webkit-text-fill-color: var(--am-karaoke-filled, var(--text-primary)) !important;
   }
 
   .ambient-orb-a,

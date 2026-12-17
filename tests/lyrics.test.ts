@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { findActiveLyricIndex, getInterludeState, parseLrc } from '@shared/lyrics';
+import {
+  exportLinesToLrc,
+  findActiveLyricIndex,
+  getInterludeState,
+  parseLrc,
+  parseLyricsBundle,
+  parseYrc
+} from '@shared/lyrics';
 
 describe('parseLrc', () => {
   it('解析标准 LRC、多时间戳合并行与 2/3 位毫秒', () => {
@@ -119,5 +126,159 @@ describe('parseLrc', () => {
         romanization: 'mou sukoshi dake'
       }
     ]);
+  });
+});
+
+describe('parseYrc', () => {
+  it('解析标准网易云 YRC 逐字行，计算 endMs/words/text，忽略 JSON 元数据与空行并按 timeMs 排序', () => {
+    const raw = [
+      '{"t":0,"c":[{"tx":"作词: "},{"tx":"方文山"}]}',
+      '',
+      '[12000,2500](12000,500,0)晴(12500,800,0)天(13300,1200,0)好',
+      '[5000,3000](5000,600,0)Hello (5600,700,0)(oh) (6300,1700,0)world'
+    ].join('\n');
+
+    const lines = parseYrc(raw);
+    expect(lines).toEqual([
+      {
+        timeMs: 5000,
+        endMs: 8000,
+        text: 'Hello (oh) world',
+        words: [
+          { startMs: 5000, durationMs: 600, text: 'Hello ' },
+          { startMs: 5600, durationMs: 700, text: '(oh) ' },
+          { startMs: 6300, durationMs: 1700, text: 'world' }
+        ]
+      },
+      {
+        timeMs: 12000,
+        endMs: 14500,
+        text: '晴天好',
+        words: [
+          { startMs: 12000, durationMs: 500, text: '晴' },
+          { startMs: 12500, durationMs: 800, text: '天' },
+          { startMs: 13300, durationMs: 1200, text: '好' }
+        ]
+      }
+    ]);
+  });
+
+  it('兼容相对词偏移与绝对词时间戳（含首词略早于行首时的绝对判定）', () => {
+    const raw = [
+      // 相对偏移：lineStartMs > 0 且整行所有词首参均 < lineStartMs
+      '[10000,2000](0,400,0)微(400,600,0)风(1000,1000,0)吹',
+      // 绝对时间戳：首词略早于 lineStartMs，但后续词 >= lineStartMs，不应误判为相对偏移
+      '[20000,2000](19980,500,0)夜(20480,700,0)空'
+    ].join('\n');
+
+    const lines = parseYrc(raw);
+    expect(lines).toEqual([
+      {
+        timeMs: 10000,
+        endMs: 12000,
+        text: '微风吹',
+        words: [
+          { startMs: 10000, durationMs: 400, text: '微' },
+          { startMs: 10400, durationMs: 600, text: '风' },
+          { startMs: 11000, durationMs: 1000, text: '吹' }
+        ]
+      },
+      {
+        timeMs: 20000,
+        endMs: 22000,
+        text: '夜空',
+        words: [
+          { startMs: 19980, durationMs: 500, text: '夜' },
+          { startMs: 20480, durationMs: 700, text: '空' }
+        ]
+      }
+    ]);
+  });
+
+  it('无有效逐字行或输入标准 LRC 时返回空数组', () => {
+    expect(parseYrc('')).toEqual([]);
+    expect(parseYrc('{"t":0,"c":[{"tx":"纯音乐"}]}')).toEqual([]);
+    expect(parseYrc('[00:05.00]普通歌词')).toEqual([]);
+  });
+});
+
+describe('parseLyricsBundle', () => {
+  it('优先使用 yrc 并对齐 ytlrc/yromalrc（缺失时回退 tlyric/romalrc），保留 words 与 endMs', () => {
+    const yrc = '[2000,1800](2000,900,0)夢(2900,900,0)灯籠\n[8500,2000](8500,1000,0)少し(9500,1000,0)だけ';
+    const ytlrc = '[00:02.00]梦灯笼（逐字译）\n[00:08.50]只要再一点（逐字译）';
+    const tlyric = '[00:02.00]梦灯笼（普通译）\n[00:08.50]只要再一点（普通译）';
+    const romalrc = '[00:02.02]yume tourou\n[00:08.48]sukoshi dake';
+
+    const withYtlrc = parseLyricsBundle({ yrc, lrc: '[00:02.00]fallback', ytlrc, tlyric, romalrc });
+    expect(withYtlrc).toEqual([
+      {
+        timeMs: 2000,
+        endMs: 3800,
+        text: '夢灯籠',
+        words: [
+          { startMs: 2000, durationMs: 900, text: '夢' },
+          { startMs: 2900, durationMs: 900, text: '灯籠' }
+        ],
+        translation: '梦灯笼（逐字译）',
+        romanization: 'yume tourou'
+      },
+      {
+        timeMs: 8500,
+        endMs: 10500,
+        text: '少しだけ',
+        words: [
+          { startMs: 8500, durationMs: 1000, text: '少し' },
+          { startMs: 9500, durationMs: 1000, text: 'だけ' }
+        ],
+        translation: '只要再一点（逐字译）',
+        romanization: 'sukoshi dake'
+      }
+    ]);
+
+    const fallbackAux = parseLyricsBundle({ yrc, tlyric, romalrc });
+    expect(fallbackAux[0].translation).toBe('梦灯笼（普通译）');
+    expect(fallbackAux[0].romanization).toBe('yume tourou');
+    expect(fallbackAux[0].words).toHaveLength(2);
+  });
+
+  it('yrc 为空或无有效逐字行时无缝回退到 lrc/tlyric/romalrc', () => {
+    const lines = parseLyricsBundle({
+      yrc: '{"t":0,"c":[{"tx":"仅元数据"}]}',
+      lrc: '[00:05.00]Hello\n[00:10.00]World',
+      tlyric: '[00:05.00]你好\n[00:10.00]世界',
+      romalrc: '[00:05.00]he lo'
+    });
+    expect(lines).toEqual([
+      { timeMs: 5000, text: 'Hello', translation: '你好', romanization: 'he lo' },
+      { timeMs: 10000, text: 'World', translation: '世界' }
+    ]);
+  });
+});
+
+describe('exportLinesToLrc', () => {
+  it('导出标准 [mm:ss.xx] 格式、支持偏移量钳制 >= 0 与可选译文行', () => {
+    const lines = [
+      { timeMs: 1500, text: 'First line', translation: '第一行' },
+      { timeMs: 65430, text: 'Second line', translation: '第二行' },
+      { timeMs: 70000, text: 'No translation' }
+    ];
+
+    expect(exportLinesToLrc(lines)).toBe(
+      '[00:01.50]First line\n[01:05.43]Second line\n[01:10.00]No translation'
+    );
+
+    expect(exportLinesToLrc(lines, { includeTranslation: true, offsetMs: -2000 })).toBe(
+      [
+        '[00:00.00]First line',
+        '[00:00.00]第一行',
+        '[01:03.43]Second line',
+        '[01:03.43]第二行',
+        '[01:08.00]No translation'
+      ].join('\n')
+    );
+
+    expect(exportLinesToLrc(lines, { offsetMs: 500 })).toBe(
+      '[00:02.00]First line\n[01:05.93]Second line\n[01:10.50]No translation'
+    );
   });
 });
