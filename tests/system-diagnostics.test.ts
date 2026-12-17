@@ -1,0 +1,275 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const electronMock = vi.hoisted(() => {
+  const appListeners = new Map<string, (...args: unknown[]) => void>();
+  return {
+    appListeners,
+    reset() {
+      appListeners.clear();
+      electronMock.app.getPath.mockClear();
+      electronMock.app.getVersion.mockClear();
+      electronMock.app.on.mockClear();
+    },
+    app: {
+      isPackaged: false,
+      getPath: vi.fn(() => os.tmpdir()),
+      getVersion: vi.fn(() => '0.1.0'),
+      on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+        appListeners.set(event, listener);
+      })
+    }
+  };
+});
+
+vi.mock('electron', () => ({
+  app: electronMock.app
+}));
+
+import { AppLogger, sanitizeLogText } from '@main/system/logger';
+import { AppUpdater, type AutoUpdaterLike } from '@main/system/updater';
+
+describe('sanitizeLogText', () => {
+  it('redacts MUSIC_U, MUSIC_A, Cookie, Set-Cookie, /stream/<token>, and /cover/<token>', () => {
+    const raw = [
+      'Auth token: MUSIC_U=abcdef1234567890; MUSIC_A=secret_a_val; os=pc',
+      'Cookie: MUSIC_U=leak_cookie_value; __csrf=xyz123',
+      'Set-Cookie: MUSIC_U=new_secret; Path=/; HttpOnly',
+      '{"Cookie":"MUSIC_U=json_secret","Set-Cookie":"MUSIC_A=json_a"}',
+      'Stream URL: http://127.0.0.1:45678/stream/deadbeef0123456789?foo=bar',
+      'Cover URL: http://127.0.0.1:45678/cover/cafe9876543210'
+    ].join('\n');
+
+    const sanitized = sanitizeLogText(raw);
+
+    expect(sanitized).not.toContain('abcdef1234567890');
+    expect(sanitized).not.toContain('secret_a_val');
+    expect(sanitized).not.toContain('leak_cookie_value');
+    expect(sanitized).not.toContain('xyz123');
+    expect(sanitized).not.toContain('new_secret');
+    expect(sanitized).not.toContain('json_secret');
+    expect(sanitized).not.toContain('json_a');
+    expect(sanitized).not.toContain('deadbeef0123456789');
+    expect(sanitized).not.toContain('cafe9876543210');
+
+    expect(sanitized).toContain('MUSIC_U=***');
+    expect(sanitized).toContain('MUSIC_A=***');
+    expect(sanitized).toContain('Cookie: [REDACTED]');
+    expect(sanitized).toContain('Set-Cookie: [REDACTED]');
+    expect(sanitized).toContain('/stream/[REDACTED]');
+    expect(sanitized).toContain('/cover/[REDACTED]');
+  });
+});
+
+describe('AppLogger', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    electronMock.reset();
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qianli-logs-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('writes sanitized log entries to qianli.log and supports custom logDir', () => {
+    const logger = new AppLogger({ logDir: tmpDir });
+    expect(logger.getLogDir()).toBe(tmpDir);
+    expect(logger.getLogFilePath()).toBe(path.join(tmpDir, 'qianli.log'));
+
+    logger.log('info', 'fetch failed with MUSIC_U=supersecret123', {
+      headers: { Cookie: 'MUSIC_U=nested_secret' },
+      streamUrl: 'http://127.0.0.1:12345/stream/tok_999'
+    });
+
+    const content = fs.readFileSync(logger.getLogFilePath(), 'utf-8');
+    expect(content).toContain('[INFO]');
+    expect(content).toContain('MUSIC_U=***');
+    expect(content).toContain('/stream/[REDACTED]');
+    expect(content).not.toContain('supersecret123');
+    expect(content).not.toContain('nested_secret');
+    expect(content).not.toContain('tok_999');
+  });
+
+  it('rotates logs as qianli.log -> qianli.1.log -> qianli.2.log and enforces maxFiles', () => {
+    const logger = new AppLogger({ logDir: tmpDir, maxBytes: 180, maxFiles: 3 });
+
+    for (let i = 1; i <= 10; i++) {
+      logger.log('warn', `rotation test line #${i} - padding payload for deterministic size`);
+    }
+
+    const files = fs.readdirSync(tmpDir).sort();
+    expect(files).toEqual(['qianli.1.log', 'qianli.2.log', 'qianli.log']);
+    expect(files.length).toBeLessThanOrEqual(3);
+    expect(fs.existsSync(path.join(tmpDir, 'qianli.3.log'))).toBe(false);
+
+    const active = fs.readFileSync(path.join(tmpDir, 'qianli.log'), 'utf-8');
+    expect(active).toContain('rotation test line #10');
+  });
+
+  it('fails silently without throwing if logDir cannot be created', () => {
+    const blockingFile = path.join(tmpDir, 'not-a-dir');
+    fs.writeFileSync(blockingFile, 'occupied', 'utf-8');
+    const logger = new AppLogger({ logDir: blockingFile });
+
+    expect(() => logger.log('error', 'should not crash')).not.toThrow();
+  });
+
+  it('installGlobalHooks attaches process and app error listeners idempotently', () => {
+    const logger = new AppLogger({ logDir: tmpDir });
+    const processOnSpy = vi.spyOn(process, 'on');
+
+    logger.installGlobalHooks();
+    logger.installGlobalHooks();
+
+    expect(electronMock.app.on).toHaveBeenCalledWith('render-process-gone', expect.any(Function));
+    expect(processOnSpy).toHaveBeenCalledWith('uncaughtException', expect.any(Function));
+    expect(processOnSpy).toHaveBeenCalledWith('unhandledRejection', expect.any(Function));
+
+    const renderGoneListener = electronMock.appListeners.get('render-process-gone');
+    expect(renderGoneListener).toBeTypeOf('function');
+    renderGoneListener!({}, {}, { reason: 'crashed', exitCode: 1 });
+
+    const logContent = fs.readFileSync(logger.getLogFilePath(), 'utf-8');
+    expect(logContent).toContain('render-process-gone');
+    expect(logContent).toContain('crashed');
+
+    processOnSpy.mockRestore();
+  });
+});
+
+describe('AppUpdater', () => {
+  it('returns unsupported in dev mode or when app-update.yml is missing', async () => {
+    const loadAutoUpdater = vi.fn();
+
+    const devUpdater = new AppUpdater({
+      isPackaged: false,
+      currentVersion: '0.1.0',
+      hasUpdateConfig: () => true,
+      loadAutoUpdater
+    });
+    const devRes = await devUpdater.checkForUpdates();
+    expect(devRes).toEqual({
+      status: 'unsupported',
+      currentVersion: '0.1.0',
+      message: '当前为开发模式或未配置在线更新源'
+    });
+    expect(loadAutoUpdater).not.toHaveBeenCalled();
+
+    const noConfigUpdater = new AppUpdater({
+      isPackaged: true,
+      currentVersion: '0.1.0',
+      hasUpdateConfig: () => false,
+      loadAutoUpdater
+    });
+    const noConfigRes = await noConfigUpdater.checkForUpdates();
+    expect(noConfigRes.status).toBe('unsupported');
+    expect(await noConfigUpdater.downloadAndInstall()).toBe(false);
+    expect(loadAutoUpdater).not.toHaveBeenCalled();
+  });
+
+  it('handles available, up-to-date, and error responses from mocked autoUpdater', async () => {
+    const checkForUpdatesMock = vi.fn();
+    const fakeEmitter = new EventEmitter();
+    const fakeAutoUpdater: AutoUpdaterLike = Object.assign(fakeEmitter, {
+      autoDownload: true,
+      checkForUpdates: checkForUpdatesMock,
+      downloadUpdate: vi.fn(async () => ['installer.exe']),
+      quitAndInstall: vi.fn()
+    });
+
+    const updater = new AppUpdater({
+      isPackaged: true,
+      currentVersion: '0.1.0',
+      hasUpdateConfig: () => true,
+      loadAutoUpdater: async () => fakeAutoUpdater
+    });
+
+    checkForUpdatesMock.mockResolvedValueOnce({
+      isUpdateAvailable: true,
+      updateInfo: { version: '0.2.0', releaseNotes: '新增诊断面板与局部刷新' }
+    });
+    const availRes = await updater.checkForUpdates();
+    expect(fakeAutoUpdater.autoDownload).toBe(false);
+    expect(availRes).toEqual({
+      status: 'available',
+      currentVersion: '0.1.0',
+      latestVersion: '0.2.0',
+      releaseNotes: '新增诊断面板与局部刷新'
+    });
+
+    checkForUpdatesMock.mockResolvedValueOnce({
+      isUpdateAvailable: false,
+      updateInfo: { version: '0.1.0' }
+    });
+    const upToDateRes = await updater.checkForUpdates();
+    expect(upToDateRes).toEqual({
+      status: 'up-to-date',
+      currentVersion: '0.1.0',
+      latestVersion: '0.1.0'
+    });
+
+    checkForUpdatesMock.mockRejectedValueOnce(new Error('network timeout'));
+    const errRes = await updater.checkForUpdates();
+    expect(errRes.status).toBe('error');
+    expect(errRes.currentVersion).toBe('0.1.0');
+    expect(errRes.message).toContain('network timeout');
+  });
+
+  it('forwards download-progress and invokes quitAndInstall(false, true) on downloadAndInstall', async () => {
+    const fakeEmitter = new EventEmitter();
+    const progressEvents: Array<{
+      percent: number;
+      transferredBytes: number;
+      totalBytes: number;
+      bytesPerSecond: number;
+    }> = [];
+
+    const fakeAutoUpdater: AutoUpdaterLike = Object.assign(fakeEmitter, {
+      autoDownload: true,
+      checkForUpdates: vi.fn(async () => ({
+        isUpdateAvailable: true,
+        updateInfo: { version: '0.2.0' }
+      })),
+      downloadUpdate: vi.fn(async () => {
+        fakeEmitter.emit('download-progress', {
+          percent: 42.5,
+          transferred: 4250,
+          total: 10000,
+          bytesPerSecond: 1024
+        });
+        fakeEmitter.emit('download-progress', {
+          percent: 100,
+          transferred: 10000,
+          total: 10000,
+          bytesPerSecond: 2048
+        });
+        return ['C:\\temp\\qianli-setup.exe'];
+      }),
+      quitAndInstall: vi.fn()
+    });
+
+    const updater = new AppUpdater({
+      isPackaged: true,
+      currentVersion: '0.1.0',
+      hasUpdateConfig: () => true,
+      loadAutoUpdater: async () => fakeAutoUpdater,
+      onProgress: (p) => progressEvents.push(p)
+    });
+
+    const checkRes = await updater.checkForUpdates();
+    expect(checkRes.status).toBe('available');
+
+    const installed = await updater.downloadAndInstall();
+    expect(installed).toBe(true);
+    expect(progressEvents).toEqual([
+      { percent: 42.5, transferredBytes: 4250, totalBytes: 10000, bytesPerSecond: 1024 },
+      { percent: 100, transferredBytes: 10000, totalBytes: 10000, bytesPerSecond: 2048 }
+    ]);
+    expect(fakeAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+  });
+});

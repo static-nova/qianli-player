@@ -16,6 +16,29 @@ export interface AudioCacheStats {
   maxBytes: number;
 }
 
+export interface UpdateCheckResult {
+  status: 'available' | 'up-to-date' | 'unsupported' | 'error';
+  currentVersion: string;
+  latestVersion?: string;
+  releaseNotes?: string;
+  message?: string;
+}
+
+export interface UpdateDownloadProgress {
+  percent: number;
+  transferredBytes: number;
+  totalBytes: number;
+  bytesPerSecond: number;
+}
+
+export interface AppDiagnosticsInfo {
+  version: string;
+  electronVersion: string;
+  platform: string;
+  logDir: string;
+  isPackaged: boolean;
+}
+
 export type WindowTransitionPhase =
   | 'idle'
   | 'enter'

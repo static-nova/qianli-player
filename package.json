@@ -50,6 +50,7 @@
   },
   "dependencies": {
     "@neteasecloudmusicapienhanced/api": "^4.42.0",
+    "electron-updater": "^6.8.11",
     "lucide-react": "^1.93.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

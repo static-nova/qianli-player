@@ -39,6 +39,9 @@ const electronMock = vi.hoisted(() => {
       shouldUseDarkColors = true;
       electronMock.app.setLoginItemSettings.mockClear();
       electronMock.app.quit.mockClear();
+      electronMock.app.getVersion.mockClear();
+      electronMock.shell.openExternal.mockClear();
+      electronMock.shell.openPath.mockClear();
       electronMock.Menu.buildFromTemplate.mockClear();
       electronMock.globalShortcut.register.mockClear();
       electronMock.globalShortcut.unregister.mockClear();
@@ -49,6 +52,7 @@ const electronMock = vi.hoisted(() => {
       isPackaged: false,
       getAppPath: vi.fn(() => process.cwd()),
       getPath: vi.fn(() => os.tmpdir()),
+      getVersion: vi.fn(() => '0.1.0'),
       setLoginItemSettings: vi.fn(),
       quit: vi.fn()
     },
@@ -89,7 +93,8 @@ const electronMock = vi.hoisted(() => {
       createFromDataURL: vi.fn((url: string) => ({ isEmpty: () => !url.startsWith('data:image/png;base64,') }))
     },
     shell: {
-      openExternal: vi.fn(async () => {})
+      openExternal: vi.fn(async () => {}),
+      openPath: vi.fn(async () => '')
     },
     dialog: {
       showErrorBox: vi.fn(),
@@ -1460,6 +1465,100 @@ describe('IPC Validation & registerIpcHandlers', () => {
     expect(((await rescanH(validEvent)) as { ok: boolean }).ok).toBe(true);
     expect(((await removeH(validEvent, 'C:\\Music')) as { ok: boolean }).ok).toBe(true);
     expect(mockLocalLibrary.removeFolder).toHaveBeenCalledWith('C:\\Music');
+  });
+
+  it('validates Task 10 SYSTEM_* IPC channels (main-window-only sender auth and strict path isolation)', async () => {
+    const mainWebContents = { send: vi.fn() };
+    const mainWindow = {
+      isDestroyed: () => false,
+      webContents: mainWebContents
+    };
+    const lyricsWebContents = { send: vi.fn() };
+    const lyricsWindow = {
+      isDestroyed: () => false,
+      webContents: lyricsWebContents
+    };
+
+    const logDir = path.join(tmpDir, 'diag-logs');
+    const mockLogger = {
+      getLogDir: vi.fn(() => logDir),
+      log: vi.fn()
+    };
+    const mockUpdater = {
+      checkForUpdates: vi.fn(async () => ({
+        status: 'unsupported' as const,
+        currentVersion: '0.1.0',
+        message: '当前为开发模式或未配置在线更新源'
+      })),
+      downloadAndInstall: vi.fn(async () => false)
+    };
+
+    registerIpcHandlers({
+      getWindow: () => mainWindow as unknown as Electron.BrowserWindow,
+      getDesktopLyricsWindow: () => lyricsWindow as unknown as Electron.BrowserWindow,
+      registry: {} as never,
+      audioProxy: { registerStream: vi.fn() } as never,
+      stateStore: new StateStore(tmpDir),
+      logger: mockLogger as never,
+      appUpdater: mockUpdater as never,
+      allowedUrlCheck: (url) => url.startsWith('http://localhost:5173/')
+    });
+
+    const mainEvent = {
+      sender: mainWebContents,
+      senderFrame: { url: 'http://localhost:5173/index.html' }
+    };
+    const lyricsEvent = {
+      sender: lyricsWebContents,
+      senderFrame: { url: 'http://localhost:5173/desktop-lyrics.html' }
+    };
+    const untrustedEvent = {
+      sender: mainWebContents,
+      senderFrame: { url: 'https://evil.example/' }
+    };
+
+    const diagH = electronMock.invokeHandlers.get(IPC_CHANNELS.SYSTEM_GET_DIAGNOSTICS)!;
+    const openLogsH = electronMock.invokeHandlers.get(IPC_CHANNELS.SYSTEM_OPEN_LOGS_FOLDER)!;
+    const checkUpdatesH = electronMock.invokeHandlers.get(IPC_CHANNELS.SYSTEM_CHECK_UPDATES)!;
+    const installUpdateH = electronMock.invokeHandlers.get(IPC_CHANNELS.SYSTEM_INSTALL_UPDATE)!;
+
+    expect(diagH).toBeTypeOf('function');
+    expect(openLogsH).toBeTypeOf('function');
+    expect(checkUpdatesH).toBeTypeOf('function');
+    expect(installUpdateH).toBeTypeOf('function');
+
+    // 拒绝非主窗口与未授权来源调用（含桌面歌词副窗）
+    for (const badEvent of [untrustedEvent, lyricsEvent]) {
+      expect(((await diagH(badEvent)) as { ok: boolean }).ok).toBe(false);
+      expect(((await openLogsH(badEvent)) as { ok: boolean }).ok).toBe(false);
+      expect(((await checkUpdatesH(badEvent)) as { ok: boolean }).ok).toBe(false);
+      expect(((await installUpdateH(badEvent)) as { ok: boolean }).ok).toBe(false);
+    }
+    expect(electronMock.shell.openPath).not.toHaveBeenCalled();
+
+    // 主窗口合法调用：OPEN_LOGS_FOLDER 即使传入伪造路径也绝不采纳，仅打开主进程 logger.getLogDir()
+    const openRes = (await openLogsH(mainEvent, 'C:\\Windows\\System32')) as { ok: boolean; data?: boolean };
+    expect(openRes.ok).toBe(true);
+    expect(openRes.data).toBe(true);
+    expect(electronMock.shell.openPath).toHaveBeenCalledTimes(1);
+    expect(electronMock.shell.openPath).toHaveBeenCalledWith(logDir);
+
+    const diagRes = (await diagH(mainEvent)) as {
+      ok: boolean;
+      data?: { version: string; electronVersion: string; platform: string; logDir: string; isPackaged: boolean };
+    };
+    expect(diagRes.ok).toBe(true);
+    expect(diagRes.data?.version).toBe('0.1.0');
+    expect(diagRes.data?.logDir).toBe(logDir);
+    expect(diagRes.data?.isPackaged).toBe(false);
+
+    const checkRes = (await checkUpdatesH(mainEvent)) as { ok: boolean; data?: { status: string } };
+    expect(checkRes.ok).toBe(true);
+    expect(checkRes.data?.status).toBe('unsupported');
+
+    const installRes = (await installUpdateH(mainEvent)) as { ok: boolean; data?: boolean };
+    expect(installRes.ok).toBe(true);
+    expect(installRes.data).toBe(false);
   });
 });
 

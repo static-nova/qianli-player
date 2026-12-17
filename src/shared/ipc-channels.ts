@@ -1,5 +1,6 @@
 import type {
   AlbumDetailData,
+  AppDiagnosticsInfo,
   AppResult,
   ArtistDetailData,
   AudioCacheStats,
@@ -32,6 +33,8 @@ import type {
   ToplistItem,
   UnifiedPlaylist,
   UnifiedTrack,
+  UpdateCheckResult,
+  UpdateDownloadProgress,
   WindowStateSnapshot
 } from './types';
 
@@ -83,6 +86,11 @@ export const IPC_CHANNELS = {
   LOCAL_RESCAN: 'local:rescan',
   LOCAL_REMOVE_FOLDER: 'local:remove-folder',
 
+  SYSTEM_GET_DIAGNOSTICS: 'system:get-diagnostics',
+  SYSTEM_OPEN_LOGS_FOLDER: 'system:open-logs-folder',
+  SYSTEM_CHECK_UPDATES: 'system:check-updates',
+  SYSTEM_INSTALL_UPDATE: 'system:install-update',
+
   STATE_LOAD: 'state:load',
   STATE_SAVE: 'state:save',
   STATE_SAVE_SYNC: 'state:save-sync',
@@ -103,7 +111,8 @@ export const IPC_CHANNELS = {
   EVENT_SYSTEM_THEME_UPDATED: 'event:system-theme-updated',
   EVENT_WINDOW_STATE: 'event:window-state',
   EVENT_DESKTOP_LYRICS_STATE: 'event:desktop-lyrics-state',
-  EVENT_DESKTOP_LYRICS_SETTINGS: 'event:desktop-lyrics-settings'
+  EVENT_DESKTOP_LYRICS_SETTINGS: 'event:desktop-lyrics-settings',
+  EVENT_UPDATE_PROGRESS: 'event:update-progress'
 } as const;
 
 export type MediaAction = 'play-pause' | 'next' | 'prev' | 'toggle-like';
@@ -190,4 +199,10 @@ export interface QianliAPI {
   getLocalLibrary?(): Promise<AppResult<LocalLibrarySnapshot>>;
   rescanLocalLibrary?(): Promise<AppResult<LocalLibrarySnapshot>>;
   removeLocalFolder?(folderPath: string): Promise<AppResult<LocalLibrarySnapshot>>;
+
+  getDiagnosticsInfo?(): Promise<AppResult<AppDiagnosticsInfo>>;
+  openLogsFolder?(): Promise<AppResult<boolean>>;
+  checkForUpdates?(): Promise<AppResult<UpdateCheckResult>>;
+  downloadAndInstallUpdate?(): Promise<AppResult<boolean>>;
+  onUpdateProgress?(cb: (progress: UpdateDownloadProgress) => void): () => void;
 }

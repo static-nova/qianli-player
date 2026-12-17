@@ -18,6 +18,7 @@ import type {
   SearchType,
   SystemSettingsPayload,
   ThemeMode,
+  UpdateDownloadProgress,
   WindowMaterial,
   WindowStateSnapshot
 } from '@shared/types';
@@ -184,7 +185,17 @@ const api: QianliAPI = {
   getLocalLibrary: () => ipcRenderer.invoke(IPC_CHANNELS.LOCAL_GET_LIBRARY),
   rescanLocalLibrary: () => ipcRenderer.invoke(IPC_CHANNELS.LOCAL_RESCAN),
   removeLocalFolder: (folderPath: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.LOCAL_REMOVE_FOLDER, folderPath)
+    ipcRenderer.invoke(IPC_CHANNELS.LOCAL_REMOVE_FOLDER, folderPath),
+
+  getDiagnosticsInfo: () => ipcRenderer.invoke(IPC_CHANNELS.SYSTEM_GET_DIAGNOSTICS),
+  openLogsFolder: () => ipcRenderer.invoke(IPC_CHANNELS.SYSTEM_OPEN_LOGS_FOLDER),
+  checkForUpdates: () => ipcRenderer.invoke(IPC_CHANNELS.SYSTEM_CHECK_UPDATES),
+  downloadAndInstallUpdate: () => ipcRenderer.invoke(IPC_CHANNELS.SYSTEM_INSTALL_UPDATE),
+  onUpdateProgress: (cb: (progress: UpdateDownloadProgress) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, progress: UpdateDownloadProgress) => cb(progress);
+    ipcRenderer.on(IPC_CHANNELS.EVENT_UPDATE_PROGRESS, listener);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_UPDATE_PROGRESS, listener);
+  }
 };
 
 contextBridge.exposeInMainWorld('qianliAPI', api);

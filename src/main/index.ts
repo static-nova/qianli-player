@@ -18,6 +18,8 @@ import { AudioDiskCache } from './proxy/audio-cache';
 import { AudioProxyServer } from './proxy/audio-proxy';
 import { CredentialStore } from './storage/credential-store';
 import { sanitizeThemeMode, StateStore } from './storage/state-store';
+import { AppLogger } from './system/logger';
+import { AppUpdater } from './system/updater';
 import { DesktopLyricsController } from './window/desktop-lyrics-window';
 import {
   applyWindowMaterial,
@@ -154,6 +156,17 @@ if (!gotLock) {
     app.setAppUserModelId('com.qianli.player');
   }
 
+  const logger = new AppLogger();
+  logger.installGlobalHooks();
+  const appUpdater = new AppUpdater({
+    logger,
+    onProgress: (progress) => {
+      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+        mainWindow.webContents.send(IPC_CHANNELS.EVENT_UPDATE_PROGRESS, progress);
+      }
+    }
+  });
+
   // 全局加固所有 WebContents：禁止附加 <webview>，拦截非应用源导航
   app.on('web-contents-created', (_event, contents) => {
     contents.on('will-attach-webview', (event) => {
@@ -248,6 +261,8 @@ if (!gotLock) {
         audioCache,
         localLibrary,
         stateStore: store,
+        logger,
+        appUpdater,
         onSystemSettingsChanged: (payload) => {
           runtimeCloseAction = payload.closeAction;
           runtimeThemePreference = payload.themePreference;
@@ -323,10 +338,15 @@ if (!gotLock) {
       );
       createAndBindMainWindow(startHidden);
       windowsReady = true;
+      logger.log('info', 'main window initialized', {
+        version: app.getVersion(),
+        isPackaged: app.isPackaged
+      });
 
       // 后台预热已授权本地目录扫描，保证恢复含本地曲目的队列可直接播放
       void localLibrary.rescan().catch((err) => {
         console.warn('[qianli] localLibrary initial rescan failed:', err);
+        logger.log('warn', 'localLibrary initial rescan failed', err);
       });
 
       if (initialSettings.desktopLyricsEnabled && !isQuitting) {
@@ -346,6 +366,7 @@ if (!gotLock) {
     })
     .catch((err) => {
       console.error('[qianli] startup failed:', err);
+      logger.log('error', 'startup failed', err);
       app.quit();
     });
 
@@ -383,6 +404,7 @@ if (!gotLock) {
       void Promise.race([
         (audioProxy?.stop() ?? Promise.resolve()).catch((err) => {
           console.error('[qianli] audioProxy stop failed:', err);
+          logger.log('error', 'audioProxy stop failed', err);
         }),
         timeout
       ]).finally(() => {

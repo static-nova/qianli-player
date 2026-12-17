@@ -4,7 +4,10 @@ import {
   AppWindow,
   Check,
   Disc3,
+  Download,
+  FolderOpen,
   HardDrive,
+  Info,
   Palette,
   RefreshCw,
   Settings,
@@ -23,12 +26,15 @@ import {
   DESKTOP_LYRICS_OPACITY_MIN
 } from '@shared/settings';
 import type {
+  AppDiagnosticsInfo,
   AudioCacheStats,
   CloseAction,
   LyricAlign,
   LyricFontSize,
   SmartTransitionDuration,
   ThemePreference,
+  UpdateCheckResult,
+  UpdateDownloadProgress,
   WindowMaterial
 } from '@shared/types';
 import { useAuthStore } from '@renderer/stores/auth-store';
@@ -36,7 +42,7 @@ import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { usePresence } from '@renderer/utils/use-presence';
 
-type SettingsTab = 'appearance' | 'playback' | 'lyrics' | 'window' | 'account';
+type SettingsTab = 'appearance' | 'playback' | 'lyrics' | 'window' | 'account' | 'about';
 
 interface TabMeta {
   id: SettingsTab;
@@ -87,6 +93,14 @@ const TABS: ReadonlyArray<TabMeta> = [
     desc: '网易云授权与安全加密',
     subtitle: '管理平台登录状态、歌单同步与本地安全凭证库',
     icon: UserRound
+  },
+  {
+    id: 'about',
+    short: '关于',
+    title: '关于与诊断',
+    desc: '版本、日志与软件更新',
+    subtitle: '查看运行环境、磁盘缓存、脱敏诊断日志与软件版本更新',
+    icon: Info
   }
 ];
 
@@ -416,6 +430,12 @@ export function SettingsModal() {
   const [outputDevices, setOutputDevices] = useState<Array<{ deviceId: string; label: string }>>([]);
   const [cacheStats, setCacheStats] = useState<AudioCacheStats | null>(null);
   const [isClearingCache, setIsClearingCache] = useState(false);
+  const [diagnostics, setDiagnostics] = useState<AppDiagnosticsInfo | null>(null);
+  const [isOpeningLogs, setIsOpeningLogs] = useState(false);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [isInstallingUpdate, setIsInstallingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<UpdateDownloadProgress | null>(null);
   const { rendered, stateAttr } = usePresence(settingsOpen, MODAL_CLOSE_MS);
 
   const refreshOutputDevices = useCallback(async () => {
@@ -459,11 +479,37 @@ export function SettingsModal() {
     }
   }, []);
 
+  const refreshDiagnostics = useCallback(async () => {
+    if (typeof window === 'undefined' || !window.qianliAPI?.getDiagnosticsInfo) return;
+    try {
+      const res = await window.qianliAPI.getDiagnosticsInfo();
+      if (res?.ok && res.data) {
+        setDiagnostics(res.data);
+      }
+    } catch {
+      // 忽略诊断信息查询异常
+    }
+  }, []);
+
   useEffect(() => {
-    if (!settingsOpen || activeTab !== 'playback') return;
-    void refreshOutputDevices();
-    void refreshCacheStats();
-  }, [settingsOpen, activeTab, refreshOutputDevices, refreshCacheStats]);
+    if (!settingsOpen) return;
+    if (activeTab === 'playback') {
+      void refreshOutputDevices();
+      void refreshCacheStats();
+    } else if (activeTab === 'about') {
+      void refreshCacheStats();
+      void refreshDiagnostics();
+    }
+  }, [settingsOpen, activeTab, refreshOutputDevices, refreshCacheStats, refreshDiagnostics]);
+
+  useEffect(() => {
+    if (!settingsOpen || typeof window === 'undefined' || !window.qianliAPI?.onUpdateProgress) {
+      return;
+    }
+    return window.qianliAPI.onUpdateProgress((progress) => {
+      setUpdateProgress(progress);
+    });
+  }, [settingsOpen]);
 
   const handleCacheLimitChange = async (maxMb: number) => {
     updateSettings({ audioCacheMaxMb: maxMb });
@@ -494,6 +540,74 @@ export function SettingsModal() {
       await refreshCacheStats();
     } finally {
       setIsClearingCache(false);
+    }
+  };
+
+  const handleOpenLogsFolder = async () => {
+    if (isOpeningLogs || typeof window === 'undefined' || !window.qianliAPI?.openLogsFolder) return;
+    setIsOpeningLogs(true);
+    try {
+      const res = await window.qianliAPI.openLogsFolder();
+      if (res?.ok && res.data) {
+        showToast('已打开日志目录');
+      } else {
+        showToast(res?.error?.message ?? '无法打开日志目录');
+      }
+    } catch {
+      showToast('无法打开日志目录');
+    } finally {
+      setIsOpeningLogs(false);
+    }
+  };
+
+  const handleCheckForUpdates = async () => {
+    if (isCheckingUpdate || isInstallingUpdate || typeof window === 'undefined' || !window.qianliAPI?.checkForUpdates) {
+      return;
+    }
+    setIsCheckingUpdate(true);
+    try {
+      const res = await window.qianliAPI.checkForUpdates();
+      if (res?.ok && res.data) {
+        setUpdateResult(res.data);
+      } else {
+        setUpdateResult({
+          status: 'error',
+          currentVersion: diagnostics?.version ?? '0.1.0',
+          message: res?.error?.message ?? '检查更新失败，请稍后重试'
+        });
+      }
+    } catch {
+      setUpdateResult({
+        status: 'error',
+        currentVersion: diagnostics?.version ?? '0.1.0',
+        message: '检查更新失败，请稍后重试'
+      });
+    } finally {
+      setIsCheckingUpdate(false);
+    }
+  };
+
+  const handleDownloadAndInstallUpdate = async () => {
+    if (
+      isInstallingUpdate ||
+      typeof window === 'undefined' ||
+      !window.qianliAPI?.downloadAndInstallUpdate
+    ) {
+      return;
+    }
+    setIsInstallingUpdate(true);
+    setUpdateProgress({ percent: 0, transferredBytes: 0, totalBytes: 0, bytesPerSecond: 0 });
+    try {
+      const res = await window.qianliAPI.downloadAndInstallUpdate();
+      if (!res?.ok || !res.data) {
+        showToast(res?.error?.message ?? '更新下载失败，请稍后重试');
+        setUpdateProgress(null);
+      }
+    } catch {
+      showToast('更新下载失败，请稍后重试');
+      setUpdateProgress(null);
+    } finally {
+      setIsInstallingUpdate(false);
     }
   };
 
@@ -676,7 +790,7 @@ export function SettingsModal() {
               className="px-2 flex items-center justify-between text-[10.5px]"
               style={{ color: 'var(--text-muted)' }}
             >
-              <span>版本 v0.1.0</span>
+              <span>版本 v{diagnostics?.version ?? '0.1.0'}</span>
               <span
                 className="px-1.5 py-0.5 rounded-md"
                 style={{ background: 'var(--pill-bg)' }}
@@ -1719,6 +1833,381 @@ export function SettingsModal() {
                     </div>
                   </GlassCard>
                 </div>
+              </>
+            )}
+
+            {activeTab === 'about' && (
+              <>
+                {/* 应用信息卡片 */}
+                <GlassCard
+                  className="relative overflow-hidden"
+                  style={{
+                    background:
+                      'linear-gradient(135deg, var(--settings-accent-soft), var(--settings-card-bg) 58%)',
+                    borderColor: 'var(--settings-accent-border)'
+                  }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <svg
+                        className="w-12 h-12 shrink-0 pointer-events-none"
+                        viewBox="0 0 120 120"
+                        fill="none"
+                        aria-hidden="true"
+                        style={{ filter: 'drop-shadow(0 4px 10px rgba(14, 165, 233, 0.25))' }}
+                      >
+                        <defs>
+                          <linearGradient
+                            id="about-glaze-base"
+                            x1="0"
+                            y1="0"
+                            x2="120"
+                            y2="120"
+                            gradientUnits="userSpaceOnUse"
+                          >
+                            <stop offset="0%" stopColor="#FFFFFF" />
+                            <stop offset="100%" stopColor="#E6F4FE" />
+                          </linearGradient>
+                          <linearGradient
+                            id="about-glaze-note"
+                            x1="36"
+                            y1="26"
+                            x2="84"
+                            y2="94"
+                            gradientUnits="userSpaceOnUse"
+                          >
+                            <stop offset="0%" stopColor="#38BDF8" />
+                            <stop offset="55%" stopColor="#0EA5E9" />
+                            <stop offset="100%" stopColor="#0284C7" />
+                          </linearGradient>
+                        </defs>
+                        <rect
+                          x="4"
+                          y="4"
+                          width="112"
+                          height="112"
+                          rx="28"
+                          fill="url(#about-glaze-base)"
+                          stroke="#0F172A"
+                          strokeOpacity="0.08"
+                          strokeWidth="2"
+                        />
+                        <ellipse
+                          cx="48"
+                          cy="76"
+                          rx="11.5"
+                          ry="8.6"
+                          transform="rotate(-18 48 76)"
+                          fill="#38BDF8"
+                          fillOpacity="0.22"
+                          stroke="url(#about-glaze-note)"
+                          strokeWidth="5.4"
+                        />
+                        <path
+                          d="M57.8 73.2V34.2C57.8 33.1 58.8 32.3 60 32.6C69.6 35.4 77.8 41 81 49.6C82.2 53.2 80.6 56.8 77.6 58.4"
+                          stroke="url(#about-glaze-note)"
+                          strokeWidth="5.4"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        <path
+                          d="M57.8 45C65.2 47.2 71 51 73.5 55.8"
+                          stroke="#7DD3FC"
+                          strokeWidth="3"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className="text-[16px] font-bold tracking-tight"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            浅璃 · Glaze
+                          </span>
+                          <span
+                            className="text-[11px] font-semibold px-2 py-0.5 rounded-full tabular-nums"
+                            style={{
+                              background: 'var(--settings-accent-soft)',
+                              color: 'var(--settings-accent)',
+                              border: '1px solid var(--settings-accent-border)'
+                            }}
+                          >
+                            v{diagnostics?.version ?? '0.1.0'}
+                          </span>
+                          <span
+                            className="text-[10.5px] font-medium px-2 py-0.5 rounded-full"
+                            style={{
+                              background: 'var(--pill-bg)',
+                              color: 'var(--text-secondary)'
+                            }}
+                          >
+                            {diagnostics ? (diagnostics.isPackaged ? '正式构建' : '开发模式') : '运行中'}
+                          </span>
+                        </div>
+                        <div
+                          className="qianli-settings-row-desc mt-1 leading-snug"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          简约亚克力桌面音乐播放器 · 沉浸视觉与无损聆听体验
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div
+                    className="mt-3.5 pt-3 grid grid-cols-2 gap-2.5"
+                    style={{ borderTop: '1px solid var(--divider)' }}
+                  >
+                    <div
+                      className="px-3 py-2 rounded-xl min-w-0"
+                      style={{
+                        background: 'var(--pill-bg)',
+                        border: '1px solid var(--border-subtle)'
+                      }}
+                    >
+                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                        Electron 内核
+                      </div>
+                      <div
+                        className="text-[12px] font-semibold tabular-nums truncate mt-0.5"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {diagnostics?.electronVersion ? `v${diagnostics.electronVersion}` : '读取中...'}
+                      </div>
+                    </div>
+                    <div
+                      className="px-3 py-2 rounded-xl min-w-0"
+                      style={{
+                        background: 'var(--pill-bg)',
+                        border: '1px solid var(--border-subtle)'
+                      }}
+                    >
+                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                        运行平台
+                      </div>
+                      <div
+                        className="text-[12px] font-semibold truncate mt-0.5"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {diagnostics?.platform ?? '读取中...'}
+                      </div>
+                    </div>
+                  </div>
+                </GlassCard>
+
+                {/* 音频缓存与存储 */}
+                <GlassCard>
+                  <CardHeader
+                    title="音频缓存与存储"
+                    hint={
+                      cacheStats
+                        ? `上限 ${
+                            settings.audioCacheMaxMb === 0
+                              ? '已关闭'
+                              : formatCacheSize(settings.audioCacheMaxMb * 1024 * 1024)
+                          }`
+                        : undefined
+                    }
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+                        style={{
+                          background: 'var(--pill-bg)',
+                          color: 'var(--text-secondary)'
+                        }}
+                      >
+                        <HardDrive className="w-4 h-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <div
+                          className="qianli-settings-row-title font-medium tabular-nums truncate"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {cacheStats
+                            ? `已缓存 ${cacheStats.files} 个音频文件 · 共占用 ${formatCacheSize(cacheStats.bytes)}`
+                            : '正在统计本地缓存...'}
+                        </div>
+                        <div
+                          className="qianli-settings-row-desc mt-0.5"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          完整播放后的曲目按 LRU 策略缓存，可在「播放」标签调整空间上限
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={isClearingCache || (cacheStats !== null && cacheStats.files === 0)}
+                      onClick={() => void handleClearAudioCache()}
+                      className="qianli-press qianli-ripple h-8 px-3 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed acrylic-hover"
+                      style={{
+                        background: 'var(--pill-bg)',
+                        color: 'var(--text-primary)',
+                        border: '1px solid var(--border-subtle)'
+                      }}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{isClearingCache ? '清理中...' : '清空缓存'}</span>
+                    </button>
+                  </div>
+                </GlassCard>
+
+                {/* 诊断日志 */}
+                <GlassCard>
+                  <CardHeader title="诊断日志" hint="自动脱敏凭证与代理令牌 · 最多保留 3 份滚动日志" />
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div
+                      className="min-w-0 flex-1 px-3 py-2 rounded-xl text-[11.5px] font-mono break-all select-text"
+                      style={{
+                        background: 'var(--pill-bg)',
+                        border: '1px solid var(--border-subtle)',
+                        color: 'var(--text-secondary)'
+                      }}
+                      title={diagnostics?.logDir}
+                    >
+                      {diagnostics?.logDir ?? '正在读取日志目录...'}
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={isOpeningLogs}
+                      onClick={() => void handleOpenLogsFolder()}
+                      className="qianli-press qianli-ripple h-8 px-3.5 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed acrylic-hover"
+                      style={{
+                        background: 'var(--pill-bg)',
+                        color: 'var(--text-primary)',
+                        border: '1px solid var(--border-subtle)'
+                      }}
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>{isOpeningLogs ? '打开中...' : '打开日志目录'}</span>
+                    </button>
+                  </div>
+                </GlassCard>
+
+                {/* 软件更新 */}
+                <GlassCard>
+                  <CardHeader
+                    title="软件更新"
+                    hint={`当前版本 v${diagnostics?.version ?? '0.1.0'}`}
+                  />
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{
+                              background:
+                                updateResult?.status === 'up-to-date'
+                                  ? 'var(--status-success)'
+                                  : updateResult?.status === 'available'
+                                    ? 'var(--settings-accent)'
+                                    : updateResult
+                                      ? 'var(--status-warning)'
+                                      : 'var(--text-muted)'
+                            }}
+                          />
+                          <span
+                            className="qianli-settings-row-title font-medium"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            {isCheckingUpdate
+                              ? '正在检查新版本...'
+                              : updateResult?.status === 'up-to-date'
+                                ? `已是最新版本（v${updateResult.latestVersion ?? updateResult.currentVersion}）`
+                                : updateResult?.status === 'available'
+                                  ? `发现新版本 v${updateResult.latestVersion ?? '新版本'}`
+                                  : updateResult?.status === 'unsupported'
+                                    ? updateResult.message || '当前为开发模式或未配置在线更新源'
+                                    : updateResult?.status === 'error'
+                                      ? updateResult.message || '检查更新失败，请稍后重试'
+                                      : '点击右侧按钮检查是否有可用更新'}
+                          </span>
+                        </div>
+                        {updateResult?.status === 'available' && updateResult.releaseNotes && (
+                          <div
+                            className="qianli-settings-row-desc mt-1 leading-relaxed line-clamp-2"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            {updateResult.releaseNotes}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {updateResult?.status === 'available' && (
+                          <button
+                            type="button"
+                            disabled={isInstallingUpdate}
+                            onClick={() => void handleDownloadAndInstallUpdate()}
+                            className="qianli-press qianli-ripple h-8 px-3.5 rounded-xl text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                            style={{
+                              background: 'var(--pill-active-bg)',
+                              color: 'var(--pill-active-text)'
+                            }}
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>{isInstallingUpdate ? '下载中...' : '下载并安装'}</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={isCheckingUpdate || isInstallingUpdate}
+                          onClick={() => void handleCheckForUpdates()}
+                          className="qianli-press qianli-ripple h-8 px-3.5 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed acrylic-hover"
+                          style={{
+                            background: 'var(--pill-bg)',
+                            color: 'var(--text-primary)',
+                            border: '1px solid var(--border-subtle)'
+                          }}
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
+                          <span>{isCheckingUpdate ? '检查中...' : '检查更新'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {(isInstallingUpdate || updateProgress !== null) && (
+                      <div
+                        className="pt-3 space-y-1.5"
+                        style={{ borderTop: '1px solid var(--divider)' }}
+                      >
+                        <div
+                          className="h-2 w-full rounded-full overflow-hidden"
+                          style={{ background: 'var(--pill-bg)' }}
+                        >
+                          <div
+                            className="h-full rounded-full transition-all duration-200"
+                            style={{
+                              width: `${Math.min(100, Math.max(0, updateProgress?.percent ?? 0))}%`,
+                              background: 'var(--settings-accent)'
+                            }}
+                          />
+                        </div>
+                        <div
+                          className="flex items-center justify-between text-[11px] tabular-nums"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          <span>下载进度 {Math.round(updateProgress?.percent ?? 0)}%</span>
+                          <span>
+                            {updateProgress && updateProgress.totalBytes > 0
+                              ? `${formatCacheSize(updateProgress.transferredBytes)} / ${formatCacheSize(
+                                  updateProgress.totalBytes
+                                )} · ${formatCacheSize(updateProgress.bytesPerSecond)}/s`
+                              : '准备下载更新包...'}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </GlassCard>
               </>
             )}
           </div>

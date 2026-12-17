@@ -1,5 +1,6 @@
+import fs from 'node:fs';
 import path from 'node:path';
-import { app, dialog, ipcMain, type BrowserWindow } from 'electron';
+import { app, dialog, ipcMain, shell, type BrowserWindow } from 'electron';
 import { parseAudioQuality } from '@shared/audio-quality';
 import { IPC_CHANNELS, type TrayPlaybackState } from '@shared/ipc-channels';
 import {
@@ -28,6 +29,8 @@ import type { ProviderRegistry } from '@main/providers/registry';
 import type { AudioDiskCache } from '@main/proxy/audio-cache';
 import type { AudioProxyServer } from '@main/proxy/audio-proxy';
 import { sanitizePersistedState, type StateStore } from '@main/storage/state-store';
+import type { AppLogger } from '@main/system/logger';
+import type { AppUpdater } from '@main/system/updater';
 import {
   applyWindowAppearance,
   applyWindowTheme,
@@ -397,6 +400,8 @@ export function registerIpcHandlers(deps: {
   audioCache?: AudioDiskCache;
   localLibrary?: LocalLibrary;
   stateStore: StateStore;
+  logger?: AppLogger;
+  appUpdater?: AppUpdater;
   allowedUrlCheck?: (url: string) => boolean;
   onSystemSettingsChanged?: (payload: SystemSettingsPayload) => void;
   onTrayStateUpdated?: (payload: TrayPlaybackState) => void;
@@ -414,6 +419,8 @@ export function registerIpcHandlers(deps: {
     audioCache,
     localLibrary,
     stateStore,
+    logger,
+    appUpdater,
     allowedUrlCheck,
     onSystemSettingsChanged,
     onTrayStateUpdated,
@@ -904,6 +911,59 @@ export function registerIpcHandlers(deps: {
       const validPath = assertNonEmptyString(folderPath, 'folderPath', 4096);
       if (!localLibrary) return { folders: [], tracks: [] };
       return localLibrary.removeFolder(validPath);
+    })
+  );
+
+  ipcMain.handle(IPC_CHANNELS.SYSTEM_GET_DIAGNOSTICS, (e) =>
+    wrapResult(async () => {
+      checkSender(e);
+      const version = typeof app.getVersion === 'function' ? app.getVersion() : '0.1.0';
+      const electronVersion = process.versions.electron || 'unknown';
+      const platform = `${process.platform} (${process.arch})`;
+      const logDir = logger ? logger.getLogDir() : path.join(app.getPath('userData'), 'logs');
+      return {
+        version,
+        electronVersion,
+        platform,
+        logDir,
+        isPackaged: Boolean(app.isPackaged)
+      };
+    })
+  );
+
+  ipcMain.handle(IPC_CHANNELS.SYSTEM_OPEN_LOGS_FOLDER, (e) =>
+    wrapResult(async () => {
+      checkSender(e);
+      const logDir = logger ? logger.getLogDir() : path.join(app.getPath('userData'), 'logs');
+      fs.mkdirSync(logDir, { recursive: true });
+      const errMsg = await shell.openPath(logDir);
+      if (errMsg) {
+        logger?.log('warn', 'openLogsFolder failed', errMsg);
+        throw new ProviderError('UNKNOWN_ERROR', `无法打开日志目录：${errMsg}`);
+      }
+      return true;
+    })
+  );
+
+  ipcMain.handle(IPC_CHANNELS.SYSTEM_CHECK_UPDATES, (e) =>
+    wrapResult(async () => {
+      checkSender(e);
+      if (!appUpdater) {
+        return {
+          status: 'unsupported' as const,
+          currentVersion: typeof app.getVersion === 'function' ? app.getVersion() : '0.1.0',
+          message: '当前为开发模式或未配置在线更新源'
+        };
+      }
+      return appUpdater.checkForUpdates();
+    })
+  );
+
+  ipcMain.handle(IPC_CHANNELS.SYSTEM_INSTALL_UPDATE, (e) =>
+    wrapResult(async () => {
+      checkSender(e);
+      if (!appUpdater) return false;
+      return appUpdater.downloadAndInstall();
     })
   );
 
