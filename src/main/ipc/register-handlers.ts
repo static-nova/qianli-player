@@ -258,6 +258,26 @@ export function assertDesktopLyricsCommand(value: unknown): DesktopLyricsCommand
   throw new ProviderError('UNKNOWN_ERROR', '不支持的桌面歌词控制指令');
 }
 
+const MAX_DESKTOP_LYRICS_MOVE_DELTA = 2000;
+
+export function assertDesktopLyricsMoveDelta(
+  dx: unknown,
+  dy: unknown
+): { dx: number; dy: number } {
+  if (
+    typeof dx !== 'number' ||
+    typeof dy !== 'number' ||
+    !Number.isFinite(dx) ||
+    !Number.isFinite(dy)
+  ) {
+    throw new ProviderError('UNKNOWN_ERROR', '桌面歌词位移参数必须为有限数值');
+  }
+  return {
+    dx: Math.max(-MAX_DESKTOP_LYRICS_MOVE_DELTA, Math.min(MAX_DESKTOP_LYRICS_MOVE_DELTA, Math.round(dx))),
+    dy: Math.max(-MAX_DESKTOP_LYRICS_MOVE_DELTA, Math.min(MAX_DESKTOP_LYRICS_MOVE_DELTA, Math.round(dy)))
+  };
+}
+
 export function assertDesktopLyricsPayload(value: unknown): DesktopLyricsPayload {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new ProviderError('UNKNOWN_ERROR', '桌面歌词同步数据格式非法');
@@ -355,6 +375,7 @@ export function registerIpcHandlers(deps: {
   onDesktopLyricsSetLocked?: (locked: boolean) => boolean;
   onDesktopLyricsPushState?: (payload: DesktopLyricsPayload) => void;
   onDesktopLyricsCommand?: (cmd: DesktopLyricsCommand) => void;
+  onDesktopLyricsMoveBy?: (dx: number, dy: number) => void;
 }): void {
   const {
     getWindow,
@@ -368,7 +389,8 @@ export function registerIpcHandlers(deps: {
     onDesktopLyricsSetOpen,
     onDesktopLyricsSetLocked,
     onDesktopLyricsPushState,
-    onDesktopLyricsCommand
+    onDesktopLyricsCommand,
+    onDesktopLyricsMoveBy
   } = deps;
 
   const sendToWindow = (channel: string, payload: unknown): void => {
@@ -756,6 +778,18 @@ export function registerIpcHandlers(deps: {
       onDesktopLyricsCommand?.(validCmd);
     } catch {
       // 非法来源或非法指令静默丢弃
+    }
+  });
+
+  // 桌面歌词指针拖拽位移通道：仅放行桌面歌词窗自身，严格校验有限数值并做范围钳制
+  ipcMain.on(IPC_CHANNELS.DESKTOP_LYRICS_MOVE_BY, (e, dx: unknown, dy: unknown) => {
+    try {
+      if (!getDesktopLyricsWindow) return;
+      assertAuthorizedWindowSender(e, [getDesktopLyricsWindow], allowedUrlCheck);
+      const delta = assertDesktopLyricsMoveDelta(dx, dy);
+      onDesktopLyricsMoveBy?.(delta.dx, delta.dy);
+    } catch {
+      // 非法来源或非有限数值静默丢弃
     }
   });
 }

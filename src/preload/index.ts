@@ -38,6 +38,20 @@ function readInitialAppearance(): InitialWindowAppearance {
 
 const initialAppearance = readInitialAppearance();
 
+// 预加载阶段常驻缓冲最新桌面歌词状态，避免 did-finish-load 早于动态 import() 与 React 订阅导致首帧丢失
+let latestDesktopLyricsState: DesktopLyricsPayload | null = null;
+const desktopLyricsStateListeners = new Set<(payload: DesktopLyricsPayload) => void>();
+
+ipcRenderer.on(
+  IPC_CHANNELS.EVENT_DESKTOP_LYRICS_STATE,
+  (_e: Electron.IpcRendererEvent, payload: DesktopLyricsPayload) => {
+    latestDesktopLyricsState = payload;
+    for (const listener of desktopLyricsStateListeners) {
+      listener(payload);
+    }
+  }
+);
+
 const api: QianliAPI = {
   initialAppearance,
   minimizeWindow: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_MINIMIZE),
@@ -131,12 +145,19 @@ const api: QianliAPI = {
     ipcRenderer.send(IPC_CHANNELS.DESKTOP_LYRICS_PUSH_STATE, payload);
   },
   onDesktopLyricsState: (cb: (payload: DesktopLyricsPayload) => void) => {
-    const listener = (_e: Electron.IpcRendererEvent, payload: DesktopLyricsPayload) => cb(payload);
-    ipcRenderer.on(IPC_CHANNELS.EVENT_DESKTOP_LYRICS_STATE, listener);
-    return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_DESKTOP_LYRICS_STATE, listener);
+    desktopLyricsStateListeners.add(cb);
+    if (latestDesktopLyricsState !== null) {
+      cb(latestDesktopLyricsState);
+    }
+    return () => {
+      desktopLyricsStateListeners.delete(cb);
+    };
   },
   sendDesktopLyricsCommand: (cmd: DesktopLyricsCommand) => {
     ipcRenderer.send(IPC_CHANNELS.DESKTOP_LYRICS_COMMAND, cmd);
+  },
+  moveDesktopLyricsBy: (dx: number, dy: number) => {
+    ipcRenderer.send(IPC_CHANNELS.DESKTOP_LYRICS_MOVE_BY, dx, dy);
   },
   onDesktopLyricsSettingsChanged: (cb: (patch: DesktopLyricsSettingsPatch) => void) => {
     const listener = (_e: Electron.IpcRendererEvent, patch: DesktopLyricsSettingsPatch) => cb(patch);

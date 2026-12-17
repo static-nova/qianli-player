@@ -12,6 +12,9 @@ const DEFAULT_BOTTOM_MARGIN = 48;
 const BOUNDS_SAVE_DEBOUNCE_MS = 300;
 const MIN_VISIBLE_OVERLAP_W = 40;
 const MIN_VISIBLE_OVERLAP_H = 30;
+const MAX_MOVE_DELTA = 2000;
+const DRAG_MIN_VISIBLE_X = 80;
+const DRAG_MIN_VISIBLE_Y = 40;
 
 const FALLBACK_WORK_AREA: DesktopLyricsBounds = {
   x: 0,
@@ -365,6 +368,73 @@ export class DesktopLyricsController {
     ) {
       this.win.webContents.send(IPC_CHANNELS.EVENT_DESKTOP_LYRICS_STATE, synced);
     }
+  }
+
+  /**
+   * 响应桌面歌词窗指针拖拽增量并更新窗口位置（锁定态或非法数值忽略）：
+   * 按全部可见屏联合包络保留可抓回余量，避免跨屏卡死或拖出视野，并以 setBounds 保持高 DPI 下尺寸稳定。
+   */
+  moveBy(dx: number, dy: number): void {
+    if (!this.win || this.win.isDestroyed() || this.locked) return;
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    const safeDx = Math.max(-MAX_MOVE_DELTA, Math.min(MAX_MOVE_DELTA, Math.round(dx)));
+    const safeDy = Math.max(-MAX_MOVE_DELTA, Math.min(MAX_MOVE_DELTA, Math.round(dy)));
+    if (safeDx === 0 && safeDy === 0) return;
+
+    const current = this.win.getBounds();
+    let nextX = Math.round(current.x + safeDx);
+    let nextY = Math.round(current.y + safeDy);
+
+    const displays = this.options.getDisplays
+      ? this.options.getDisplays()
+      : typeof screen?.getAllDisplays === 'function'
+        ? screen.getAllDisplays()
+        : [];
+    const validDisplays = displays.filter(
+      (d) =>
+        d &&
+        d.workArea &&
+        Number.isFinite(d.workArea.x) &&
+        Number.isFinite(d.workArea.y) &&
+        Number.isFinite(d.workArea.width) &&
+        Number.isFinite(d.workArea.height) &&
+        d.workArea.width > 0 &&
+        d.workArea.height > 0
+    );
+
+    if (validDisplays.length > 0) {
+      let minX = Number.POSITIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let maxY = Number.NEGATIVE_INFINITY;
+      for (const d of validDisplays) {
+        minX = Math.min(minX, d.workArea.x);
+        minY = Math.min(minY, d.workArea.y);
+        maxX = Math.max(maxX, d.workArea.x + d.workArea.width);
+        maxY = Math.max(maxY, d.workArea.y + d.workArea.height);
+      }
+      const clampMinX = Math.round(minX - current.width + DRAG_MIN_VISIBLE_X);
+      const clampMaxX = Math.round(maxX - DRAG_MIN_VISIBLE_X);
+      const clampMinY = Math.round(minY);
+      const clampMaxY = Math.round(maxY - DRAG_MIN_VISIBLE_Y);
+      nextX = Math.min(Math.max(clampMinX, nextX), Math.max(clampMinX, clampMaxX));
+      nextY = Math.min(Math.max(clampMinY, nextY), Math.max(clampMinY, clampMaxY));
+    }
+
+    if (nextX === current.x && nextY === current.y) return;
+
+    const nextBounds: DesktopLyricsBounds = {
+      x: nextX,
+      y: nextY,
+      width: current.width,
+      height: current.height
+    };
+    if (typeof this.win.setBounds === 'function') {
+      this.win.setBounds(nextBounds);
+    } else {
+      this.win.setPosition?.(nextX, nextY);
+    }
+    this.scheduleBoundsSave(this.win);
   }
 
   getWindow(): BrowserWindow | null {

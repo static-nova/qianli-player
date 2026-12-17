@@ -32,6 +32,7 @@ interface MockBrowserWindowInstance {
   setFocusable: ReturnType<typeof vi.fn>;
   setAlwaysOnTop: ReturnType<typeof vi.fn>;
   getBounds: ReturnType<typeof vi.fn>;
+  setBounds: ReturnType<typeof vi.fn>;
   loadURL: ReturnType<typeof vi.fn>;
   loadFile: ReturnType<typeof vi.fn>;
   on: ReturnType<typeof vi.fn>;
@@ -44,6 +45,8 @@ const electronMock = vi.hoisted(() => {
   const createdWindows: MockBrowserWindowInstance[] = [];
   const invokeHandlers = new Map<string, (...args: unknown[]) => unknown>();
   const onListeners = new Map<string, (...args: unknown[]) => unknown>();
+  const rendererListeners = new Map<string, EventHandler[]>();
+  const exposedWorld: Record<string, unknown> = {};
   let displays: Array<{ workArea: DesktopLyricsBounds }> = [
     { workArea: { x: 0, y: 0, width: 1920, height: 1040 } }
   ];
@@ -115,6 +118,9 @@ const electronMock = vi.hoisted(() => {
       setFocusable: vi.fn(),
       setAlwaysOnTop: vi.fn(),
       getBounds: vi.fn(() => ({ ...inst.bounds })),
+      setBounds: vi.fn((next: DesktopLyricsBounds) => {
+        inst.bounds = { ...next };
+      }),
       loadURL: vi.fn(async () => {}),
       loadFile: vi.fn(async () => {}),
       on: vi.fn((evt: string, fn: EventHandler) => addListener(winEvents, evt, fn)),
@@ -145,6 +151,12 @@ const electronMock = vi.hoisted(() => {
     createdWindows,
     invokeHandlers,
     onListeners,
+    rendererListeners,
+    exposedWorld,
+    emitRendererIpc(channel: string, ...args: unknown[]) {
+      const list = [...(rendererListeners.get(channel) ?? [])];
+      for (const fn of list) fn({}, ...args);
+    },
     setDisplays(next: Array<{ workArea: DesktopLyricsBounds }>) {
       displays = next;
     },
@@ -155,6 +167,29 @@ const electronMock = vi.hoisted(() => {
       displays = [{ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }];
       electronMock.BrowserWindow.mockClear();
       electronMock.screen.getAllDisplays.mockClear();
+      electronMock.ipcRenderer.send.mockClear();
+    },
+    contextBridge: {
+      exposeInMainWorld: vi.fn((key: string, api: unknown) => {
+        exposedWorld[key] = api;
+      })
+    },
+    ipcRenderer: {
+      invoke: vi.fn(),
+      send: vi.fn(),
+      sendSync: vi.fn(),
+      on: vi.fn((channel: string, listener: EventHandler) => {
+        const list = rendererListeners.get(channel) ?? [];
+        list.push(listener);
+        rendererListeners.set(channel, list);
+      }),
+      removeListener: vi.fn((channel: string, listener: EventHandler) => {
+        const list = rendererListeners.get(channel) ?? [];
+        rendererListeners.set(
+          channel,
+          list.filter((fn) => fn !== listener)
+        );
+      })
     },
     app: {
       isPackaged: false,
@@ -206,7 +241,9 @@ const electronMock = vi.hoisted(() => {
 
 vi.mock('electron', () => ({
   app: electronMock.app,
+  contextBridge: electronMock.contextBridge,
   ipcMain: electronMock.ipcMain,
+  ipcRenderer: electronMock.ipcRenderer,
   nativeTheme: electronMock.nativeTheme,
   nativeImage: electronMock.nativeImage,
   shell: electronMock.shell,
@@ -432,6 +469,92 @@ describe('DesktopLyricsController', () => {
     expect(controller.getWindow()).toBeNull();
     expect(onOpenChanged).not.toHaveBeenCalled();
   });
+
+  it('moves unlocked window via moveBy with display clamping, persists bounds, and ignores locked/non-finite deltas', () => {
+    const onBoundsChanged = vi.fn();
+    const controller = new DesktopLyricsController({ onBoundsChanged });
+    controller.open({ x: 500, y: 400, width: 720, height: 116 }, false);
+    const win = electronMock.createdWindows[0];
+
+    controller.moveBy(40, -25);
+    expect(win.setBounds).toHaveBeenLastCalledWith({ x: 540, y: 375, width: 720, height: 116 });
+    expect(onBoundsChanged).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(300);
+    expect(onBoundsChanged).toHaveBeenCalledWith({ x: 540, y: 375, width: 720, height: 116 });
+
+    // 非有限数值与锁定态均被忽略
+    win.setBounds.mockClear();
+    controller.moveBy(Number.NaN, 10);
+    controller.moveBy(10, Number.POSITIVE_INFINITY);
+    expect(win.setBounds).not.toHaveBeenCalled();
+
+    controller.setLocked(true);
+    controller.moveBy(20, 20);
+    expect(win.setBounds).not.toHaveBeenCalled();
+
+    // 解锁后极端拖出边界时仍至少保留可抓回区域
+    controller.setLocked(false);
+    controller.moveBy(5000, 5000);
+    const clampedBounds = win.setBounds.mock.calls.at(-1)?.[0] as DesktopLyricsBounds;
+    expect(clampedBounds.x).toBeLessThanOrEqual(1920 - 80);
+    expect(clampedBounds.y).toBeLessThanOrEqual(1040 - 40);
+    expect(clampedBounds.width).toBe(720);
+    expect(clampedBounds.height).toBe(116);
+  });
+});
+
+describe('Preload Desktop Lyrics State Buffer & Drag Bridge', () => {
+  it('buffers EVENT_DESKTOP_LYRICS_STATE arriving before subscription and replays immediately on subscribe', async () => {
+    electronMock.reset();
+    await import('../src/preload/index');
+    const api = electronMock.exposedWorld.qianliAPI as {
+      onDesktopLyricsState?: (cb: (payload: DesktopLyricsPayload) => void) => () => void;
+      moveDesktopLyricsBy?: (dx: number, dy: number) => void;
+    };
+    expect(api?.onDesktopLyricsState).toBeTypeOf('function');
+    expect(api?.moveDesktopLyricsBy).toBeTypeOf('function');
+
+    // 模拟 did-finish-load 早于动态 import() 与 React useEffect：事件先到达
+    const earlyPayload = makeSamplePayload({
+      currentLine: '暂停态首帧缓存句',
+      isPlaying: false,
+      fontSize: 34
+    });
+    electronMock.emitRendererIpc(IPC_CHANNELS.EVENT_DESKTOP_LYRICS_STATE, earlyPayload);
+
+    // 稍后组件挂载并注册订阅，应立即同步收到缓存的最新状态
+    const cb1 = vi.fn();
+    const unsub1 = api.onDesktopLyricsState!(cb1);
+    expect(cb1).toHaveBeenCalledTimes(1);
+    expect(cb1).toHaveBeenCalledWith(earlyPayload);
+
+    // 后续推送仍正常投递
+    const nextPayload = makeSamplePayload({ currentLine: '下一句实时推送' });
+    electronMock.emitRendererIpc(IPC_CHANNELS.EVENT_DESKTOP_LYRICS_STATE, nextPayload);
+    expect(cb1).toHaveBeenCalledTimes(2);
+    expect(cb1).toHaveBeenLastCalledWith(nextPayload);
+
+    // 取消订阅仅移除该回调，不影响预加载常驻缓冲；新订阅者仍可立即拿到最新状态
+    unsub1();
+    const afterUnsubPayload = makeSamplePayload({ currentLine: '取消订阅后的最新状态' });
+    electronMock.emitRendererIpc(IPC_CHANNELS.EVENT_DESKTOP_LYRICS_STATE, afterUnsubPayload);
+    expect(cb1).toHaveBeenCalledTimes(2);
+
+    const cb2 = vi.fn();
+    const unsub2 = api.onDesktopLyricsState!(cb2);
+    expect(cb2).toHaveBeenCalledTimes(1);
+    expect(cb2).toHaveBeenCalledWith(afterUnsubPayload);
+    unsub2();
+
+    // moveDesktopLyricsBy 透传位移增量至 DESKTOP_LYRICS_MOVE_BY
+    api.moveDesktopLyricsBy!(12, -8);
+    expect(electronMock.ipcRenderer.send).toHaveBeenCalledWith(
+      IPC_CHANNELS.DESKTOP_LYRICS_MOVE_BY,
+      12,
+      -8
+    );
+  });
 });
 
 describe('Desktop Lyrics IPC Authorization Boundary', () => {
@@ -463,6 +586,7 @@ describe('Desktop Lyrics IPC Authorization Boundary', () => {
     const onDesktopLyricsSetLocked = vi.fn((locked: boolean) => locked);
     const onDesktopLyricsPushState = vi.fn();
     const onDesktopLyricsCommand = vi.fn();
+    const onDesktopLyricsMoveBy = vi.fn();
 
     const stateStore = new StateStore(tmpDir);
     registerIpcHandlers({
@@ -477,7 +601,8 @@ describe('Desktop Lyrics IPC Authorization Boundary', () => {
       onDesktopLyricsSetOpen,
       onDesktopLyricsSetLocked,
       onDesktopLyricsPushState,
-      onDesktopLyricsCommand
+      onDesktopLyricsCommand,
+      onDesktopLyricsMoveBy
     });
 
     const mainEvent = {
@@ -558,5 +683,24 @@ describe('Desktop Lyrics IPC Authorization Boundary', () => {
     expect(onDesktopLyricsCommand).toHaveBeenCalledWith('toggle-lock');
     cmdListener(lyricsEvent, 'close');
     expect(onDesktopLyricsCommand).toHaveBeenCalledWith('close');
+
+    // 4. DESKTOP_LYRICS_MOVE_BY 仅放行桌面歌词窗，拒绝主窗/非法来源与 NaN/Infinity
+    const moveListener = electronMock.onListeners.get(IPC_CHANNELS.DESKTOP_LYRICS_MOVE_BY)!;
+    expect(moveListener).toBeTypeOf('function');
+
+    moveListener(mainEvent, 10, 10);
+    moveListener(untrustedLyricsEvent, 10, 10);
+    moveListener(lyricsEvent, Number.NaN, 10);
+    moveListener(lyricsEvent, 10, Number.POSITIVE_INFINITY);
+    moveListener(lyricsEvent, Number.NEGATIVE_INFINITY, 0);
+    moveListener(lyricsEvent, '10', 5);
+    expect(onDesktopLyricsMoveBy).not.toHaveBeenCalled();
+
+    moveListener(lyricsEvent, 18.4, -12.6);
+    expect(onDesktopLyricsMoveBy).toHaveBeenLastCalledWith(18, -13);
+
+    // 极端大位移钳制到安全上限 [-2000, 2000]
+    moveListener(lyricsEvent, 99999, -99999);
+    expect(onDesktopLyricsMoveBy).toHaveBeenLastCalledWith(2000, -2000);
   });
 });

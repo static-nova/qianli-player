@@ -260,6 +260,9 @@ if (!gotLock) {
             runtimeDesktopLyricsLocked = nextLocked;
             desktopLyrics.setLocked(nextLocked);
           }
+        },
+        onDesktopLyricsMoveBy: (dx, dy) => {
+          desktopLyrics.moveBy(dx, dy);
         }
       });
 

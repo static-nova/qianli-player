@@ -79,6 +79,7 @@ export const IPC_CHANNELS = {
   DESKTOP_LYRICS_SET_LOCKED: 'desktop-lyrics:set-locked',
   DESKTOP_LYRICS_PUSH_STATE: 'desktop-lyrics:push-state',
   DESKTOP_LYRICS_COMMAND: 'desktop-lyrics:command',
+  DESKTOP_LYRICS_MOVE_BY: 'desktop-lyrics:move-by',
 
   EVENT_MEDIA_ACTION: 'event:media-action',
   EVENT_AUTH_UPDATED: 'event:auth-updated',
@@ -156,5 +157,6 @@ export interface QianliAPI {
   pushDesktopLyricsState?(payload: DesktopLyricsPayload): void;
   onDesktopLyricsState?(cb: (payload: DesktopLyricsPayload) => void): () => void;
   sendDesktopLyricsCommand?(cmd: DesktopLyricsCommand): void;
+  moveDesktopLyricsBy?(dx: number, dy: number): void;
   onDesktopLyricsSettingsChanged?(cb: (patch: DesktopLyricsSettingsPatch) => void): () => void;
 }

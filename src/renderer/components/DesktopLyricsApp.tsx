@@ -144,6 +144,12 @@ const DesktopKaraokeLine = memo(function DesktopKaraokeLine({
 
 export function DesktopLyricsApp() {
   const [payload, setPayload] = useState<DesktopLyricsPayload>(DEFAULT_PAYLOAD);
+  const [isDragging, setIsDragging] = useState(false);
+  const dragStateRef = useRef<{
+    pointerId: number;
+    lastScreenX: number;
+    lastScreenY: number;
+  } | null>(null);
 
   useEffect(() => {
     const off = window.qianliAPI?.onDesktopLyricsState?.((next) => {
@@ -158,8 +164,59 @@ export function DesktopLyricsApp() {
     document.documentElement.setAttribute('data-theme', payload.theme);
   }, [payload.theme]);
 
+  useEffect(() => {
+    if (payload.locked && dragStateRef.current) {
+      dragStateRef.current = null;
+      setIsDragging(false);
+    }
+  }, [payload.locked]);
+
   const sendCommand = (cmd: DesktopLyricsCommand) => {
     window.qianliAPI?.sendDesktopLyricsCommand?.(cmd);
+  };
+
+  const endPointerDrag = (target?: EventTarget | null, pointerId?: number) => {
+    if (!dragStateRef.current) return;
+    if (pointerId !== undefined && dragStateRef.current.pointerId !== pointerId) return;
+    const activeId = dragStateRef.current.pointerId;
+    dragStateRef.current = null;
+    setIsDragging(false);
+    const el = target as HTMLElement | null;
+    try {
+      if (el && typeof el.hasPointerCapture === 'function' && el.hasPointerCapture(activeId)) {
+        el.releasePointerCapture(activeId);
+      }
+    } catch {
+      // 忽略释放指针捕获异常
+    }
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (payload.locked || e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, [data-no-drag="true"]')) return;
+    dragStateRef.current = {
+      pointerId: e.pointerId,
+      lastScreenX: e.screenX,
+      lastScreenY: e.screenY
+    };
+    setIsDragging(true);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // 忽略合成事件不支持 pointer capture
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== e.pointerId || payload.locked) return;
+    const dx = Math.round(e.screenX - drag.lastScreenX);
+    const dy = Math.round(e.screenY - drag.lastScreenY);
+    if (dx === 0 && dy === 0) return;
+    drag.lastScreenX += dx;
+    drag.lastScreenY += dy;
+    window.qianliAPI?.moveDesktopLyricsBy?.(dx, dy);
   };
 
   const {
@@ -197,14 +254,24 @@ export function DesktopLyricsApp() {
   return (
     <div
       data-locked={locked ? 'true' : 'false'}
+      data-dragging={isDragging ? 'true' : 'false'}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={(e) => endPointerDrag(e.currentTarget, e.pointerId)}
+      onPointerCancel={(e) => endPointerDrag(e.currentTarget, e.pointerId)}
+      onLostPointerCapture={(e) => endPointerDrag(e.currentTarget, e.pointerId)}
       className={`desktop-lyrics-root group relative w-full h-full flex flex-col items-center justify-center px-4 py-2 overflow-hidden select-none ${
-        locked ? 'pointer-events-none' : 'app-drag'
+        locked ? 'pointer-events-none' : isDragging ? 'cursor-grabbing' : 'cursor-grab'
       }`}
     >
-      {/* 非锁定态悬停磨砂底衬与迷你播控工具栏；锁定态彻底移除，保持零背景框纯通透 */}
+      {/* 非锁定态悬停磨砂底衬与迷你播控工具栏；不使用 -webkit-app-region: drag 以保留 Windows 原生 :hover */}
       {!locked && (
         <div
-          className="desktop-lyrics-hover-bg pointer-events-none absolute inset-1 rounded-2xl opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150"
+          className={`desktop-lyrics-hover-bg pointer-events-none absolute inset-1 rounded-2xl transition-opacity duration-150 ${
+            isDragging
+              ? 'opacity-100'
+              : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+          }`}
           style={{
             background: isDark ? 'rgba(14, 18, 28, 0.58)' : 'rgba(248, 250, 254, 0.72)',
             border: isDark
@@ -221,7 +288,12 @@ export function DesktopLyricsApp() {
 
       {!locked && (
         <div
-          className="app-no-drag absolute top-2 right-3 z-20 flex items-center gap-0.5 px-1.5 py-0.5 rounded-full opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150"
+          data-no-drag="true"
+          className={`absolute top-2 right-3 z-20 flex items-center gap-0.5 px-1.5 py-0.5 rounded-full transition-opacity duration-150 ${
+            isDragging
+              ? 'opacity-100'
+              : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+          }`}
           style={{
             background: isDark ? 'rgba(24, 29, 44, 0.82)' : 'rgba(255, 255, 255, 0.88)',
             border: isDark
