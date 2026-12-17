@@ -1,5 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import { IPC_CHANNELS, type MediaAction, type QianliAPI } from '@shared/ipc-channels';
+import {
+  IPC_CHANNELS,
+  type MediaAction,
+  type QianliAPI,
+  type TrayPlaybackState
+} from '@shared/ipc-channels';
 import type {
   AudioQuality,
   AuthStatus,
@@ -69,6 +74,9 @@ const api: QianliAPI = {
   saveState: (state: PersistedPlayerState) => ipcRenderer.invoke(IPC_CHANNELS.STATE_SAVE, state),
   saveStateSync: (state: PersistedPlayerState) => {
     ipcRenderer.sendSync(IPC_CHANNELS.STATE_SAVE_SYNC, state);
+  },
+  updateTrayPlaybackState: (payload: TrayPlaybackState) => {
+    ipcRenderer.send(IPC_CHANNELS.TRAY_UPDATE_STATE, payload);
   },
 
   onMediaAction: (cb: (action: MediaAction) => void) => {

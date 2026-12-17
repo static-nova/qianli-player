@@ -16,7 +16,7 @@ import {
   prepareAnimatedWindowClose,
   revealWindow
 } from './window/main-window';
-import { setupTrayAndShortcuts } from './window/tray-and-shortcuts';
+import { setupTrayAndShortcuts, updateTrayState } from './window/tray-and-shortcuts';
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -184,6 +184,9 @@ if (!gotLock) {
           runtimeCloseAction = payload.closeAction;
           runtimeThemePreference = payload.themePreference;
           runtimeWindowMaterial = payload.windowMaterial;
+        },
+        onTrayStateUpdated: (payload) => {
+          updateTrayState(tray, payload);
         }
       });
 

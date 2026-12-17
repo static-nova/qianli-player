@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  buildShuffledOrder,
   computeNextIndex,
   createInitialQueueState,
   enqueueTrack,
   filterQueueByProvider,
+  insertTrackNext,
   recordPlaybackFailure,
+  reorderQueue,
   resolveActiveQueueProvider,
   slicePersistedQueue
 } from '@renderer/stores/queue-logic';
@@ -245,6 +248,105 @@ describe('queue-logic', () => {
       { track: n2, queueIndex: 1 }
     ]);
   });
+
+  it('buildShuffledOrder 将有效锚点固定首位并无重复覆盖 0..length-1', () => {
+    expect(buildShuffledOrder(0, 0)).toEqual([]);
+    expect(buildShuffledOrder(1, 0)).toEqual([0]);
+
+    const order = buildShuffledOrder(6, 3, () => 0.42);
+    expect(order).toHaveLength(6);
+    expect(order[0]).toBe(3);
+    expect([...order].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5]);
+
+    const unanchored = buildShuffledOrder(5, -1, () => 0.3);
+    expect(unanchored).toHaveLength(5);
+    expect([...unanchored].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  it('insertTrackNext 正确处理空队列、新曲目、已有曲目在当前前/后移位与当前曲目本身', () => {
+    const t0 = makeTrack('netease:0');
+    const t1 = makeTrack('netease:1');
+    const t2 = makeTrack('netease:2');
+    const t3 = makeTrack('netease:3');
+    const t4 = makeTrack('netease:4');
+
+    // 空队列插入 index 0
+    const fromEmpty = insertTrackNext([], -1, t0);
+    expect(fromEmpty.queue.map((t) => t.uid)).toEqual(['netease:0']);
+    expect(fromEmpty.currentIndex).toBe(-1);
+
+    // 新曲目插入 currentIndex + 1
+    const insertedNew = insertTrackNext([t0, t1, t2], 0, t3);
+    expect(insertedNew.queue.map((t) => t.uid)).toEqual(['netease:0', 'netease:3', 'netease:1', 'netease:2']);
+    expect(insertedNew.currentIndex).toBe(0);
+
+    // 已有曲目在当前之后：移到 currentIndex + 1，currentIndex 保持指向原曲目
+    const movedFromAfter = insertTrackNext([t0, t1, t2, t3], 0, t3);
+    expect(movedFromAfter.queue.map((t) => t.uid)).toEqual(['netease:0', 'netease:3', 'netease:1', 'netease:2']);
+    expect(movedFromAfter.currentIndex).toBe(0);
+    expect(movedFromAfter.queue[movedFromAfter.currentIndex].uid).toBe('netease:0');
+
+    // 已有曲目在当前之前：移到 currentIndex + 1，currentIndex 同步前移保持指向原曲目
+    const movedFromBefore = insertTrackNext([t0, t1, t2, t3], 2, t0);
+    expect(movedFromBefore.queue.map((t) => t.uid)).toEqual(['netease:1', 'netease:2', 'netease:0', 'netease:3']);
+    expect(movedFromBefore.currentIndex).toBe(1);
+    expect(movedFromBefore.queue[movedFromBefore.currentIndex].uid).toBe('netease:2');
+
+    // 若就是当前曲目本身则保持不变
+    const sameTrack = insertTrackNext([t0, t1, t2], 1, t1);
+    expect(sameTrack.queue.map((t) => t.uid)).toEqual(['netease:0', 'netease:1', 'netease:2']);
+    expect(sameTrack.currentIndex).toBe(1);
+
+    // 未选中曲目（currentIndex = -1）时插入队列首位
+    const noCurrent = insertTrackNext([t0, t1], -1, t4);
+    expect(noCurrent.queue.map((t) => t.uid)).toEqual(['netease:4', 'netease:0', 'netease:1']);
+    expect(noCurrent.currentIndex).toBe(-1);
+  });
+
+  it('reorderQueue 移动曲目并精确维护 currentIndex（拖到当前前/后与拖当前曲目本身）', () => {
+    const tracks = [0, 1, 2, 3, 4].map((i) => makeTrack(`netease:${i}`));
+
+    // 将当前曲目之后的元素拖到当前之前
+    const afterToBefore = reorderQueue(tracks, 2, 4, 1);
+    expect(afterToBefore.queue.map((t) => t.uid)).toEqual([
+      'netease:0',
+      'netease:4',
+      'netease:1',
+      'netease:2',
+      'netease:3'
+    ]);
+    expect(afterToBefore.currentIndex).toBe(3);
+    expect(afterToBefore.queue[afterToBefore.currentIndex].uid).toBe('netease:2');
+
+    // 将当前曲目之前的元素拖到当前之后
+    const beforeToAfter = reorderQueue(tracks, 2, 0, 3);
+    expect(beforeToAfter.queue.map((t) => t.uid)).toEqual([
+      'netease:1',
+      'netease:2',
+      'netease:3',
+      'netease:0',
+      'netease:4'
+    ]);
+    expect(beforeToAfter.currentIndex).toBe(1);
+    expect(beforeToAfter.queue[beforeToAfter.currentIndex].uid).toBe('netease:2');
+
+    // 拖动当前曲目本身
+    const moveCurrent = reorderQueue(tracks, 2, 2, 4);
+    expect(moveCurrent.queue.map((t) => t.uid)).toEqual([
+      'netease:0',
+      'netease:1',
+      'netease:3',
+      'netease:4',
+      'netease:2'
+    ]);
+    expect(moveCurrent.currentIndex).toBe(4);
+    expect(moveCurrent.queue[moveCurrent.currentIndex].uid).toBe('netease:2');
+
+    // 越界参数安全返回原状态
+    const outOfBounds = reorderQueue(tracks, 2, -1, 10);
+    expect(outOfBounds.queue).toBe(tracks);
+    expect(outOfBounds.currentIndex).toBe(2);
+  });
 });
 
 describe('player-store & audio-engine', () => {
@@ -270,7 +372,9 @@ describe('player-store & audio-engine', () => {
       previewStartMs: 0,
       previewEndMs: 0,
       lyrics: [],
-      consecutiveFailures: 0
+      consecutiveFailures: 0,
+      shuffleOrder: [],
+      playHistory: []
     });
     audioEngine.setFadeEnabled(false);
     audioEngine.setSmartTransitionEnabled(false);
@@ -1006,6 +1110,109 @@ describe('player-store & audio-engine', () => {
     } finally {
       loadSpy.mockRestore();
       prepareSpy.mockRestore();
+    }
+  });
+
+  it('shuffle 模式一轮遍历整个队列不重复，连续 prevTrack 精确按历史回溯，删除历史曲目与切回顺序模式不越界不死循环', async () => {
+    const tracks = [0, 1, 2, 3, 4].map((i) => makeTrack(`netease:${i}`));
+    const mockApi = createMockQianliAPI();
+    vi.stubGlobal('window', { qianliAPI: mockApi });
+    const loadSpy = vi.spyOn(audioEngine, 'loadAndPlay').mockImplementation(async () => {});
+    const prepareSpy = vi.spyOn(audioEngine, 'prepareLoad').mockImplementation(() => {});
+
+    try {
+      await usePlayerStore.getState().playTrack(tracks[0], tracks);
+      usePlayerStore.getState().cyclePlayMode(); // list -> shuffle
+      expect(usePlayerStore.getState().playMode).toBe('shuffle');
+      expect(usePlayerStore.getState().shuffleOrder[0]).toBe(0);
+
+      const visitedUids: string[] = [usePlayerStore.getState().queue[usePlayerStore.getState().currentIndex].uid];
+      for (let step = 0; step < 4; step++) {
+        await usePlayerStore.getState().nextTrack();
+        const s = usePlayerStore.getState();
+        visitedUids.push(s.queue[s.currentIndex].uid);
+      }
+
+      // 一轮完整遍历 5 首曲目无重复
+      expect(visitedUids).toHaveLength(5);
+      expect(new Set(visitedUids).size).toBe(5);
+
+      // 一轮播完继续 nextTrack 触发新一轮洗牌，且新一轮首曲不与刚播完的曲目撞车
+      const lastRound1Uid = visitedUids[4];
+      await usePlayerStore.getState().nextTrack();
+      const firstRound2Uid = usePlayerStore.getState().queue[usePlayerStore.getState().currentIndex].uid;
+      expect(firstRound2Uid).not.toBe(lastRound1Uid);
+      // 回到第 1 轮末曲以继续验证连续历史回溯
+      await usePlayerStore.getState().prevTrack();
+      expect(usePlayerStore.getState().queue[usePlayerStore.getState().currentIndex].uid).toBe(lastRound1Uid);
+
+      // 连续 prevTrack 精确按已播历史逆序回溯
+      await usePlayerStore.getState().prevTrack();
+      expect(usePlayerStore.getState().queue[usePlayerStore.getState().currentIndex].uid).toBe(visitedUids[3]);
+
+      // 删除历史栈顶曲目 visitedUids[2]，再次 prevTrack 自动跳过已删曲目回到 visitedUids[1]
+      usePlayerStore.getState().removeFromQueue(visitedUids[2]);
+      await usePlayerStore.getState().prevTrack();
+      expect(usePlayerStore.getState().queue[usePlayerStore.getState().currentIndex].uid).toBe(visitedUids[1]);
+
+      // 继续回溯到最初曲目，再按 prevTrack（历史已空）仍不越界不死循环
+      await usePlayerStore.getState().prevTrack();
+      expect(usePlayerStore.getState().queue[usePlayerStore.getState().currentIndex].uid).toBe(visitedUids[0]);
+      await usePlayerStore.getState().prevTrack();
+      const afterEmptyHistory = usePlayerStore.getState();
+      expect(afterEmptyHistory.currentIndex).toBeGreaterThanOrEqual(0);
+      expect(afterEmptyHistory.currentIndex).toBeLessThan(afterEmptyHistory.queue.length);
+
+      // 切回 list 模式后继续 prevTrack 安全前移，不越界不死循环
+      usePlayerStore.getState().cyclePlayMode(); // shuffle -> repeat-one
+      usePlayerStore.getState().cyclePlayMode(); // repeat-one -> list
+      expect(usePlayerStore.getState().playMode).toBe('list');
+      await usePlayerStore.getState().prevTrack();
+      const afterSwitchList = usePlayerStore.getState();
+      expect(afterSwitchList.currentIndex).toBeGreaterThanOrEqual(0);
+      expect(afterSwitchList.currentIndex).toBeLessThan(afterSwitchList.queue.length);
+    } finally {
+      loadSpy.mockRestore();
+      prepareSpy.mockRestore();
+    }
+  });
+
+  it('playNextInQueue 与 reorderQueueItem 正确插队、重排并同步 shuffleOrder 与预载失效', async () => {
+    const tracks = [0, 1, 2, 3].map((i) => makeTrack(`netease:${i}`));
+    const extra = makeTrack('netease:99');
+    const mockApi = createMockQianliAPI();
+    vi.stubGlobal('window', { qianliAPI: mockApi });
+    const loadSpy = vi.spyOn(audioEngine, 'loadAndPlay').mockImplementation(async () => {});
+    const prepareSpy = vi.spyOn(audioEngine, 'prepareLoad').mockImplementation(() => {});
+    const clearPreloadSpy = vi.spyOn(audioEngine, 'clearPreload').mockImplementation(() => {});
+
+    try {
+      // 空队列调用 playNextInQueue
+      usePlayerStore.getState().playNextInQueue(tracks[0]);
+      expect(usePlayerStore.getState().queue.map((t) => t.uid)).toEqual(['netease:0']);
+      expect(clearPreloadSpy).toHaveBeenCalled();
+
+      // 播放完整队列并切入 shuffle 模式
+      await usePlayerStore.getState().playTrack(tracks[0], tracks);
+      usePlayerStore.getState().cyclePlayMode(); // list -> shuffle
+
+      // 插队一首新曲目，shuffle 下 nextTrack 应立即播放该插队曲目
+      usePlayerStore.getState().playNextInQueue(extra);
+      expect(usePlayerStore.getState().queue[1].uid).toBe('netease:99');
+      expect(usePlayerStore.getState().currentIndex).toBe(0);
+      await usePlayerStore.getState().nextTrack();
+      expect(usePlayerStore.getState().queue[usePlayerStore.getState().currentIndex].uid).toBe('netease:99');
+
+      // reorderQueueItem 拖动当前曲目（index 1 -> index 3），currentIndex 同步更新
+      usePlayerStore.getState().reorderQueueItem(1, 3);
+      expect(usePlayerStore.getState().currentIndex).toBe(3);
+      expect(usePlayerStore.getState().queue[3].uid).toBe('netease:99');
+      // shuffleOrder 仍为 0..queue.length-1 的合法排列
+      expect([...usePlayerStore.getState().shuffleOrder].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4]);
+    } finally {
+      loadSpy.mockRestore();
+      prepareSpy.mockRestore();
+      clearPreloadSpy.mockRestore();
     }
   });
 });

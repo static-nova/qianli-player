@@ -1,6 +1,87 @@
-import { app, BrowserWindow, Menu, Tray } from 'electron';
-import { IPC_CHANNELS, type MediaAction } from '@shared/ipc-channels';
+import { app, BrowserWindow, Menu, Tray, type MenuItemConstructorOptions } from 'electron';
+import { IPC_CHANNELS, type MediaAction, type TrayPlaybackState } from '@shared/ipc-channels';
 import { getFallbackTrayIcon, getTrayIcon } from './app-icon';
+
+const DEFAULT_TRAY_TOOLTIP = '浅璃 · Glaze';
+const MAX_MENU_TITLE_LENGTH = 64;
+
+interface TrayCallbacks {
+  sendAction: (action: MediaAction) => void;
+  showWindow: () => void;
+  onQuit: () => void;
+}
+
+const trayCallbacksMap = new WeakMap<Tray, TrayCallbacks>();
+
+function formatMenuLabel(text: string): string {
+  const truncated =
+    text.length > MAX_MENU_TITLE_LENGTH ? `${text.slice(0, MAX_MENU_TITLE_LENGTH - 1)}…` : text;
+  // Windows 托盘菜单将单个 & 视作助记符，需转义以原样显示曲名中的 &
+  return truncated.replace(/&/g, '&&');
+}
+
+/**
+ * 动态更新系统托盘 Tooltip 与右键菜单状态。
+ * 有播放曲目时展示「曲名 - 歌手」、动态「暂停/播放」与「喜欢/取消喜欢当前歌曲」；
+ * 无曲目时回退默认标题与基础控台。
+ */
+export function updateTrayState(tray: Tray | null, payload: TrayPlaybackState): void {
+  if (!tray || tray.isDestroyed?.()) return;
+
+  const callbacks: TrayCallbacks = trayCallbacksMap.get(tray) ?? {
+    sendAction: () => {},
+    showWindow: () => {},
+    onQuit: () => {}
+  };
+
+  const title = payload?.title.trim() ?? '';
+  const artist = payload?.artist.trim() ?? '';
+  const hasTrack = Boolean(payload && title);
+  const trackLabel = hasTrack ? (artist ? `${title} - ${artist}` : title) : DEFAULT_TRAY_TOOLTIP;
+
+  tray.setToolTip(trackLabel);
+
+  const template: MenuItemConstructorOptions[] = hasTrack
+    ? [
+        { label: formatMenuLabel(trackLabel), enabled: false },
+        { type: 'separator' },
+        { label: payload!.isPlaying ? '暂停' : '播放', click: () => callbacks.sendAction('play-pause') },
+        { label: '上一首', click: () => callbacks.sendAction('prev') },
+        { label: '下一首', click: () => callbacks.sendAction('next') },
+        {
+          label: payload!.isLiked ? '取消喜欢当前歌曲' : '喜欢当前歌曲',
+          click: () => callbacks.sendAction('toggle-like')
+        },
+        { type: 'separator' },
+        { label: '显示浅璃', click: callbacks.showWindow },
+        {
+          label: '退出浅璃',
+          click: () => {
+            callbacks.onQuit();
+            app.quit();
+          }
+        }
+      ]
+    : [
+        { label: `${DEFAULT_TRAY_TOOLTIP}（未在播放）`, enabled: false },
+        { type: 'separator' },
+        { label: '播放 / 暂停', click: () => callbacks.sendAction('play-pause') },
+        { label: '上一首', click: () => callbacks.sendAction('prev') },
+        { label: '下一首', click: () => callbacks.sendAction('next') },
+        { label: '喜欢当前歌曲', enabled: false },
+        { type: 'separator' },
+        { label: '显示浅璃', click: callbacks.showWindow },
+        {
+          label: '退出浅璃',
+          click: () => {
+            callbacks.onQuit();
+            app.quit();
+          }
+        }
+      ];
+
+  tray.setContextMenu(Menu.buildFromTemplate(template));
+}
 
 /**
  * 初始化系统托盘菜单（不再无条件抢占全局媒体快捷键，由 Chromium SMTC 协同管理）。
@@ -37,25 +118,8 @@ export function setupTrayAndShortcuts(
     return null;
   }
 
-  tray.setToolTip('浅璃 · Glaze');
-
-  const menu = Menu.buildFromTemplate([
-    { label: '显示浅璃', click: showWindow },
-    { type: 'separator' },
-    { label: '播放 / 暂停', click: () => sendAction('play-pause') },
-    { label: '上一首', click: () => sendAction('prev') },
-    { label: '下一首', click: () => sendAction('next') },
-    { type: 'separator' },
-    {
-      label: '退出浅璃',
-      click: () => {
-        onQuit();
-        app.quit();
-      }
-    }
-  ]);
-
-  tray.setContextMenu(menu);
+  trayCallbacksMap.set(tray, { sendAction, showWindow, onQuit });
+  updateTrayState(tray, null);
   tray.on('click', showWindow);
   tray.on('double-click', showWindow);
 

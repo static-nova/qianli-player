@@ -25,10 +25,14 @@ import {
 } from '@renderer/audio/smart-transition';
 import type { StreamResolution } from '@shared/types';
 import {
+  buildShuffledOrder,
   computeNextIndex,
   enqueueTrack,
+  insertTrackNext,
   recordPlaybackFailure,
-  slicePersistedQueue
+  reorderQueue,
+  slicePersistedQueue,
+  type NextIndexReason
 } from './queue-logic';
 import { useUiStore } from './ui-store';
 
@@ -52,11 +56,15 @@ interface PlayerStore {
   previewEndMs: number;
   lyrics: LyricLine[];
   consecutiveFailures: number;
+  shuffleOrder: number[];
+  playHistory: string[];
 
   init(): Promise<void>;
   playTrack(track: UnifiedTrack, replaceQueue?: UnifiedTrack[]): Promise<void>;
   playIndex(index: number): Promise<void>;
   addToQueue(track: UnifiedTrack): void;
+  playNextInQueue(track: UnifiedTrack): void;
+  reorderQueueItem(fromIndex: number, toIndex: number): void;
   removeFromQueue(uid: string): void;
   clearQueue(provider?: ProviderId): void;
   togglePlay(): void;
@@ -70,6 +78,7 @@ interface PlayerStore {
 }
 
 const DEFAULT_VOLUME = 0.72;
+const MAX_PLAY_HISTORY = 100;
 
 interface PreloadedNextTrack {
   forSeq: number;
@@ -79,6 +88,101 @@ interface PreloadedNextTrack {
   quality: AudioQuality;
   stream: StreamResolution;
   lyrics: LyricLine[];
+  nextShuffleOrder?: number[];
+}
+
+function isValidShuffleOrder(order: number[], length: number): boolean {
+  if (order.length !== length) return false;
+  const seen = new Uint8Array(length);
+  for (let i = 0; i < length; i++) {
+    const v = order[i];
+    if (!Number.isInteger(v) || v < 0 || v >= length || seen[v] === 1) {
+      return false;
+    }
+    seen[v] = 1;
+  }
+  return true;
+}
+
+function pushPlayHistory(history: string[], uid: string | null | undefined): string[] {
+  if (!uid) return history;
+  if (history[history.length - 1] === uid) return history;
+  const next = [...history, uid];
+  return next.length > MAX_PLAY_HISTORY ? next.slice(next.length - MAX_PLAY_HISTORY) : next;
+}
+
+function remapShuffleOrder(
+  prevQueue: UnifiedTrack[],
+  prevOrder: number[],
+  nextQueue: UnifiedTrack[],
+  nextCurrentIndex: number
+): number[] {
+  if (nextQueue.length === 0) return [];
+  if (nextQueue.length === 1) return [0];
+  if (!isValidShuffleOrder(prevOrder, prevQueue.length)) {
+    return buildShuffledOrder(nextQueue.length, nextCurrentIndex);
+  }
+  const uidToNextIdx = new Map<string, number>();
+  for (let i = 0; i < nextQueue.length; i++) {
+    uidToNextIdx.set(nextQueue[i].uid, i);
+  }
+  const seen = new Set<number>();
+  const remapped: number[] = [];
+  for (const oldIdx of prevOrder) {
+    const uid = prevQueue[oldIdx]?.uid;
+    if (!uid) continue;
+    const newIdx = uidToNextIdx.get(uid);
+    if (newIdx !== undefined && !seen.has(newIdx)) {
+      seen.add(newIdx);
+      remapped.push(newIdx);
+    }
+  }
+  for (let i = 0; i < nextQueue.length; i++) {
+    if (!seen.has(i)) {
+      seen.add(i);
+      remapped.push(i);
+    }
+  }
+  return remapped;
+}
+
+function resolveForwardIndex(
+  state: Pick<PlayerStore, 'queue' | 'currentIndex' | 'playMode' | 'shuffleOrder'>,
+  reason: NextIndexReason
+): { nextIndex: number; nextShuffleOrder: number[] } {
+  const { queue, currentIndex, playMode, shuffleOrder } = state;
+  if (queue.length === 0) {
+    return { nextIndex: -1, nextShuffleOrder: [] };
+  }
+  if (playMode !== 'shuffle') {
+    return {
+      nextIndex: computeNextIndex(currentIndex, queue.length, playMode, 1, Math.random, reason),
+      nextShuffleOrder: shuffleOrder
+    };
+  }
+  if (queue.length === 1) {
+    return { nextIndex: 0, nextShuffleOrder: [0] };
+  }
+
+  const order = isValidShuffleOrder(shuffleOrder, queue.length)
+    ? shuffleOrder
+    : buildShuffledOrder(queue.length, currentIndex);
+
+  if (currentIndex < 0 || currentIndex >= queue.length) {
+    return { nextIndex: order[0], nextShuffleOrder: order };
+  }
+  const pos = order.indexOf(currentIndex);
+  if (pos >= 0 && pos < order.length - 1) {
+    return { nextIndex: order[pos + 1], nextShuffleOrder: order };
+  }
+
+  // 当前洗牌轮次播完后重新洗牌，并避免新一轮首曲与刚结束的曲目连续重复
+  const freshOrder = buildShuffledOrder(queue.length, -1);
+  if (freshOrder.length > 1 && freshOrder[0] === currentIndex) {
+    const swapIdx = freshOrder.length - 1;
+    [freshOrder[0], freshOrder[swapIdx]] = [freshOrder[swapIdx], freshOrder[0]];
+  }
+  return { nextIndex: freshOrder[0], nextShuffleOrder: freshOrder };
 }
 
 let requestSeq = 0;
@@ -167,6 +271,13 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     const previewStartMs = isPreviewOnly ? (preloaded.stream.previewStartMs ?? 0) : 0;
     const previewEndMs = isPreviewOnly ? (preloaded.stream.previewEndMs ?? 0) : 0;
     activeStreamQuality = preloaded.stream.quality ?? preloaded.quality;
+    const prevState = get();
+    const outgoingUid =
+      prevState.currentIndex >= 0 ? prevState.queue[prevState.currentIndex]?.uid : null;
+    const nextHistory =
+      outgoingUid && outgoingUid !== preloaded.track.uid
+        ? pushPlayHistory(prevState.playHistory, outgoingUid)
+        : prevState.playHistory;
 
     set({
       currentIndex: preloaded.targetIndex,
@@ -180,7 +291,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       previewStartMs,
       previewEndMs,
       lyrics: preloaded.lyrics,
-      consecutiveFailures: 0
+      consecutiveFailures: 0,
+      playHistory: nextHistory,
+      ...(preloaded.nextShuffleOrder ? { shuffleOrder: preloaded.nextShuffleOrder } : {})
     });
     schedulePersist();
     startAmbientExtraction(preloaded.track.coverUrl, mySeq);
@@ -283,20 +396,24 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       return;
     }
 
-    const nextIdx = computeNextIndex(
-      state.currentIndex,
-      state.queue.length,
-      state.playMode,
-      1,
-      Math.random,
-      'ended'
-    );
+    const { nextIndex: nextIdx, nextShuffleOrder } = resolveForwardIndex(state, 'ended');
+    if (
+      state.playMode === 'shuffle' &&
+      !isValidShuffleOrder(state.shuffleOrder, state.queue.length) &&
+      nextShuffleOrder.length === state.queue.length
+    ) {
+      set({ shuffleOrder: nextShuffleOrder });
+    }
     if (nextIdx < 0 || nextIdx === state.currentIndex) return;
     const nextTrack = state.queue[nextIdx];
     if (!nextTrack) return;
 
     const capturedSeq = requestSeq;
     const capturedQuality = state.audioQuality;
+    const capturedShuffleOrder =
+      state.playMode === 'shuffle' && nextShuffleOrder !== state.shuffleOrder
+        ? nextShuffleOrder
+        : undefined;
     const inFlightKey = `${capturedSeq}:${nextTrack.uid}:${capturedQuality}`;
     if (preloadInFlightKey === inFlightKey) return;
     preloadInFlightKey = inFlightKey;
@@ -325,7 +442,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           track: nextTrack,
           quality: capturedQuality,
           stream: streamRes.data,
-          lyrics: lyricsRes.ok && lyricsRes.data ? lyricsRes.data : []
+          lyrics: lyricsRes.ok && lyricsRes.data ? lyricsRes.data : [],
+          nextShuffleOrder: capturedShuffleOrder
         };
         audioEngine.preloadUrl(streamRes.data.streamUrl);
       })
@@ -339,13 +457,28 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       startTimeMs?: number;
       skippedPreviews?: number;
       disableTransition?: boolean;
+      recordHistory?: boolean;
+      fromTrackUid?: string | null;
+      nextShuffleOrder?: number[];
     }
   ): Promise<void> {
-    const queue = get().queue;
+    const prevState = get();
+    const queue = prevState.queue;
     const track = queue[index];
     if (!track) return;
 
-    const requestedQuality = get().audioQuality;
+    const outgoingUid =
+      options.fromTrackUid !== undefined
+        ? options.fromTrackUid
+        : prevState.currentIndex >= 0
+          ? (queue[prevState.currentIndex]?.uid ?? null)
+          : null;
+    const nextHistory =
+      options.recordHistory !== false && outgoingUid && outgoingUid !== track.uid
+        ? pushPlayHistory(prevState.playHistory, outgoingUid)
+        : prevState.playHistory;
+
+    const requestedQuality = prevState.audioQuality;
     const cachedPreload =
       preloadedNext &&
       preloadedNext.targetIndex === index &&
@@ -387,6 +520,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       previewStartMs: 0,
       previewEndMs: 0,
       lyrics: cachedPreload ? cachedPreload.lyrics : [],
+      playHistory: nextHistory,
+      ...(options.nextShuffleOrder ? { shuffleOrder: options.nextShuffleOrder } : {}),
       ...(options.resetFailures ? { consecutiveFailures: 0 } : {})
     });
     schedulePersist();
@@ -450,20 +585,18 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         hasLoadedCurrentTrack: false
       });
 
-      const nextIdx = computeNextIndex(
-        get().currentIndex,
-        get().queue.length,
-        get().playMode,
-        1,
-        Math.random,
-        'error'
-      );
+      const { nextIndex: nextIdx, nextShuffleOrder } = resolveForwardIndex(get(), 'error');
       if (shouldTripCircuit || get().queue.length <= 1 || nextIdx < 0) {
         useUiStore.getState().showToast(`${track.title}：${errMsg}`);
         return;
       }
       useUiStore.getState().showToast(`${track.title} 不可播，自动跳下一首`);
-      await playIndexInternal(nextIdx, { resetFailures: false, disableTransition: true });
+      await playIndexInternal(nextIdx, {
+        resetFailures: false,
+        disableTransition: true,
+        recordHistory: false,
+        nextShuffleOrder
+      });
       return;
     }
 
@@ -474,14 +607,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     if (isPreviewOnly && useUiStore.getState().settings.skipPreviewTracks) {
       const skipped = (options.skippedPreviews ?? 0) + 1;
       const maxSkips = Math.min(get().queue.length, 10);
-      const nextIdx = computeNextIndex(
-        get().currentIndex,
-        get().queue.length,
-        get().playMode,
-        1,
-        Math.random,
-        'error'
-      );
+      const { nextIndex: nextIdx, nextShuffleOrder } = resolveForwardIndex(get(), 'error');
       if (get().queue.length <= 1 || nextIdx < 0 || skipped >= maxSkips) {
         if (heldForCrossfade) {
           audioEngine.stopOutgoing(200);
@@ -502,7 +628,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       await playIndexInternal(nextIdx, {
         resetFailures: false,
         skippedPreviews: skipped,
-        disableTransition: true
+        disableTransition: true,
+        recordHistory: false,
+        nextShuffleOrder
       });
       return;
     }
@@ -556,21 +684,19 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       isPlaying: false,
       hasLoadedCurrentTrack: false
     });
-    const nextIdx = computeNextIndex(
-      get().currentIndex,
-      get().queue.length,
-      get().playMode,
-      1,
-      Math.random,
-      'error'
-    );
+    const { nextIndex: nextIdx, nextShuffleOrder } = resolveForwardIndex(get(), 'error');
     if (shouldTripCircuit || get().queue.length <= 1 || nextIdx < 0) {
       const suffix = nextIdx < 0 && get().playMode === 'repeat-one' ? '（单曲循环已暂停）' : '（连续失败已暂停）';
       useUiStore.getState().showToast(`${reason}${suffix}`);
       return;
     }
     useUiStore.getState().showToast(`${reason}，自动切换下一首`);
-    await playIndexInternal(nextIdx, { resetFailures: false, disableTransition: true });
+    await playIndexInternal(nextIdx, {
+      resetFailures: false,
+      disableTransition: true,
+      recordHistory: false,
+      nextShuffleOrder
+    });
   }
 
   return {
@@ -593,6 +719,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     previewEndMs: 0,
     lyrics: [],
     consecutiveFailures: 0,
+    shuffleOrder: [],
+    playHistory: [],
 
     async init() {
       audioEngine.init({
@@ -614,9 +742,14 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           maybeHandleSmartAutoTransition(snapshot.currentTimeMs, snapshot.durationMs, snapshot);
         },
         onEnded: () => {
-          const { queue, currentIndex, playMode } = get();
-          const nextIdx = computeNextIndex(currentIndex, queue.length, playMode, 1, Math.random, 'ended');
-          if (nextIdx >= 0) void playIndexInternal(nextIdx, { resetFailures: true, disableTransition: true });
+          const { nextIndex: nextIdx, nextShuffleOrder } = resolveForwardIndex(get(), 'ended');
+          if (nextIdx >= 0) {
+            void playIndexInternal(nextIdx, {
+              resetFailures: true,
+              disableTransition: true,
+              nextShuffleOrder
+            });
+          }
         },
         onPlayingChange: (isPlaying) => {
           set({ isPlaying });
@@ -741,10 +874,16 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           }
           pendingRestoreSeekMs = restoredTimeMs;
 
+          const restoredPlayMode: PlayMode = saved.playMode ?? 'list';
           set({
             queue: savedQueue,
             currentIndex: restoredIndex,
-            playMode: saved.playMode ?? 'list',
+            playMode: restoredPlayMode,
+            shuffleOrder:
+              restoredPlayMode === 'shuffle'
+                ? buildShuffledOrder(savedQueue.length, restoredIndex)
+                : [],
+            playHistory: [],
             audioQuality: parseAudioQuality(saved.audioQuality) ?? 'exhigh',
             volume: restoredVolume,
             lastNonZeroVolume: restoredVolume > 0 ? restoredVolume : DEFAULT_VOLUME,
@@ -793,20 +932,27 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       if (shouldAutoPlay && autoPlayIndex >= 0) {
         void playIndexInternal(autoPlayIndex, {
           resetFailures: true,
-          startTimeMs: autoPlayStartMs
+          startTimeMs: autoPlayStartMs,
+          recordHistory: false
         });
       }
     },
 
     async playTrack(track, replaceQueue) {
-      let nextQueue = replaceQueue ? [...replaceQueue] : enqueueTrack(get().queue, track);
+      const prevState = get();
+      const prevTrackUid =
+        prevState.currentIndex >= 0 ? (prevState.queue[prevState.currentIndex]?.uid ?? null) : null;
+      let nextQueue = replaceQueue ? [...replaceQueue] : enqueueTrack(prevState.queue, track);
       let idx = nextQueue.findIndex((t) => t.uid === track.uid);
       if (idx < 0) {
         nextQueue = [track, ...nextQueue];
         idx = 0;
       }
-      set({ queue: nextQueue, consecutiveFailures: 0 });
-      await playIndexInternal(idx, { resetFailures: true });
+      invalidatePreload();
+      const nextShuffleOrder =
+        prevState.playMode === 'shuffle' ? buildShuffledOrder(nextQueue.length, idx) : [];
+      set({ queue: nextQueue, consecutiveFailures: 0, shuffleOrder: nextShuffleOrder });
+      await playIndexInternal(idx, { resetFailures: true, fromTrackUid: prevTrackUid });
     },
 
     async playIndex(index) {
@@ -814,14 +960,72 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     },
 
     addToQueue(track) {
-      const next = enqueueTrack(get().queue, track);
-      set({ queue: next });
+      const { queue, currentIndex, playMode, shuffleOrder } = get();
+      const next = enqueueTrack(queue, track);
+      const nextShuffleOrder =
+        playMode === 'shuffle' && next.length !== queue.length
+          ? remapShuffleOrder(queue, shuffleOrder, next, currentIndex)
+          : shuffleOrder;
+      set({
+        queue: next,
+        ...(playMode === 'shuffle' ? { shuffleOrder: nextShuffleOrder } : {})
+      });
       schedulePersist();
       useUiStore.getState().showToast(`已加入队列 · ${track.title}`);
     },
 
+    playNextInQueue(track) {
+      const { queue, currentIndex, playMode, shuffleOrder } = get();
+      const currentTrack = currentIndex >= 0 ? queue[currentIndex] : null;
+      const isSameAsCurrent = Boolean(currentTrack && currentTrack.uid === track.uid);
+      const next = insertTrackNext(queue, currentIndex, track);
+      invalidatePreload();
+
+      let nextShuffleOrder = shuffleOrder;
+      if (playMode === 'shuffle') {
+        nextShuffleOrder = remapShuffleOrder(queue, shuffleOrder, next.queue, next.currentIndex);
+        const insertedIdx = next.queue.findIndex((t) => t.uid === track.uid);
+        if (next.currentIndex >= 0 && insertedIdx >= 0 && insertedIdx !== next.currentIndex) {
+          nextShuffleOrder = nextShuffleOrder.filter((i) => i !== insertedIdx);
+          const curPos = nextShuffleOrder.indexOf(next.currentIndex);
+          if (curPos >= 0) {
+            nextShuffleOrder.splice(curPos + 1, 0, insertedIdx);
+          } else {
+            nextShuffleOrder.unshift(insertedIdx);
+          }
+        }
+      }
+
+      set({
+        queue: next.queue,
+        currentIndex: next.currentIndex,
+        ...(playMode === 'shuffle' ? { shuffleOrder: nextShuffleOrder } : {})
+      });
+      schedulePersist();
+      useUiStore
+        .getState()
+        .showToast(isSameAsCurrent ? `当前正在播放 · ${track.title}` : `已设为下一首播放 · ${track.title}`);
+    },
+
+    reorderQueueItem(fromIndex, toIndex) {
+      const { queue, currentIndex, playMode, shuffleOrder } = get();
+      const next = reorderQueue(queue, currentIndex, fromIndex, toIndex);
+      if (next.queue === queue && next.currentIndex === currentIndex) return;
+      invalidatePreload();
+      const nextShuffleOrder =
+        playMode === 'shuffle'
+          ? remapShuffleOrder(queue, shuffleOrder, next.queue, next.currentIndex)
+          : shuffleOrder;
+      set({
+        queue: next.queue,
+        currentIndex: next.currentIndex,
+        ...(playMode === 'shuffle' ? { shuffleOrder: nextShuffleOrder } : {})
+      });
+      schedulePersist();
+    },
+
     removeFromQueue(uid) {
-      const { queue, currentIndex } = get();
+      const { queue, currentIndex, playMode, shuffleOrder, playHistory } = get();
       const idx = queue.findIndex((t) => t.uid === uid);
       if (idx < 0) return;
       invalidatePreload();
@@ -838,9 +1042,16 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         nextIdx = Math.min(currentIndex, nextQueue.length - 1);
       }
       const nextTrack = nextIdx >= 0 ? nextQueue[nextIdx] : null;
+      const nextShuffleOrder =
+        playMode === 'shuffle'
+          ? remapShuffleOrder(queue, shuffleOrder, nextQueue, nextIdx)
+          : [];
+      const nextHistory = playHistory.filter((itemUid) => itemUid !== uid);
       set({
         queue: nextQueue,
         currentIndex: nextIdx,
+        shuffleOrder: nextShuffleOrder,
+        playHistory: nextHistory,
         ...(removingCurrent
           ? {
               isPlaying: false,
@@ -873,6 +1084,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         set({
           queue: [],
           currentIndex: -1,
+          shuffleOrder: [],
+          playHistory: [],
           isPlaying: false,
           isLoadingStream: false,
           isTransitioning: false,
@@ -890,7 +1103,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         return;
       }
 
-      const { queue, currentIndex } = get();
+      const { queue, currentIndex, playMode, shuffleOrder, playHistory } = get();
       const currentTrack = currentIndex >= 0 ? queue[currentIndex] : null;
       const nextQueue = queue.filter((t) => t.provider !== provider);
       if (nextQueue.length === queue.length) return;
@@ -908,10 +1121,18 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         : currentTrack
           ? nextQueue.findIndex((t) => t.uid === currentTrack.uid)
           : -1;
+      const survivingUids = new Set(nextQueue.map((t) => t.uid));
+      const nextShuffleOrder =
+        playMode === 'shuffle'
+          ? remapShuffleOrder(queue, shuffleOrder, nextQueue, nextIdx)
+          : [];
+      const nextHistory = playHistory.filter((itemUid) => survivingUids.has(itemUid));
 
       set({
         queue: nextQueue,
         currentIndex: nextIdx,
+        shuffleOrder: nextShuffleOrder,
+        playHistory: nextHistory,
         ...(clearedCurrent
           ? {
               isPlaying: false,
@@ -943,22 +1164,76 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       if (!hasLoadedCurrentTrack) {
         const startMs = pendingRestoreSeekMs;
         pendingRestoreSeekMs = 0;
-        void playIndexInternal(currentIndex, { resetFailures: true, startTimeMs: startMs });
+        void playIndexInternal(currentIndex, {
+          resetFailures: true,
+          startTimeMs: startMs,
+          recordHistory: false
+        });
         return;
       }
       audioEngine.togglePlay();
     },
 
     async nextTrack() {
-      const { queue, currentIndex, playMode } = get();
-      const nextIdx = computeNextIndex(currentIndex, queue.length, playMode, 1, Math.random, 'manual');
-      if (nextIdx >= 0) await playIndexInternal(nextIdx, { resetFailures: true });
+      const { nextIndex: nextIdx, nextShuffleOrder } = resolveForwardIndex(get(), 'manual');
+      if (nextIdx >= 0) {
+        await playIndexInternal(nextIdx, { resetFailures: true, nextShuffleOrder });
+      }
     },
 
     async prevTrack() {
-      const { queue, currentIndex, playMode } = get();
+      const { queue, currentIndex, playMode, shuffleOrder, playHistory } = get();
+      if (queue.length === 0) {
+        if (playHistory.length > 0) set({ playHistory: [] });
+        return;
+      }
+
+      const currentUid = currentIndex >= 0 ? queue[currentIndex]?.uid : undefined;
+      const remainingHistory = [...playHistory];
+      let historyTargetIdx = -1;
+
+      while (remainingHistory.length > 0) {
+        const uid = remainingHistory.pop()!;
+        if (uid === currentUid) continue;
+        const foundIdx = queue.findIndex((t) => t.uid === uid);
+        if (foundIdx >= 0) {
+          historyTargetIdx = foundIdx;
+          break;
+        }
+      }
+
+      if (historyTargetIdx >= 0) {
+        set({ playHistory: remainingHistory });
+        await playIndexInternal(historyTargetIdx, { resetFailures: true, recordHistory: false });
+        return;
+      }
+
+      if (remainingHistory.length !== playHistory.length) {
+        set({ playHistory: remainingHistory });
+      }
+
+      if (playMode === 'shuffle') {
+        if (queue.length === 1) {
+          await playIndexInternal(0, { resetFailures: true, recordHistory: false });
+          return;
+        }
+        const order = isValidShuffleOrder(shuffleOrder, queue.length)
+          ? shuffleOrder
+          : buildShuffledOrder(queue.length, currentIndex);
+        if (order !== shuffleOrder) {
+          set({ shuffleOrder: order });
+        }
+        const pos = currentIndex >= 0 ? order.indexOf(currentIndex) : -1;
+        const prevIdx =
+          pos >= 0 ? order[(pos - 1 + order.length) % order.length] : order[order.length - 1];
+        await playIndexInternal(prevIdx, { resetFailures: true, recordHistory: false });
+        return;
+      }
+
       const prevIdx = computeNextIndex(currentIndex, queue.length, playMode, -1, Math.random, 'manual');
-      if (prevIdx >= 0) await playIndexInternal(prevIdx, { resetFailures: true });
+      if (prevIdx >= 0) {
+        await playIndexInternal(prevIdx, { resetFailures: true, recordHistory: false });
+      }
     },
 
     seek(timeMs) {
@@ -1064,9 +1339,13 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     cyclePlayMode() {
       const order: PlayMode[] = ['list', 'shuffle', 'repeat-one'];
       const labels: Record<PlayMode, string> = { list: '列表顺序循环', shuffle: '随机播放', 'repeat-one': '单曲循环' };
-      const next = order[(order.indexOf(get().playMode) + 1) % order.length];
+      const { playMode, queue, currentIndex } = get();
+      const next = order[(order.indexOf(playMode) + 1) % order.length];
       invalidatePreload();
-      set({ playMode: next });
+      set({
+        playMode: next,
+        shuffleOrder: next === 'shuffle' ? buildShuffledOrder(queue.length, currentIndex) : []
+      });
       schedulePersist();
       useUiStore.getState().showToast(`播放模式：${labels[next]}`);
     },

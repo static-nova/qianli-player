@@ -48,6 +48,7 @@ export const IPC_CHANNELS = {
   STATE_LOAD: 'state:load',
   STATE_SAVE: 'state:save',
   STATE_SAVE_SYNC: 'state:save-sync',
+  TRAY_UPDATE_STATE: 'tray:update-state',
 
   EVENT_MEDIA_ACTION: 'event:media-action',
   EVENT_AUTH_UPDATED: 'event:auth-updated',
@@ -55,7 +56,14 @@ export const IPC_CHANNELS = {
   EVENT_WINDOW_STATE: 'event:window-state'
 } as const;
 
-export type MediaAction = 'play-pause' | 'next' | 'prev';
+export type MediaAction = 'play-pause' | 'next' | 'prev' | 'toggle-like';
+
+export type TrayPlaybackState = {
+  title: string;
+  artist: string;
+  isPlaying: boolean;
+  isLiked: boolean;
+} | null;
 
 export interface QianliAPI {
   initialAppearance?: InitialWindowAppearance;
@@ -87,6 +95,7 @@ export interface QianliAPI {
   loadState(): Promise<AppResult<PersistedPlayerState | null>>;
   saveState(state: PersistedPlayerState): Promise<void>;
   saveStateSync?(state: PersistedPlayerState): void;
+  updateTrayPlaybackState?(payload: TrayPlaybackState): void;
 
   onMediaAction(cb: (action: MediaAction) => void): () => void;
   onAuthUpdated(cb: (status: AuthStatus) => void): () => void;

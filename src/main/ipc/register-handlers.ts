@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { app, ipcMain, type BrowserWindow } from 'electron';
 import { parseAudioQuality } from '@shared/audio-quality';
-import { IPC_CHANNELS } from '@shared/ipc-channels';
+import { IPC_CHANNELS, type TrayPlaybackState } from '@shared/ipc-channels';
 import type {
   AppResult,
   AudioQuality,
@@ -196,6 +196,26 @@ export function assertPersistedState(value: unknown): PersistedPlayerState {
   return sanitized;
 }
 
+export function assertTrayPlaybackState(value: unknown): TrayPlaybackState {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new ProviderError('UNKNOWN_ERROR', '托盘播放状态参数格式非法');
+  }
+  const obj = value as Record<string, unknown>;
+  const rawTitle = assertNonEmptyString(obj.title, 'title', 200);
+  const title = rawTitle.replace(/[\r\n\t]+/g, ' ').trim();
+  if (!title) {
+    throw new ProviderError('UNKNOWN_ERROR', 'title 不能为空');
+  }
+  const artist = assertOptionalString(obj.artist, 'artist', 200)
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim();
+  const isPlaying = assertBoolean(obj.isPlaying, 'isPlaying');
+  const isLiked = assertBoolean(obj.isLiked, 'isLiked');
+
+  return { title, artist, isPlaying, isLiked };
+}
+
 export function registerIpcHandlers(deps: {
   getWindow: () => BrowserWindow | null;
   registry: ProviderRegistry;
@@ -203,8 +223,17 @@ export function registerIpcHandlers(deps: {
   stateStore: StateStore;
   allowedUrlCheck?: (url: string) => boolean;
   onSystemSettingsChanged?: (payload: SystemSettingsPayload) => void;
+  onTrayStateUpdated?: (payload: TrayPlaybackState) => void;
 }): void {
-  const { getWindow, registry, audioProxy, stateStore, allowedUrlCheck, onSystemSettingsChanged } = deps;
+  const {
+    getWindow,
+    registry,
+    audioProxy,
+    stateStore,
+    allowedUrlCheck,
+    onSystemSettingsChanged,
+    onTrayStateUpdated
+  } = deps;
 
   const sendToWindow = (channel: string, payload: unknown): void => {
     const win = getWindow();
@@ -456,6 +485,15 @@ export function registerIpcHandlers(deps: {
       e.returnValue = stateStore.save(safeState);
     } catch {
       e.returnValue = false;
+    }
+  });
+  ipcMain.on(IPC_CHANNELS.TRAY_UPDATE_STATE, (e, payload: unknown) => {
+    try {
+      checkSender(e);
+      const safePayload = assertTrayPlaybackState(payload);
+      onTrayStateUpdated?.(safePayload);
+    } catch {
+      // 单向托盘同步在鉴权或参数校验失败时静默忽略
     }
   });
 }

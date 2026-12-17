@@ -27,6 +27,16 @@ export function App() {
   const windowFocused = useUiStore((s) => s.windowFocused);
   const windowTransition = useUiStore((s) => s.windowTransition);
   const setActiveView = useUiStore((s) => s.setActiveView);
+  const currentTrack = usePlayerStore((s) =>
+    s.currentIndex >= 0 ? (s.queue[s.currentIndex] ?? null) : null
+  );
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const isCurrentLiked = useLibraryStore((s) =>
+    currentTrack ? (s.likedIds[currentTrack.provider] ?? []).includes(currentTrack.id) : false
+  );
+  const trayTrackUid = currentTrack?.uid ?? '';
+  const trayTitle = currentTrack?.title ?? '';
+  const trayArtist = currentTrack ? currentTrack.artists.join(' / ') : '';
 
   const [searchFocusSeq, setSearchFocusSeq] = useState(0);
 
@@ -106,6 +116,21 @@ export function App() {
     };
   }, []);
 
+  // 同步当前播放曲目、播放状态与喜欢态到系统托盘
+  useEffect(() => {
+    const cleanTitle = trayTitle.trim();
+    const payload =
+      trayTrackUid && cleanTitle
+        ? {
+            title: cleanTitle,
+            artist: trayArtist,
+            isPlaying,
+            isLiked: isCurrentLiked
+          }
+        : null;
+    window.qianliAPI.updateTrayPlaybackState?.(payload);
+  }, [trayTrackUid, trayTitle, trayArtist, isPlaying, isCurrentLiked]);
+
   // 订阅主进程媒体快捷键与授权状态推送
   useEffect(() => {
     const offMedia = window.qianliAPI.onMediaAction((action) => {
@@ -113,6 +138,12 @@ export function App() {
       if (action === 'play-pause') player.togglePlay();
       else if (action === 'next') void player.nextTrack();
       else if (action === 'prev') void player.prevTrack();
+      else if (action === 'toggle-like') {
+        const current = player.currentIndex >= 0 ? player.queue[player.currentIndex] : null;
+        if (current) {
+          void useLibraryStore.getState().toggleLikeTrack(current);
+        }
+      }
     });
 
     const offAuth = window.qianliAPI.onAuthUpdated((status) => {

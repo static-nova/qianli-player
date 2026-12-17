@@ -35,12 +35,15 @@ const electronMock = vi.hoisted(() => {
       themeSource = 'dark';
       shouldUseDarkColors = true;
       electronMock.app.setLoginItemSettings.mockClear();
+      electronMock.app.quit.mockClear();
+      electronMock.Menu.buildFromTemplate.mockClear();
     },
     app: {
       isPackaged: false,
       getAppPath: vi.fn(() => process.cwd()),
       getPath: vi.fn(() => os.tmpdir()),
-      setLoginItemSettings: vi.fn()
+      setLoginItemSettings: vi.fn(),
+      quit: vi.fn()
     },
     safeStorage: {
       isEncryptionAvailable: vi.fn(() => encryptionAvailable),
@@ -84,6 +87,10 @@ const electronMock = vi.hoisted(() => {
     dialog: {
       showErrorBox: vi.fn()
     },
+    Menu: {
+      buildFromTemplate: vi.fn((template: unknown[]) => ({ template }))
+    },
+    Tray: vi.fn(),
     BrowserWindow: vi.fn()
   };
 });
@@ -96,6 +103,8 @@ vi.mock('electron', () => ({
   nativeImage: electronMock.nativeImage,
   shell: electronMock.shell,
   dialog: electronMock.dialog,
+  Menu: electronMock.Menu,
+  Tray: electronMock.Tray,
   BrowserWindow: electronMock.BrowserWindow
 }));
 
@@ -115,6 +124,7 @@ import {
   assertThemeMode,
   registerIpcHandlers
 } from '@main/ipc/register-handlers';
+import { setupTrayAndShortcuts, updateTrayState } from '@main/window/tray-and-shortcuts';
 
 describe('CredentialStore', () => {
   let tmpDir: string;
@@ -531,6 +541,168 @@ describe('IPC Validation & registerIpcHandlers', () => {
         args: expect.arrayContaining(['--hidden'])
       })
     );
+  });
+
+  it('validates sender & payload for TRAY_UPDATE_STATE and updates dynamic tray tooltip/menu', () => {
+    const mockWebContents = { send: vi.fn() };
+    const mockWindow = {
+      isDestroyed: () => false,
+      webContents: mockWebContents
+    };
+    const onTrayStateUpdated = vi.fn();
+
+    registerIpcHandlers({
+      getWindow: () => mockWindow as unknown as Electron.BrowserWindow,
+      registry: {} as never,
+      audioProxy: { registerStream: vi.fn() } as never,
+      stateStore: new StateStore(tmpDir),
+      allowedUrlCheck: (url) => url.startsWith('http://localhost:5173/'),
+      onTrayStateUpdated
+    });
+
+    const trayListener = electronMock.syncListeners.get(IPC_CHANNELS.TRAY_UPDATE_STATE);
+    expect(trayListener).toBeTypeOf('function');
+
+    const validEvent = {
+      sender: mockWebContents,
+      senderFrame: { url: 'http://localhost:5173/index.html' }
+    };
+    const untrustedEvent = {
+      sender: mockWebContents,
+      senderFrame: { url: 'https://evil.example/' }
+    };
+
+    // 非法来源被拦截
+    trayListener!(untrustedEvent, {
+      title: '晴天',
+      artist: '周杰伦',
+      isPlaying: true,
+      isLiked: false
+    });
+    expect(onTrayStateUpdated).not.toHaveBeenCalled();
+
+    // 非法载荷被拦截
+    trayListener!(validEvent, { title: '', artist: '周杰伦', isPlaying: true, isLiked: false });
+    trayListener!(validEvent, { title: '晴天', artist: 123, isPlaying: 'yes', isLiked: false });
+    expect(onTrayStateUpdated).not.toHaveBeenCalled();
+
+    // 合法载荷与 null 回退透传
+    trayListener!(validEvent, {
+      title: '晴天',
+      artist: '周杰伦',
+      isPlaying: true,
+      isLiked: true
+    });
+    expect(onTrayStateUpdated).toHaveBeenLastCalledWith({
+      title: '晴天',
+      artist: '周杰伦',
+      isPlaying: true,
+      isLiked: true
+    });
+
+    trayListener!(validEvent, null);
+    expect(onTrayStateUpdated).toHaveBeenLastCalledWith(null);
+
+    // updateTrayState 动态更新 Tooltip 与菜单项
+    const mockTray = {
+      isDestroyed: () => false,
+      setToolTip: vi.fn(),
+      setContextMenu: vi.fn()
+    };
+
+    updateTrayState(mockTray as unknown as Electron.Tray, {
+      title: '晴天',
+      artist: '周杰伦',
+      isPlaying: true,
+      isLiked: true
+    });
+    expect(mockTray.setToolTip).toHaveBeenLastCalledWith('晴天 - 周杰伦');
+    const playingTemplate = electronMock.Menu.buildFromTemplate.mock.calls.at(-1)?.[0] as Array<{
+      label?: string;
+      enabled?: boolean;
+      type?: string;
+    }>;
+    expect(playingTemplate[0]).toEqual(
+      expect.objectContaining({ label: '晴天 - 周杰伦', enabled: false })
+    );
+    expect(playingTemplate.some((item) => item.label === '暂停')).toBe(true);
+    expect(playingTemplate.some((item) => item.label === '取消喜欢当前歌曲')).toBe(true);
+
+    // 暂停且未喜欢时动态切换文案
+    updateTrayState(mockTray as unknown as Electron.Tray, {
+      title: '稻香',
+      artist: '周杰伦',
+      isPlaying: false,
+      isLiked: false
+    });
+    expect(mockTray.setToolTip).toHaveBeenLastCalledWith('稻香 - 周杰伦');
+    const pausedTemplate = electronMock.Menu.buildFromTemplate.mock.calls.at(-1)?.[0] as Array<{
+      label?: string;
+    }>;
+    expect(pausedTemplate.some((item) => item.label === '播放')).toBe(true);
+    expect(pausedTemplate.some((item) => item.label === '喜欢当前歌曲')).toBe(true);
+
+    // 无曲目时回退默认 Tooltip
+    updateTrayState(mockTray as unknown as Electron.Tray, null);
+    expect(mockTray.setToolTip).toHaveBeenLastCalledWith('浅璃 · Glaze');
+
+    // 通过 setupTrayAndShortcuts 创建托盘后，点击动态菜单「取消喜欢当前歌曲」触发 toggle-like 媒体动作
+    const trayHandlers = new Map<string, () => void>();
+    const createdTrayInstance = {
+      isDestroyed: () => false,
+      setToolTip: vi.fn(),
+      setContextMenu: vi.fn(),
+      on: vi.fn((evt: string, cb: () => void) => {
+        trayHandlers.set(evt, cb);
+      })
+    };
+    electronMock.Tray.mockImplementationOnce(function MockTrayCtor() {
+      return createdTrayInstance;
+    });
+    const showWindow = vi.fn();
+    const onQuit = vi.fn();
+    const prevResourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+    Object.defineProperty(process, 'resourcesPath', {
+      value: tmpDir,
+      configurable: true,
+      writable: true
+    });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let createdTray: Electron.Tray | null = null;
+    try {
+      createdTray = setupTrayAndShortcuts(
+        () => mockWindow as unknown as Electron.BrowserWindow,
+        showWindow,
+        onQuit
+      );
+    } finally {
+      warnSpy.mockRestore();
+      if (prevResourcesPath === undefined) {
+        Reflect.deleteProperty(process, 'resourcesPath');
+      } else {
+        Object.defineProperty(process, 'resourcesPath', {
+          value: prevResourcesPath,
+          configurable: true,
+          writable: true
+        });
+      }
+    }
+    expect(createdTray).toBe(createdTrayInstance);
+
+    updateTrayState(createdTray, {
+      title: '七里香',
+      artist: '周杰伦',
+      isPlaying: true,
+      isLiked: true
+    });
+    const latestTemplate = electronMock.Menu.buildFromTemplate.mock.calls.at(-1)?.[0] as Array<{
+      label?: string;
+      click?: () => void;
+    }>;
+    const unlikeItem = latestTemplate.find((item) => item.label === '取消喜欢当前歌曲');
+    expect(unlikeItem?.click).toBeTypeOf('function');
+    unlikeItem!.click!();
+    expect(mockWebContents.send).toHaveBeenCalledWith(IPC_CHANNELS.EVENT_MEDIA_ACTION, 'toggle-like');
   });
 });
 
