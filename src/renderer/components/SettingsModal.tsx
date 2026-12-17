@@ -493,14 +493,18 @@ export function SettingsModal() {
 
   useEffect(() => {
     if (!settingsOpen) return;
+    void refreshDiagnostics();
+  }, [settingsOpen, refreshDiagnostics]);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
     if (activeTab === 'playback') {
       void refreshOutputDevices();
       void refreshCacheStats();
     } else if (activeTab === 'about') {
       void refreshCacheStats();
-      void refreshDiagnostics();
     }
-  }, [settingsOpen, activeTab, refreshOutputDevices, refreshCacheStats, refreshDiagnostics]);
+  }, [settingsOpen, activeTab, refreshOutputDevices, refreshCacheStats]);
 
   useEffect(() => {
     if (!settingsOpen || typeof window === 'undefined' || !window.qianliAPI?.onUpdateProgress) {
@@ -572,14 +576,14 @@ export function SettingsModal() {
       } else {
         setUpdateResult({
           status: 'error',
-          currentVersion: diagnostics?.version ?? '0.1.0',
+          currentVersion: diagnostics?.version ?? '',
           message: res?.error?.message ?? '检查更新失败，请稍后重试'
         });
       }
     } catch {
       setUpdateResult({
         status: 'error',
-        currentVersion: diagnostics?.version ?? '0.1.0',
+        currentVersion: diagnostics?.version ?? '',
         message: '检查更新失败，请稍后重试'
       });
     } finally {
@@ -790,7 +794,7 @@ export function SettingsModal() {
               className="px-2 flex items-center justify-between text-[10.5px]"
               style={{ color: 'var(--text-muted)' }}
             >
-              <span>版本 v{diagnostics?.version ?? '0.1.0'}</span>
+              <span>{diagnostics?.version ? `版本 v${diagnostics.version}` : '版本 读取中...'}</span>
               <span
                 className="px-1.5 py-0.5 rounded-md"
                 style={{ background: 'var(--pill-bg)' }}
@@ -1934,7 +1938,7 @@ export function SettingsModal() {
                               border: '1px solid var(--settings-accent-border)'
                             }}
                           >
-                            v{diagnostics?.version ?? '0.1.0'}
+                            {diagnostics?.version ? `v${diagnostics.version}` : '读取中...'}
                           </span>
                           <span
                             className="text-[10.5px] font-medium px-2 py-0.5 rounded-full"
@@ -2094,7 +2098,9 @@ export function SettingsModal() {
                 <GlassCard>
                   <CardHeader
                     title="软件更新"
-                    hint={`当前版本 v${diagnostics?.version ?? '0.1.0'}`}
+                    hint={
+                      diagnostics?.version ? `当前版本 v${diagnostics.version}` : '当前版本 读取中...'
+                    }
                   />
                   <div className="space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-3">

@@ -22,8 +22,10 @@ export function sanitizeLogText(input: string): string {
     .replace(/\/cover\/[^\s'"`,;)\]}>]+/gi, '/cover/[REDACTED]')
     .replace(/MUSIC_U=[^;\s,'"&\r\n]*/gi, 'MUSIC_U=***')
     .replace(/MUSIC_A=[^;\s,'"&\r\n]*/gi, 'MUSIC_A=***')
-    .replace(/"Set-Cookie"\s*:\s*"[^"]*"/gi, '"Set-Cookie":"[REDACTED]"')
-    .replace(/"Cookie"\s*:\s*"[^"]*"/gi, '"Cookie":"[REDACTED]"')
+    .replace(/"Set-Cookie"\s*:\s*\[(?:[^\]"]|"(?:\\.|[^"\\])*")*\]/gi, '"Set-Cookie":["[REDACTED]"]')
+    .replace(/"Cookie"\s*:\s*\[(?:[^\]"]|"(?:\\.|[^"\\])*")*\]/gi, '"Cookie":["[REDACTED]"]')
+    .replace(/"Set-Cookie"\s*:\s*"(?:\\.|[^"\\])*"/gi, '"Set-Cookie":"[REDACTED]"')
+    .replace(/"Cookie"\s*:\s*"(?:\\.|[^"\\])*"/gi, '"Cookie":"[REDACTED]"')
     .replace(/(?<![A-Za-z0-9-])Set-Cookie\s*:\s*[^\r\n]+/gi, 'Set-Cookie: [REDACTED]')
     .replace(/(?<![A-Za-z0-9-])Cookie\s*:\s*[^\r\n]+/gi, 'Cookie: [REDACTED]');
 }
@@ -43,11 +45,16 @@ function formatDetail(detail: unknown): string {
   }
 }
 
+let globalHooksInstalled = false;
+let activeGlobalLogger: AppLogger | null = null;
+let uncaughtExceptionListener: ((err: Error) => void) | null = null;
+let unhandledRejectionListener: ((reason: unknown) => void) | null = null;
+let renderProcessGoneListener: ((...args: unknown[]) => void) | null = null;
+
 export class AppLogger {
   private readonly logDir: string;
   private readonly maxBytes: number;
   private readonly maxFiles: number;
-  private hooksInstalled = false;
 
   constructor(options?: AppLoggerOptions) {
     this.logDir = options?.logDir
@@ -129,21 +136,47 @@ export class AppLogger {
   }
 
   installGlobalHooks(): void {
-    if (this.hooksInstalled) return;
-    this.hooksInstalled = true;
+    activeGlobalLogger = this;
+    if (globalHooksInstalled) return;
+    globalHooksInstalled = true;
 
-    process.on('uncaughtException', (err) => {
-      this.log('error', 'uncaughtException', err);
-    });
+    uncaughtExceptionListener = (err: Error) => {
+      activeGlobalLogger?.log('error', 'uncaughtException', err);
+    };
+    unhandledRejectionListener = (reason: unknown) => {
+      activeGlobalLogger?.log('error', 'unhandledRejection', reason);
+    };
 
-    process.on('unhandledRejection', (reason) => {
-      this.log('error', 'unhandledRejection', reason);
-    });
+    process.on('uncaughtException', uncaughtExceptionListener);
+    process.on('unhandledRejection', unhandledRejectionListener);
 
     if (typeof app?.on === 'function') {
-      app.on('render-process-gone', (_event, _webContents, details) => {
-        this.log('error', 'render-process-gone', details);
-      });
+      renderProcessGoneListener = (_event: unknown, _webContents: unknown, details: unknown) => {
+        activeGlobalLogger?.log('error', 'render-process-gone', details);
+      };
+      app.on('render-process-gone', renderProcessGoneListener);
     }
+  }
+
+  /** 卸载并重置模块级全局异常钩子（主要用于测试隔离与清理）。 */
+  static resetGlobalHooks(): void {
+    if (uncaughtExceptionListener) {
+      process.off('uncaughtException', uncaughtExceptionListener);
+      uncaughtExceptionListener = null;
+    }
+    if (unhandledRejectionListener) {
+      process.off('unhandledRejection', unhandledRejectionListener);
+      unhandledRejectionListener = null;
+    }
+    if (renderProcessGoneListener) {
+      if (typeof app?.off === 'function') {
+        app.off('render-process-gone', renderProcessGoneListener);
+      } else if (typeof app?.removeListener === 'function') {
+        app.removeListener('render-process-gone', renderProcessGoneListener);
+      }
+      renderProcessGoneListener = null;
+    }
+    activeGlobalLogger = null;
+    globalHooksInstalled = false;
   }
 }

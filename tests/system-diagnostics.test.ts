@@ -20,6 +20,11 @@ const electronMock = vi.hoisted(() => {
       getVersion: vi.fn(() => '0.1.0'),
       on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
         appListeners.set(event, listener);
+      }),
+      off: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+        if (appListeners.get(event) === listener) {
+          appListeners.delete(event);
+        }
       })
     }
   };
@@ -39,6 +44,8 @@ describe('sanitizeLogText', () => {
       'Cookie: MUSIC_U=leak_cookie_value; __csrf=xyz123',
       'Set-Cookie: MUSIC_U=new_secret; Path=/; HttpOnly',
       '{"Cookie":"MUSIC_U=json_secret","Set-Cookie":"MUSIC_A=json_a"}',
+      '{"Set-Cookie":["__csrf=csrf_arr_secret; Path=/","NMTID=nmtid_secret; HttpOnly"],"status":200}',
+      '{"Cookie":["__csrf=cookie_arr_secret; os=pc","session_id=sess_999"],"ok":true}',
       'Stream URL: http://127.0.0.1:45678/stream/deadbeef0123456789?foo=bar',
       'Cover URL: http://127.0.0.1:45678/cover/cafe9876543210'
     ].join('\n');
@@ -52,6 +59,10 @@ describe('sanitizeLogText', () => {
     expect(sanitized).not.toContain('new_secret');
     expect(sanitized).not.toContain('json_secret');
     expect(sanitized).not.toContain('json_a');
+    expect(sanitized).not.toContain('csrf_arr_secret');
+    expect(sanitized).not.toContain('nmtid_secret');
+    expect(sanitized).not.toContain('cookie_arr_secret');
+    expect(sanitized).not.toContain('sess_999');
     expect(sanitized).not.toContain('deadbeef0123456789');
     expect(sanitized).not.toContain('cafe9876543210');
 
@@ -59,6 +70,8 @@ describe('sanitizeLogText', () => {
     expect(sanitized).toContain('MUSIC_A=***');
     expect(sanitized).toContain('Cookie: [REDACTED]');
     expect(sanitized).toContain('Set-Cookie: [REDACTED]');
+    expect(sanitized).toContain('"Set-Cookie":["[REDACTED]"],"status":200');
+    expect(sanitized).toContain('"Cookie":["[REDACTED]"],"ok":true');
     expect(sanitized).toContain('/stream/[REDACTED]');
     expect(sanitized).toContain('/cover/[REDACTED]');
   });
@@ -73,6 +86,7 @@ describe('AppLogger', () => {
   });
 
   afterEach(() => {
+    AppLogger.resetGlobalHooks();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -119,26 +133,38 @@ describe('AppLogger', () => {
     expect(() => logger.log('error', 'should not crash')).not.toThrow();
   });
 
-  it('installGlobalHooks attaches process and app error listeners idempotently', () => {
-    const logger = new AppLogger({ logDir: tmpDir });
+  it('installGlobalHooks attaches process and app error listeners idempotently across instances', () => {
+    const secondDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qianli-logs-2-'));
+    const logger1 = new AppLogger({ logDir: tmpDir });
+    const logger2 = new AppLogger({ logDir: secondDir });
     const processOnSpy = vi.spyOn(process, 'on');
 
-    logger.installGlobalHooks();
-    logger.installGlobalHooks();
+    try {
+      logger1.installGlobalHooks();
+      logger1.installGlobalHooks();
+      logger2.installGlobalHooks();
 
-    expect(electronMock.app.on).toHaveBeenCalledWith('render-process-gone', expect.any(Function));
-    expect(processOnSpy).toHaveBeenCalledWith('uncaughtException', expect.any(Function));
-    expect(processOnSpy).toHaveBeenCalledWith('unhandledRejection', expect.any(Function));
+      expect(electronMock.app.on).toHaveBeenCalledTimes(1);
+      expect(electronMock.app.on).toHaveBeenCalledWith('render-process-gone', expect.any(Function));
+      expect(
+        processOnSpy.mock.calls.filter(([event]) => event === 'uncaughtException')
+      ).toHaveLength(1);
+      expect(
+        processOnSpy.mock.calls.filter(([event]) => event === 'unhandledRejection')
+      ).toHaveLength(1);
 
-    const renderGoneListener = electronMock.appListeners.get('render-process-gone');
-    expect(renderGoneListener).toBeTypeOf('function');
-    renderGoneListener!({}, {}, { reason: 'crashed', exitCode: 1 });
+      const renderGoneListener = electronMock.appListeners.get('render-process-gone');
+      expect(renderGoneListener).toBeTypeOf('function');
+      renderGoneListener!({}, {}, { reason: 'crashed', exitCode: 1 });
 
-    const logContent = fs.readFileSync(logger.getLogFilePath(), 'utf-8');
-    expect(logContent).toContain('render-process-gone');
-    expect(logContent).toContain('crashed');
-
-    processOnSpy.mockRestore();
+      expect(fs.existsSync(logger1.getLogFilePath())).toBe(false);
+      const logContent = fs.readFileSync(logger2.getLogFilePath(), 'utf-8');
+      expect(logContent).toContain('render-process-gone');
+      expect(logContent).toContain('crashed');
+    } finally {
+      processOnSpy.mockRestore();
+      fs.rmSync(secondDir, { recursive: true, force: true });
+    }
   });
 });
 
