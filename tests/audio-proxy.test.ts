@@ -276,6 +276,15 @@ describe('AudioProxyServer', () => {
         return;
       }
 
+      if (req.url === '/no-length') {
+        res.writeHead(200, {
+          'Content-Type': 'audio/mpeg',
+          'Transfer-Encoding': 'chunked'
+        });
+        res.end(payload);
+        return;
+      }
+
       const range = req.headers.range;
       if (range) {
         const m = /bytes=(\d+)-(\d*)/.exec(range);
@@ -387,6 +396,15 @@ describe('AudioProxyServer', () => {
       expect(rGzip.status).toBe(200);
       await rGzip.text();
       expect(diskCache.get('netease:1005:exhigh')).toBeNull();
+
+      // 6) 无 Content-Length 的 200 OK 响应绝不写入正式缓存（避免 close-delimited 半截响应永久污染）
+      const sNoLen = cachedProxy.registerStream(`${hitBase}/no-length`, {}, 60_000, {
+        cacheKey: 'netease:1006:exhigh'
+      });
+      const rNoLen = await fetch(sNoLen.streamUrl);
+      expect(rNoLen.status).toBe(200);
+      expect(await rNoLen.text()).toBe(payload.toString());
+      expect(diskCache.get('netease:1006:exhigh')).toBeNull();
     } finally {
       await cachedProxy.stop();
       await new Promise<void>((resolve) => hitServer.close(() => resolve()));

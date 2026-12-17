@@ -404,7 +404,9 @@ describe('player-store & audio-engine', () => {
       lyricOffsetMs: 0,
       consecutiveFailures: 0,
       shuffleOrder: [],
-      playHistory: []
+      playHistory: [],
+      sleepTimerEndAt: null,
+      sleepTimerDurationMin: null
     });
     audioEngine.setFadeEnabled(false);
     audioEngine.setSmartTransitionEnabled(false);
@@ -1661,25 +1663,31 @@ describe('player-store & audio-engine', () => {
     const pauseSpy = vi.spyOn(audioEngine, 'pause').mockImplementation(() => {});
 
     try {
-      usePlayerStore.setState({ isPlaying: true, sleepTimerEndAt: null });
+      usePlayerStore.setState({ isPlaying: true, sleepTimerEndAt: null, sleepTimerDurationMin: null });
 
-      // 设 15 分钟后取消：到达 15 分钟时不应触发暂停
+      // 设 15 分钟后取消：到达 15 分钟时不应触发暂停，且预设时长字段同步清理
       usePlayerStore.getState().setSleepTimer(15);
       expect(usePlayerStore.getState().sleepTimerEndAt).not.toBeNull();
+      expect(usePlayerStore.getState().sleepTimerDurationMin).toBe(15);
       usePlayerStore.getState().setSleepTimer(null);
       expect(usePlayerStore.getState().sleepTimerEndAt).toBeNull();
+      expect(usePlayerStore.getState().sleepTimerDurationMin).toBeNull();
       await vi.advanceTimersByTimeAsync(16 * 60_000);
       expect(pauseSpy).not.toHaveBeenCalled();
 
-      // 重置为 15 分钟后再改为 30 分钟：仅在第 30 分钟触发一次暂停
+      // 重置为 15 分钟后再改为 30 分钟：中途倒计时到剩余 15 分钟时 sleepTimerDurationMin 仍保持 30，仅在第 30 分钟触发一次暂停
       usePlayerStore.getState().setSleepTimer(15);
       usePlayerStore.getState().setSleepTimer(30);
-      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      expect(usePlayerStore.getState().sleepTimerDurationMin).toBe(30);
+      await vi.advanceTimersByTimeAsync(15 * 60_000);
       expect(pauseSpy).not.toHaveBeenCalled();
+      expect(usePlayerStore.getState().sleepTimerDurationMin).toBe(30);
+      expect(usePlayerStore.getState().sleepTimerEndAt).not.toBeNull();
 
-      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      await vi.advanceTimersByTimeAsync(15 * 60_000);
       expect(pauseSpy).toHaveBeenCalledTimes(1);
       expect(usePlayerStore.getState().sleepTimerEndAt).toBeNull();
+      expect(usePlayerStore.getState().sleepTimerDurationMin).toBeNull();
       expect(useUiStore.getState().toast?.message).toContain('睡眠定时');
     } finally {
       usePlayerStore.getState().setSleepTimer(null);

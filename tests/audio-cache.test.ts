@@ -160,4 +160,35 @@ describe('AudioDiskCache', () => {
     expect(cache.createWriteSession('k4', 'audio/mpeg')).toBeNull();
     expect(await cache.getStats()).toEqual({ bytes: 0, files: 0, maxBytes: 0 });
   });
+
+  it('启动加载时清理残留 .tmp 并立即按初始 maxBytes（含 0 上限）执行 LRU 淘汰', async () => {
+    const initial = new AudioDiskCache(tmpDir, 300);
+    for (const key of ['boot:k1', 'boot:k2', 'boot:k3']) {
+      const s = initial.createWriteSession(key, 'audio/mpeg');
+      s!.write(Buffer.alloc(50, 0x62));
+      expect(await s!.commit(50)).toBe(true);
+    }
+
+    // 刷新 boot:k1 的访问时间，使 boot:k2 成为磁盘上最久未访问条目
+    expect(initial.get('boot:k1')).not.toBeNull();
+
+    // 模拟上次异常崩溃遗留的 .tmp 临时文件
+    const leftoverTmp = path.join(tmpDir, 'orphan.99999.1.tmp');
+    fs.writeFileSync(leftoverTmp, 'orphan-bytes');
+
+    // 以更小的初始上限 100B 重启加载：应立即清理 .tmp 并按 LRU 淘汰 boot:k2
+    const trimmed = new AudioDiskCache(tmpDir, 100);
+    expect(fs.existsSync(leftoverTmp)).toBe(false);
+    expect(trimmed.get('boot:k2')).toBeNull();
+    expect(trimmed.get('boot:k1')).not.toBeNull();
+    expect(trimmed.get('boot:k3')).not.toBeNull();
+    expect(await trimmed.getStats()).toEqual({ bytes: 100, files: 2, maxBytes: 100 });
+
+    // 以 0 上限重启加载：应立即清理剩余缓存文件
+    const disabled = new AudioDiskCache(tmpDir, 0);
+    expect(disabled.get('boot:k1')).toBeNull();
+    expect(disabled.get('boot:k3')).toBeNull();
+    expect(await disabled.getStats()).toEqual({ bytes: 0, files: 0, maxBytes: 0 });
+    expect(fs.readdirSync(tmpDir)).toEqual([]);
+  });
 });

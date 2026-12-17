@@ -50,6 +50,7 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
   const ambientColors = useUiStore((s) => s.ambientColors);
 
   const sleepTimerEndAt = usePlayerStore((s) => s.sleepTimerEndAt);
+  const sleepTimerDurationMin = usePlayerStore((s) => s.sleepTimerDurationMin);
   const setSleepTimer = usePlayerStore((s) => s.setSleepTimer);
 
   const [open, setOpen] = useState(false);
@@ -429,12 +430,7 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
                   const active =
                     opt.minutes === null
                       ? sleepTimerEndAt === null
-                      : remainingMin !== null &&
-                        opt.minutes !== null &&
-                        Math.abs(remainingMin - opt.minutes) <= 1 &&
-                        sleepTimerEndAt !== null &&
-                        sleepTimerEndAt - nowMs <= opt.minutes * 60_000 + 5_000 &&
-                        sleepTimerEndAt - nowMs > (opt.minutes - 15) * 60_000;
+                      : sleepTimerEndAt !== null && sleepTimerDurationMin === opt.minutes;
                   return (
                     <button
                       key={opt.label}

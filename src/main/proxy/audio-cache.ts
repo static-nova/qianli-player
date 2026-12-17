@@ -87,6 +87,15 @@ export class AudioDiskCache {
     }
 
     for (const name of names) {
+      // 启动阶段尚无在途写入，安全清理上次异常退出遗留的 .tmp 临时文件
+      if (name.endsWith('.tmp')) {
+        try {
+          fs.unlinkSync(path.join(this.cacheDir, name));
+        } catch {
+          // 忽略无法删除的残留临时文件
+        }
+        continue;
+      }
       if (!name.endsWith('.meta.json')) continue;
       const hash = name.slice(0, -'.meta.json'.length);
       if (!HASH_RE.test(hash)) continue;
@@ -128,6 +137,33 @@ export class AudioDiskCache {
         });
       } catch {
         // 忽略损坏元信息或缺失数据文件
+      }
+    }
+
+    this.evictIfNeededSync();
+  }
+
+  private evictIfNeededSync(): void {
+    let totalBytes = 0;
+    for (const entry of this.entries.values()) {
+      totalBytes += entry.size;
+    }
+    if (totalBytes <= this.maxBytes) return;
+
+    const sorted = [...this.entries.values()].sort((a, b) => a.lastAccessedAt - b.lastAccessedAt);
+    for (const entry of sorted) {
+      if (totalBytes <= this.maxBytes) break;
+      this.entries.delete(entry.hash);
+      totalBytes -= entry.size;
+      try {
+        fs.unlinkSync(entry.filePath);
+      } catch {
+        // 忽略已缺失文件
+      }
+      try {
+        fs.unlinkSync(entry.metaPath);
+      } catch {
+        // 忽略已缺失元文件
       }
     }
   }

@@ -63,6 +63,7 @@ interface PlayerStore {
   shuffleOrder: number[];
   playHistory: string[];
   sleepTimerEndAt: number | null;
+  sleepTimerDurationMin: number | null;
 
   init(): Promise<void>;
   playTrack(
@@ -855,6 +856,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     shuffleOrder: [],
     playHistory: [],
     sleepTimerEndAt: null,
+    sleepTimerDurationMin: null,
 
     async init() {
       audioEngine.init({
@@ -1637,9 +1639,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     setSleepTimer(minutes) {
       clearSleepTimerHandle();
       if (minutes === null || !Number.isFinite(minutes) || minutes <= 0) {
-        const hadTimer = get().sleepTimerEndAt !== null;
+        const hadTimer = get().sleepTimerEndAt !== null || get().sleepTimerDurationMin !== null;
         if (hadTimer) {
-          set({ sleepTimerEndAt: null });
+          set({ sleepTimerEndAt: null, sleepTimerDurationMin: null });
           useUiStore.getState().showToast('已关闭睡眠定时');
         }
         return;
@@ -1648,12 +1650,12 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       const clampedMinutes = Math.min(480, Math.max(1, Math.round(minutes)));
       const durationMs = clampedMinutes * 60_000;
       const endAt = Date.now() + durationMs;
-      set({ sleepTimerEndAt: endAt });
+      set({ sleepTimerEndAt: endAt, sleepTimerDurationMin: clampedMinutes });
       useUiStore.getState().showToast(`睡眠定时已开启 · ${clampedMinutes} 分钟后暂停`);
 
       sleepTimerHandle = setTimeout(() => {
         sleepTimerHandle = null;
-        set({ sleepTimerEndAt: null, isPlaying: false });
+        set({ sleepTimerEndAt: null, sleepTimerDurationMin: null, isPlaying: false });
         audioEngine.pause();
         useUiStore.getState().showToast('睡眠定时已到，已暂停播放');
       }, durationMs);

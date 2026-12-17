@@ -67,11 +67,11 @@ function parseSingleByteRange(rangeHeader: string | undefined, totalSize: number
   return { kind: 'ok', start, end: Math.min(end, totalSize - 1) };
 }
 
-/** 仅允许完整响应（200 OK 或覆盖完整文件 0-(total-1)/total 的 206）且无 content-encoding 写入磁盘缓存。 */
+/** 仅允许带明确 Content-Length 的完整 200 OK 或覆盖完整文件 0-(total-1)/total 的 206（且无 content-encoding）写入磁盘缓存。 */
 function resolveCacheableExpectedSize(
   upstream: Response,
   hasContentEncoding: boolean
-): number | null | false {
+): number | false {
   if (hasContentEncoding) return false;
 
   const rawLength = upstream.headers.get('content-length');
@@ -85,7 +85,7 @@ function resolveCacheableExpectedSize(
   }
 
   if (upstream.status === 200) {
-    return parsedLength;
+    return parsedLength !== null ? parsedLength : false;
   }
 
   if (upstream.status === 206) {
