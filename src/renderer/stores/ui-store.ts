@@ -114,6 +114,7 @@ export const useUiStore = create<UiStore>((set, get) => ({
   theme: initialAppearance.theme,
   settings: {
     ...DEFAULT_APP_SETTINGS,
+    eqBands: [...DEFAULT_APP_SETTINGS.eqBands],
     themePreference: initialAppearance.theme,
     windowMaterial: initialAppearance.windowMaterial
   },

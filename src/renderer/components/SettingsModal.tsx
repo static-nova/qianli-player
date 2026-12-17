@@ -1,16 +1,20 @@
-import { useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   AlignLeft,
   AppWindow,
   Check,
   Disc3,
+  HardDrive,
   Palette,
+  RefreshCw,
   Settings,
   ShieldCheck,
   Sparkles,
+  Trash2,
   UserRound,
   X
 } from 'lucide-react';
+import { PLAYBACK_RATE_OPTIONS } from '@shared/audio-eq';
 import { AUDIO_QUALITY_OPTIONS } from '@shared/audio-quality';
 import {
   DESKTOP_LYRICS_FONT_SIZE_MAX,
@@ -19,6 +23,7 @@ import {
   DESKTOP_LYRICS_OPACITY_MIN
 } from '@shared/settings';
 import type {
+  AudioCacheStats,
   CloseAction,
   LyricAlign,
   LyricFontSize,
@@ -55,8 +60,8 @@ const TABS: ReadonlyArray<TabMeta> = [
     id: 'playback',
     short: '播放',
     title: '播放与音质',
-    desc: '音质档位、智能过渡',
-    subtitle: '精细掌控音源优先级、无缝过渡混音与续播习惯',
+    desc: '音质、音效与磁盘缓存',
+    subtitle: '精细掌控音源优先级、无缝过渡混音、倍速输出设备与本地缓存',
     icon: Disc3
   },
   {
@@ -165,6 +170,27 @@ const SMART_TRANSITION_DURATION_OPTIONS: ReadonlyArray<{
   { value: '8', label: '8s' },
   { value: '12', label: '12s' }
 ];
+
+const PLAYBACK_RATE_SEGMENT_OPTIONS: ReadonlyArray<{ value: string; label: string }> =
+  PLAYBACK_RATE_OPTIONS.map((rate) => ({
+    value: String(rate),
+    label: Number.isInteger(rate) ? `${rate.toFixed(1)}x` : `${rate}x`
+  }));
+
+const AUDIO_CACHE_LIMIT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: '0', label: '关闭' },
+  { value: '256', label: '256MB' },
+  { value: '512', label: '512MB' },
+  { value: '1024', label: '1GB' },
+  { value: '2048', label: '2GB' }
+];
+
+function formatCacheSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 function ThemePreviewThumb({ type }: { type: ThemePreference }) {
   if (type === 'dark') {
@@ -374,7 +400,9 @@ export function SettingsModal() {
   const settingsOpen = useUiStore((s) => s.settingsOpen);
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
   const settings = useUiStore((s) => s.settings);
+  const theme = useUiStore((s) => s.theme);
   const updateSettings = useUiStore((s) => s.updateSettings);
+  const showToast = useUiStore((s) => s.showToast);
   const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
   const setSidebarCollapsed = useUiStore((s) => s.setSidebarCollapsed);
   const openAuthModal = useUiStore((s) => s.openAuthModal);
@@ -385,7 +413,89 @@ export function SettingsModal() {
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('appearance');
   const [brokenAvatarUrl, setBrokenAvatarUrl] = useState<string | null>(null);
+  const [outputDevices, setOutputDevices] = useState<Array<{ deviceId: string; label: string }>>([]);
+  const [cacheStats, setCacheStats] = useState<AudioCacheStats | null>(null);
+  const [isClearingCache, setIsClearingCache] = useState(false);
   const { rendered, stateAttr } = usePresence(settingsOpen, MODAL_CLOSE_MS);
+
+  const refreshOutputDevices = useCallback(async () => {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.enumerateDevices !== 'function'
+    ) {
+      setOutputDevices([]);
+      return;
+    }
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const outputs: Array<{ deviceId: string; label: string }> = [];
+      let idx = 1;
+      for (const dev of devices) {
+        if (dev.kind !== 'audiooutput') continue;
+        if (!dev.deviceId || dev.deviceId === 'default' || dev.deviceId === 'communications') {
+          continue;
+        }
+        outputs.push({
+          deviceId: dev.deviceId,
+          label: dev.label?.trim() || `音频输出设备 ${idx++}`
+        });
+      }
+      setOutputDevices(outputs);
+    } catch {
+      setOutputDevices([]);
+    }
+  }, []);
+
+  const refreshCacheStats = useCallback(async () => {
+    if (typeof window === 'undefined' || !window.qianliAPI?.getCacheStats) return;
+    try {
+      const res = await window.qianliAPI.getCacheStats();
+      if (res?.ok && res.data) {
+        setCacheStats(res.data);
+      }
+    } catch {
+      // 忽略缓存统计查询异常
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!settingsOpen || activeTab !== 'playback') return;
+    void refreshOutputDevices();
+    void refreshCacheStats();
+  }, [settingsOpen, activeTab, refreshOutputDevices, refreshCacheStats]);
+
+  const handleCacheLimitChange = async (maxMb: number) => {
+    updateSettings({ audioCacheMaxMb: maxMb });
+    if (typeof window !== 'undefined' && window.qianliAPI?.setAudioCacheMaxMb) {
+      try {
+        const res = await window.qianliAPI.setAudioCacheMaxMb(maxMb);
+        if (res?.ok && res.data) {
+          setCacheStats(res.data);
+          return;
+        }
+      } catch {
+        // 降级刷新
+      }
+    }
+    void refreshCacheStats();
+  };
+
+  const handleClearAudioCache = async () => {
+    if (isClearingCache || typeof window === 'undefined' || !window.qianliAPI?.clearAudioCache) return;
+    setIsClearingCache(true);
+    try {
+      const res = await window.qianliAPI.clearAudioCache();
+      if (res?.ok) {
+        showToast('已清空本地音频缓存');
+      } else {
+        showToast(res?.error?.message ?? '清空缓存失败');
+      }
+      await refreshCacheStats();
+    } finally {
+      setIsClearingCache(false);
+    }
+  };
 
   if (!rendered) return null;
 
@@ -915,6 +1025,186 @@ export function SettingsModal() {
                       checked={settings.autoPlayOnStartup}
                       onChange={(v) => updateSettings({ autoPlayOnStartup: v })}
                     />
+                  </div>
+                </GlassCard>
+
+                {/* 响度均衡、播放倍速与音频输出设备 */}
+                <GlassCard className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div style={{ borderColor: 'var(--divider)' }}>
+                    <SettingSwitchRow
+                      title="响度均衡"
+                      desc="实时分析播放响度并平滑对齐至 -16 dBFS（±限幅保护），消除不同曲目间的音量落差"
+                      checked={settings.loudnessNormalization}
+                      onChange={(v) => updateSettings({ loudnessNormalization: v })}
+                    />
+                  </div>
+
+                  <div
+                    className="py-3 flex flex-wrap items-center justify-between gap-3"
+                    style={{ borderColor: 'var(--divider)' }}
+                  >
+                    <div className="min-w-0">
+                      <div
+                        className="qianli-settings-row-title font-medium"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        播放倍速
+                      </div>
+                      <div
+                        className="qianli-settings-row-desc leading-snug mt-0.5"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        跨曲目保持所选播放速率，亦可在底栏音效浮层随时微调
+                      </div>
+                    </div>
+                    <SettingSegmented
+                      options={PLAYBACK_RATE_SEGMENT_OPTIONS}
+                      value={String(settings.playbackRate)}
+                      onChange={(v) => updateSettings({ playbackRate: Number(v) })}
+                    />
+                  </div>
+
+                  <div
+                    className="pt-3 pb-0.5 flex flex-wrap items-center justify-between gap-3"
+                    style={{ borderColor: 'var(--divider)' }}
+                  >
+                    <div className="min-w-0">
+                      <div
+                        className="qianli-settings-row-title font-medium"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        音频输出设备
+                      </div>
+                      <div
+                        className="qianli-settings-row-desc leading-snug mt-0.5"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        独立指定播放声卡或耳机，不影响其他系统应用
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <select
+                        aria-label="音频输出设备"
+                        value={settings.audioOutputDeviceId}
+                        onChange={(e) => updateSettings({ audioOutputDeviceId: e.target.value })}
+                        className="h-8 px-2.5 rounded-xl text-[12px] max-w-[210px] truncate cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                        style={{
+                          background: 'var(--pill-bg)',
+                          color: 'var(--text-primary)',
+                          border: '1px solid var(--divider)'
+                        }}
+                      >
+                        <option
+                          value=""
+                          style={{ background: theme === 'dark' ? '#181c27' : '#ffffff' }}
+                        >
+                          系统默认输出设备
+                        </option>
+                        {settings.audioOutputDeviceId &&
+                          !outputDevices.some((d) => d.deviceId === settings.audioOutputDeviceId) && (
+                            <option
+                              value={settings.audioOutputDeviceId}
+                              style={{ background: theme === 'dark' ? '#181c27' : '#ffffff' }}
+                            >
+                              已保存设备（未连接）
+                            </option>
+                          )}
+                        {outputDevices.map((dev) => (
+                          <option
+                            key={dev.deviceId}
+                            value={dev.deviceId}
+                            style={{ background: theme === 'dark' ? '#181c27' : '#ffffff' }}
+                          >
+                            {dev.label}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => void refreshOutputDevices()}
+                        title="刷新音频设备列表"
+                        aria-label="刷新音频设备列表"
+                        className="qianli-press-icon w-8 h-8 rounded-xl flex items-center justify-center acrylic-hover cursor-pointer"
+                        style={{
+                          background: 'var(--pill-bg)',
+                          color: 'var(--text-secondary)',
+                          border: '1px solid var(--divider)'
+                        }}
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </GlassCard>
+
+                {/* 本地音频 LRU 磁盘缓存 */}
+                <GlassCard>
+                  <CardHeader
+                    title="本地音频磁盘缓存"
+                    hint={
+                      cacheStats
+                        ? `已占用 ${formatCacheSize(cacheStats.bytes)} · ${cacheStats.files} 首`
+                        : '按 LRU 自动淘汰旧曲目'
+                    }
+                  />
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div
+                          className="qianli-settings-row-title font-medium"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          缓存空间上限
+                        </div>
+                        <div
+                          className="qianli-settings-row-desc leading-snug mt-0.5"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          完整播放后的曲目自动缓存到本地，二次播放与拖动进度零延迟（跳过 30 秒试听）
+                        </div>
+                      </div>
+                      <SettingSegmented
+                        options={AUDIO_CACHE_LIMIT_OPTIONS}
+                        value={String(settings.audioCacheMaxMb)}
+                        onChange={(v) => void handleCacheLimitChange(Number(v))}
+                      />
+                    </div>
+
+                    <div
+                      className="pt-3 flex items-center justify-between gap-3"
+                      style={{ borderTop: '1px solid var(--divider)' }}
+                    >
+                      <div
+                        className="flex items-center gap-2 text-[12px] min-w-0"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        <HardDrive className="w-4 h-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                        <span className="truncate tabular-nums">
+                          {cacheStats
+                            ? `当前占用 ${formatCacheSize(cacheStats.bytes)} / ${
+                                settings.audioCacheMaxMb === 0
+                                  ? '已关闭'
+                                  : formatCacheSize(settings.audioCacheMaxMb * 1024 * 1024)
+                              }`
+                            : '正在读取缓存占用...'}
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={isClearingCache || (cacheStats !== null && cacheStats.files === 0)}
+                        onClick={() => void handleClearAudioCache()}
+                        className="qianli-press qianli-ripple h-8 px-3 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed acrylic-hover"
+                        style={{
+                          background: 'var(--pill-bg)',
+                          color: 'var(--text-primary)',
+                          border: '1px solid var(--border-subtle)'
+                        }}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{isClearingCache ? '清理中...' : '清空缓存'}</span>
+                      </button>
+                    </div>
                   </div>
                 </GlassCard>
               </>

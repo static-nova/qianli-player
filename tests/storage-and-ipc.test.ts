@@ -1099,6 +1099,113 @@ describe('IPC Validation & registerIpcHandlers', () => {
     expect(((await scrobbleH(validEvent, '186016', '18907', 42)) as { ok: boolean }).ok).toBe(true);
     expect(scrobbleTrack).toHaveBeenCalledWith('186016', '18907', 42);
   });
+
+  it('validates Task 7 cache IPC channels (auth, bounds) and skips cacheKey for 30s VIP previews', async () => {
+    const mockWebContents = { send: vi.fn() };
+    const mockWindow = {
+      isDestroyed: () => false,
+      webContents: mockWebContents
+    };
+
+    let currentMaxBytes = 512 * 1024 * 1024;
+    const mockAudioCache = {
+      getStats: vi.fn(async () => ({ bytes: 1024, files: 2, maxBytes: currentMaxBytes })),
+      clear: vi.fn(async () => {}),
+      setMaxBytes: vi.fn(async (next: number) => {
+        currentMaxBytes = next;
+      })
+    };
+    const registerStream = vi.fn((_url: string, _headers?: Record<string, string>, _ttl?: number, _opts?: { cacheKey?: string }) => ({
+      streamUrl: 'http://127.0.0.1:9999/stream/tok',
+      expiresAt: Date.now() + 60_000
+    }));
+    const resolveRawStream = vi
+      .fn()
+      .mockResolvedValueOnce({
+        url: 'https://m7.music.126.net/full.mp3',
+        isPreviewOnly: false,
+        quality: 'lossless'
+      })
+      .mockResolvedValueOnce({
+        url: 'https://m7.music.126.net/preview.mp3',
+        isPreviewOnly: true,
+        quality: 'standard'
+      });
+
+    registerIpcHandlers({
+      getWindow: () => mockWindow as unknown as Electron.BrowserWindow,
+      registry: { resolveRawStream } as never,
+      audioProxy: { registerStream } as never,
+      audioCache: mockAudioCache as never,
+      stateStore: new StateStore(tmpDir),
+      allowedUrlCheck: (url) => url.startsWith('http://localhost:5173/')
+    });
+
+    const validEvent = {
+      sender: mockWebContents,
+      senderFrame: { url: 'http://localhost:5173/index.html' }
+    };
+    const untrustedEvent = {
+      sender: mockWebContents,
+      senderFrame: { url: 'https://evil.example/' }
+    };
+
+    const statsH = electronMock.invokeHandlers.get(IPC_CHANNELS.CACHE_GET_STATS)!;
+    const clearH = electronMock.invokeHandlers.get(IPC_CHANNELS.CACHE_CLEAR)!;
+    const setMaxH = electronMock.invokeHandlers.get(IPC_CHANNELS.CACHE_SET_MAX_MB)!;
+    const streamH = electronMock.invokeHandlers.get(IPC_CHANNELS.TRACK_GET_STREAM)!;
+
+    expect(statsH).toBeTypeOf('function');
+    expect(clearH).toBeTypeOf('function');
+    expect(setMaxH).toBeTypeOf('function');
+
+    // 未授权来源全部拒绝
+    expect(((await statsH(untrustedEvent)) as { ok: boolean }).ok).toBe(false);
+    expect(((await clearH(untrustedEvent)) as { ok: boolean }).ok).toBe(false);
+    expect(((await setMaxH(untrustedEvent, 512)) as { ok: boolean }).ok).toBe(false);
+
+    // 非法 maxMb 参数被拒绝
+    expect(((await setMaxH(validEvent, -1)) as { ok: boolean }).ok).toBe(false);
+    expect(((await setMaxH(validEvent, 4097)) as { ok: boolean }).ok).toBe(false);
+    expect(((await setMaxH(validEvent, 12.5)) as { ok: boolean }).ok).toBe(false);
+    expect(((await setMaxH(validEvent, '512')) as { ok: boolean }).ok).toBe(false);
+    expect(((await setMaxH(validEvent, undefined)) as { ok: boolean }).ok).toBe(false);
+    expect(mockAudioCache.setMaxBytes).not.toHaveBeenCalled();
+
+    // 合法查询、修改上限与清空
+    const statsRes = (await statsH(validEvent)) as { ok: boolean; data?: { bytes: number; files: number; maxBytes: number } };
+    expect(statsRes.ok).toBe(true);
+    expect(statsRes.data).toEqual({ bytes: 1024, files: 2, maxBytes: 512 * 1024 * 1024 });
+
+    const setRes = (await setMaxH(validEvent, 256)) as { ok: boolean; data?: { maxBytes: number } };
+    expect(setRes.ok).toBe(true);
+    expect(mockAudioCache.setMaxBytes).toHaveBeenCalledWith(256 * 1024 * 1024);
+    expect(setRes.data?.maxBytes).toBe(256 * 1024 * 1024);
+
+    const clearRes = (await clearH(validEvent)) as { ok: boolean; data?: boolean };
+    expect(clearRes.ok).toBe(true);
+    expect(clearRes.data).toBe(true);
+    expect(mockAudioCache.clear).toHaveBeenCalledTimes(1);
+
+    // TRACK_GET_STREAM：完整曲目传 cacheKey，30 秒 VIP 试听绝不传 cacheKey
+    await streamH(validEvent, 'netease', '186016', 'exhigh');
+    expect(registerStream).toHaveBeenNthCalledWith(
+      1,
+      'https://m7.music.126.net/full.mp3',
+      undefined,
+      undefined,
+      { cacheKey: 'netease:186016:lossless' }
+    );
+
+    await streamH(validEvent, 'netease', '186017', 'exhigh');
+    expect(registerStream).toHaveBeenNthCalledWith(
+      2,
+      'https://m7.music.126.net/preview.mp3',
+      undefined,
+      undefined,
+      undefined
+    );
+  });
 });
 
 describe('Production Build CSP Meta Injection', () => {

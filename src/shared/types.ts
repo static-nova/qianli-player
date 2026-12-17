@@ -7,6 +7,13 @@ export type CloseAction = 'tray' | 'quit';
 export type LyricFontSize = 'sm' | 'md' | 'lg';
 export type LyricAlign = 'left' | 'center';
 export type SmartTransitionDuration = 0 | 3 | 5 | 8 | 12;
+export type EqPresetId = 'flat' | 'pop' | 'rock' | 'vocal' | 'bass' | 'classical' | 'custom';
+
+export interface AudioCacheStats {
+  bytes: number;
+  files: number;
+  maxBytes: number;
+}
 
 export type WindowTransitionPhase =
   | 'idle'
@@ -58,6 +65,13 @@ export interface AppSettings {
   desktopLyricsFontSize: number;
   desktopLyricsOpacity: number;
   desktopLyricsBounds?: DesktopLyricsBounds;
+  audioCacheMaxMb: number;
+  eqEnabled: boolean;
+  eqPreset: EqPresetId;
+  eqBands: number[];
+  loudnessNormalization: boolean;
+  audioOutputDeviceId: string;
+  playbackRate: number;
 }
 
 export interface DesktopLyricsBounds {

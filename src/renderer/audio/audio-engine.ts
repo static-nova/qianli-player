@@ -1,3 +1,4 @@
+import { EQ_BAND_FREQUENCIES, sanitizeEqBands, sanitizePlaybackRate } from '@shared/audio-eq';
 import type { UnifiedTrack } from '@shared/types';
 import {
   PRE_DUCK_DURATION_MS,
@@ -68,6 +69,21 @@ const TAIL_MONITOR_INTERVAL_MS = 80;
 const TAIL_MONITOR_WINDOW_MS = 22_000;
 const INCOMING_READY_TIMEOUT_MS = 900;
 const CURVE_START_LEAD_SEC = 0.005;
+const LOUDNESS_SAMPLE_INTERVAL_MS = 250;
+const LOUDNESS_TARGET_DBFS = -16;
+const LOUDNESS_MIN_GAIN_DB = -6;
+const LOUDNESS_MAX_GAIN_DB = 4;
+const LOUDNESS_MIN_LINEAR_GAIN = 0.501;
+const LOUDNESS_MAX_LINEAR_GAIN = 1.585;
+const LOUDNESS_SILENCE_GATE_DB = -55;
+
+type SinkCapableElement = HTMLAudioElement & {
+  setSinkId?: (sinkId: string) => Promise<void>;
+};
+
+type SinkCapableAudioContext = AudioContext & {
+  setSinkId?: (sinkId: string) => Promise<void>;
+};
 
 function clampUnit(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -104,11 +120,24 @@ export class AudioEngine {
   // Web Audio API 采样级双音轨混音图（音频线程执行，免受 JS 卡顿与后台节流影响）
   private audioCtx: AudioContext | null = null;
   private mixBus: GainNode | null = null;
+  private eqNodes: BiquadFilterNode[] = [];
+  private loudnessGain: GainNode | null = null;
+  private loudnessAnalyser: AnalyserNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
   private deckNodes = new WeakMap<HTMLAudioElement, DeckAudioNodes>();
   private deckRampTrackers = new WeakMap<HTMLAudioElement, DeckRampTracker>();
   private webAudioFailed = false;
+
+  // 10 段均衡器、响度均衡、倍速与输出设备状态
+  private eqEnabled = false;
+  private eqBands: number[] = new Array<number>(EQ_BAND_FREQUENCIES.length).fill(0);
+  private loudnessNormEnabled = false;
+  private loudnessTimer: ReturnType<typeof setInterval> | null = null;
+  private loudnessTimeDomainBuf: Float32Array<ArrayBuffer> | null = null;
+  private loudnessSmoothedDb: number | null = null;
+  private playbackRate = 1;
+  private outputDeviceId = '';
 
   // 智能过渡（双音轨采样级混音 + 低频避让 + 实时尾奏监测）状态
   private smartTransitionEnabled = false;
@@ -147,6 +176,44 @@ export class AudioEngine {
         const mixBus = ctx.createGain();
         mixBus.gain.value = 1;
 
+        const eqNodes: BiquadFilterNode[] = [];
+        if (typeof ctx.createBiquadFilter === 'function') {
+          try {
+            for (let i = 0; i < EQ_BAND_FREQUENCIES.length; i++) {
+              const filter = ctx.createBiquadFilter();
+              if (i === 0) {
+                filter.type = 'lowshelf';
+              } else if (i === EQ_BAND_FREQUENCIES.length - 1) {
+                filter.type = 'highshelf';
+              } else {
+                filter.type = 'peaking';
+                if (filter.Q) {
+                  filter.Q.value = 1.4;
+                }
+              }
+              filter.frequency.value = EQ_BAND_FREQUENCIES[i];
+              filter.gain.value = this.eqEnabled ? (this.eqBands[i] ?? 0) : 0;
+              eqNodes.push(filter);
+            }
+          } catch {
+            eqNodes.length = 0;
+          }
+        }
+
+        const loudnessGain = ctx.createGain();
+        loudnessGain.gain.value = 1;
+
+        let loudnessAnalyser: AnalyserNode | null = null;
+        if (typeof ctx.createAnalyser === 'function') {
+          try {
+            loudnessAnalyser = ctx.createAnalyser();
+            loudnessAnalyser.fftSize = 1024;
+            loudnessAnalyser.smoothingTimeConstant = 0.4;
+          } catch {
+            loudnessAnalyser = null;
+          }
+        }
+
         const masterGain = ctx.createGain();
         masterGain.gain.value = this.targetVolume;
 
@@ -164,18 +231,39 @@ export class AudioEngine {
           }
         }
 
+        // 管线：mixBus → eqNodes[0..9] → loudnessGain → compressor → masterGain → destination
+        let cursor: AudioNode = mixBus;
+        for (const eq of eqNodes) {
+          cursor.connect(eq);
+          cursor = eq;
+        }
+        // 在 loudnessGain 之前采样总线 RMS，前馈计算补偿增益，避免反馈震荡且不受主音量滑块影响
+        if (loudnessAnalyser) {
+          cursor.connect(loudnessAnalyser);
+        }
+        cursor.connect(loudnessGain);
         if (compressor) {
-          mixBus.connect(compressor);
+          loudnessGain.connect(compressor);
           compressor.connect(masterGain);
         } else {
-          mixBus.connect(masterGain);
+          loudnessGain.connect(masterGain);
         }
         masterGain.connect(ctx.destination);
 
         this.audioCtx = ctx;
         this.mixBus = mixBus;
+        this.eqNodes = eqNodes;
+        this.loudnessGain = loudnessGain;
+        this.loudnessAnalyser = loudnessAnalyser;
         this.compressor = compressor;
         this.masterGain = masterGain;
+
+        if (this.outputDeviceId) {
+          const sinkCtx = ctx as SinkCapableAudioContext;
+          if (typeof sinkCtx.setSinkId === 'function') {
+            void sinkCtx.setSinkId(this.outputDeviceId).catch(() => {});
+          }
+        }
       } catch {
         this.webAudioFailed = true;
         return false;
@@ -433,6 +521,158 @@ export class AudioEngine {
       quietStreakMs: this.deckHasAudibleSignal ? this.tailQuietStreakMs : 0,
       silenceStreakMs: this.deckHasAudibleSignal ? this.tailSilenceStreakMs : 0
     });
+  }
+
+  private applySmoothParam(param: AudioParam, value: number, timeConstantSec: number): void {
+    if (!this.audioCtx) return;
+    const now = this.audioCtx.currentTime;
+    try {
+      param.cancelScheduledValues(now);
+      if (typeof param.setTargetAtTime === 'function' && this.audioCtx.state === 'running') {
+        param.setTargetAtTime(value, now, timeConstantSec);
+      } else {
+        param.setValueAtTime(value, now);
+      }
+    } catch {
+      param.value = value;
+    }
+  }
+
+  private applyDeckPlaybackRate(el: HTMLAudioElement | null): void {
+    if (!el) return;
+    try {
+      el.playbackRate = this.playbackRate;
+      if ('defaultPlaybackRate' in el) {
+        el.defaultPlaybackRate = this.playbackRate;
+      }
+    } catch {
+      // 忽略不支持倍速的环境
+    }
+  }
+
+  private stopLoudnessMonitor(resetGain = true): void {
+    if (this.loudnessTimer) {
+      clearInterval(this.loudnessTimer);
+      this.loudnessTimer = null;
+    }
+    this.loudnessSmoothedDb = null;
+    if (resetGain && this.loudnessGain && this.audioCtx && !this.webAudioFailed) {
+      this.applySmoothParam(this.loudnessGain.gain, 1, 0.08);
+    }
+  }
+
+  private startLoudnessMonitor(): void {
+    if (!this.loudnessNormEnabled || !this.isActivelyPlaying()) return;
+    if (this.loudnessTimer) return;
+    this.loudnessTimer = setInterval(() => {
+      this.pollLoudnessNormalization();
+    }, LOUDNESS_SAMPLE_INTERVAL_MS);
+  }
+
+  private pollLoudnessNormalization(): void {
+    if (
+      !this.loudnessNormEnabled ||
+      !this.isActivelyPlaying() ||
+      !this.loudnessGain ||
+      !this.audioCtx ||
+      this.webAudioFailed
+    ) {
+      this.stopLoudnessMonitor(true);
+      return;
+    }
+
+    const activeDeckAnalyser = this.audio ? (this.deckNodes.get(this.audio)?.analyser ?? null) : null;
+    const analyser = this.loudnessAnalyser ?? activeDeckAnalyser;
+    if (!analyser || typeof analyser.getFloatTimeDomainData !== 'function') return;
+
+    const fftSize = analyser.fftSize || 1024;
+    if (!this.loudnessTimeDomainBuf || this.loudnessTimeDomainBuf.length !== fftSize) {
+      this.loudnessTimeDomainBuf = new Float32Array(fftSize);
+    }
+    analyser.getFloatTimeDomainData(this.loudnessTimeDomainBuf);
+    const instantDb = computeRmsDb(this.loudnessTimeDomainBuf);
+
+    // 静默门限：忽略片头/空拍极低电平，防止把底噪拉高至 +4 dB
+    if (!Number.isFinite(instantDb) || instantDb <= LOUDNESS_SILENCE_GATE_DB) {
+      return;
+    }
+
+    this.loudnessSmoothedDb =
+      this.loudnessSmoothedDb === null
+        ? instantDb
+        : 0.25 * instantDb + 0.75 * this.loudnessSmoothedDb;
+
+    const deltaDb = Math.min(
+      LOUDNESS_MAX_GAIN_DB,
+      Math.max(LOUDNESS_MIN_GAIN_DB, LOUDNESS_TARGET_DBFS - this.loudnessSmoothedDb)
+    );
+    const linearGain = Math.min(
+      LOUDNESS_MAX_LINEAR_GAIN,
+      Math.max(LOUDNESS_MIN_LINEAR_GAIN, Math.pow(10, deltaDb / 20))
+    );
+    this.applySmoothParam(this.loudnessGain.gain, linearGain, 0.25);
+  }
+
+  setEq(enabled: boolean, bandsDb: readonly number[]): void {
+    this.eqEnabled = Boolean(enabled);
+    this.eqBands = sanitizeEqBands(bandsDb);
+    if (!this.audioCtx || this.webAudioFailed || this.eqNodes.length === 0) return;
+
+    for (let i = 0; i < this.eqNodes.length; i++) {
+      const targetDb = this.eqEnabled ? (this.eqBands[i] ?? 0) : 0;
+      this.applySmoothParam(this.eqNodes[i].gain, targetDb, 0.02);
+    }
+  }
+
+  setLoudnessNormalization(enabled: boolean): void {
+    this.loudnessNormEnabled = Boolean(enabled);
+    if (!this.loudnessNormEnabled) {
+      this.stopLoudnessMonitor(true);
+      return;
+    }
+    if (this.isActivelyPlaying()) {
+      this.startLoudnessMonitor();
+    }
+  }
+
+  setPlaybackRate(rate: number): void {
+    const clean = sanitizePlaybackRate(rate);
+    this.playbackRate = clean;
+    this.applyDeckPlaybackRate(this.audio);
+    this.applyDeckPlaybackRate(this.spareAudio);
+    this.applyDeckPlaybackRate(this.outgoingAudio);
+    this.syncMediaSessionPosition(true);
+  }
+
+  async setOutputDevice(deviceId: string): Promise<boolean> {
+    const cleanId = typeof deviceId === 'string' ? deviceId.trim() : '';
+    this.outputDeviceId = cleanId;
+    let applied = false;
+
+    const decks: Array<HTMLAudioElement | null> = [this.audio, this.spareAudio, this.outgoingAudio];
+    for (const deck of decks) {
+      const sinkDeck = deck as SinkCapableElement | null;
+      if (sinkDeck && typeof sinkDeck.setSinkId === 'function') {
+        try {
+          await sinkDeck.setSinkId(cleanId);
+          applied = true;
+        } catch {
+          // 忽略单个音轨设备切换失败
+        }
+      }
+    }
+
+    const sinkCtx = this.audioCtx as SinkCapableAudioContext | null;
+    if (sinkCtx && typeof sinkCtx.setSinkId === 'function') {
+      try {
+        await sinkCtx.setSinkId(cleanId);
+        applied = true;
+      } catch {
+        // 忽略 AudioContext setSinkId 不支持或设备不存在
+      }
+    }
+
+    return applied;
   }
 
   setFadeEnabled(enabled: boolean): void {
@@ -702,6 +942,13 @@ export class AudioEngine {
     if (this.hasWebAudioSupport()) {
       el.crossOrigin = 'anonymous';
     }
+    this.applyDeckPlaybackRate(el);
+    if (this.outputDeviceId) {
+      const sinkDeck = el as SinkCapableElement;
+      if (typeof sinkDeck.setSinkId === 'function') {
+        void sinkDeck.setSinkId(this.outputDeviceId).catch(() => {});
+      }
+    }
 
     el.addEventListener('timeupdate', () => {
       if (el !== this.audio || !this.hasActiveSource) return;
@@ -721,6 +968,10 @@ export class AudioEngine {
       this.recoveryAttempts = 0;
       this.pendingResumeSec = null;
       this.userPausedDuringRecovery = false;
+      this.applyDeckPlaybackRate(el);
+      if (this.loudnessNormEnabled) {
+        this.startLoudnessMonitor();
+      }
       this.setMediaSessionPlaybackState('playing');
       this.syncMediaSessionPosition(true);
       this.callbacks?.onPlaybackStarted?.();
@@ -729,6 +980,7 @@ export class AudioEngine {
       if (el !== this.audio || !this.hasActiveSource) return;
       this.isFadingOut = false;
       this.stopTailMonitor();
+      this.stopLoudnessMonitor(true);
       this.setMediaSessionPlaybackState('paused');
       this.syncMediaSessionPosition(true);
       this.callbacks?.onPlayingChange(false);
@@ -741,6 +993,7 @@ export class AudioEngine {
       }
       if (el !== this.audio || !this.hasActiveSource) return;
       this.stopTailMonitor();
+      this.stopLoudnessMonitor(true);
       this.callbacks?.onEnded();
     });
     el.addEventListener('error', async () => {
@@ -776,6 +1029,7 @@ export class AudioEngine {
         if (errSeq !== this.srcSeq || !this.hasActiveSource || el !== this.audio) return;
         if (freshUrl) {
           el.src = freshUrl;
+          this.applyDeckPlaybackRate(el);
           this.applyStartPosition(el, resumeSec, errSeq);
           if (!pausedBeforeRecovery && !this.userPausedDuringRecovery) {
             try {
@@ -911,6 +1165,7 @@ export class AudioEngine {
 
     this.ensureAudioGraph();
     this.stopTailMonitor();
+    this.stopLoudnessMonitor(true);
     this.resetTailTelemetry();
     this.cancelFade(false);
     this.stopAndRecycleOutgoing();
@@ -988,6 +1243,7 @@ export class AudioEngine {
     this.userPausedDuringRecovery = false;
     this.hasActiveSource = false;
     this.stopTailMonitor();
+    this.stopLoudnessMonitor(true);
     this.resetTailTelemetry();
     this.cancelFade(true);
     this.stopAndRecycleOutgoing();
@@ -1021,6 +1277,7 @@ export class AudioEngine {
     this.pendingResumeSec = null;
     this.userPausedDuringRecovery = false;
     this.stopTailMonitor();
+    this.stopLoudnessMonitor(true);
     this.resetTailTelemetry();
     this.clearPendingMetadataListener();
     this.cancelFade(false);
@@ -1030,6 +1287,7 @@ export class AudioEngine {
 
     this.ensureAudioGraph();
     this.audio.src = url;
+    this.applyDeckPlaybackRate(this.audio);
     if (options?.startTimeMs && Number.isFinite(options.startTimeMs) && options.startTimeMs > 0) {
       this.applyStartPosition(this.audio, options.startTimeMs / 1000, mySeq);
     }
@@ -1099,6 +1357,7 @@ export class AudioEngine {
     this.pendingResumeSec = null;
     this.userPausedDuringRecovery = false;
     this.stopTailMonitor();
+    this.stopLoudnessMonitor(true);
     this.resetTailTelemetry();
     this.clearPendingMetadataListener();
     this.cancelFade(false);
@@ -1112,6 +1371,7 @@ export class AudioEngine {
     if (!alreadyBuffered) {
       incoming.src = url;
     }
+    this.applyDeckPlaybackRate(incoming);
     if (options?.startTimeMs && Number.isFinite(options.startTimeMs) && options.startTimeMs > 0) {
       this.applyStartPosition(incoming, options.startTimeMs / 1000, mySeq);
     }
@@ -1316,6 +1576,7 @@ export class AudioEngine {
   pause(immediate = false): void {
     this.userPausedDuringRecovery = true;
     this.stopTailMonitor();
+    this.stopLoudnessMonitor(true);
     this.stopAndRecycleOutgoing();
     if (!immediate && this.fadeEnabled && this.audio && !this.audio.paused) {
       const currentGain = this.sampleDeckState(this.audio).gain;

@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { app, BrowserWindow, globalShortcut, nativeTheme, session, type Tray } from 'electron';
 import { IPC_CHANNELS } from '@shared/ipc-channels';
 import { sanitizeAppSettings } from '@shared/settings';
@@ -12,6 +13,7 @@ import type {
 import { registerIpcHandlers } from './ipc/register-handlers';
 import { NeteaseProvider } from './providers/netease/netease-provider';
 import { ProviderRegistry } from './providers/registry';
+import { AudioDiskCache } from './proxy/audio-cache';
 import { AudioProxyServer } from './proxy/audio-proxy';
 import { CredentialStore } from './storage/credential-store';
 import { sanitizeThemeMode, StateStore } from './storage/state-store';
@@ -47,7 +49,7 @@ let runtimeDesktopLyricsBounds: DesktopLyricsBounds | undefined;
 const QUIT_WATCHDOG_MS = 6000;
 const PROXY_STOP_TIMEOUT_MS = 2500;
 
-const audioProxy = new AudioProxyServer();
+let audioProxy: AudioProxyServer | null = null;
 
 function notifyMainDesktopLyricsSettings(patch: DesktopLyricsSettingsPatch): void {
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
@@ -200,9 +202,6 @@ if (!gotLock) {
   void app
     .whenReady()
     .then(async () => {
-      await audioProxy.start();
-      configureSessionSecurity(audioProxy.getPort());
-
       const credentialStore = new CredentialStore();
       const store = new StateStore();
       stateStore = store;
@@ -218,6 +217,14 @@ if (!gotLock) {
       runtimeDesktopLyricsLocked = initialSettings.desktopLyricsLocked;
       runtimeDesktopLyricsBounds = initialSettings.desktopLyricsBounds;
 
+      const audioCache = new AudioDiskCache(
+        path.join(app.getPath('userData'), 'audio-cache'),
+        initialSettings.audioCacheMaxMb * 1024 * 1024
+      );
+      audioProxy = new AudioProxyServer({ diskCache: audioCache });
+      await audioProxy.start();
+      configureSessionSecurity(audioProxy.getPort());
+
       const netease = new NeteaseProvider(credentialStore);
       const registry = new ProviderRegistry(netease);
 
@@ -226,6 +233,7 @@ if (!gotLock) {
         getDesktopLyricsWindow: () => desktopLyrics.getWindow(),
         registry,
         audioProxy,
+        audioCache,
         stateStore: store,
         onSystemSettingsChanged: (payload) => {
           runtimeCloseAction = payload.closeAction;
@@ -355,7 +363,7 @@ if (!gotLock) {
       audioProxyStopped = true;
       const timeout = new Promise<void>((resolve) => setTimeout(resolve, PROXY_STOP_TIMEOUT_MS));
       void Promise.race([
-        audioProxy.stop().catch((err) => {
+        (audioProxy?.stop() ?? Promise.resolve()).catch((err) => {
           console.error('[qianli] audioProxy stop failed:', err);
         }),
         timeout

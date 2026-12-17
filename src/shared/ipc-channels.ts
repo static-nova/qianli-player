@@ -2,6 +2,7 @@ import type {
   AlbumDetailData,
   AppResult,
   ArtistDetailData,
+  AudioCacheStats,
   AudioQuality,
   AuthStatus,
   CloudTracksPage,
@@ -74,6 +75,10 @@ export const IPC_CHANNELS = {
   STATE_SAVE: 'state:save',
   STATE_SAVE_SYNC: 'state:save-sync',
   TRAY_UPDATE_STATE: 'tray:update-state',
+
+  CACHE_GET_STATS: 'cache:get-stats',
+  CACHE_CLEAR: 'cache:clear',
+  CACHE_SET_MAX_MB: 'cache:set-max-mb',
 
   DESKTOP_LYRICS_SET_OPEN: 'desktop-lyrics:set-open',
   DESKTOP_LYRICS_SET_LOCKED: 'desktop-lyrics:set-locked',
@@ -159,4 +164,8 @@ export interface QianliAPI {
   sendDesktopLyricsCommand?(cmd: DesktopLyricsCommand): void;
   moveDesktopLyricsBy?(dx: number, dy: number): void;
   onDesktopLyricsSettingsChanged?(cb: (patch: DesktopLyricsSettingsPatch) => void): () => void;
+
+  getCacheStats?(): Promise<AppResult<AudioCacheStats>>;
+  clearAudioCache?(): Promise<AppResult<boolean>>;
+  setAudioCacheMaxMb?(maxMb: number): Promise<AppResult<AudioCacheStats>>;
 }

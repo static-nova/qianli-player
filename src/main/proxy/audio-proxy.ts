@@ -1,12 +1,15 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
+import type { AudioDiskCache, CacheRecord, CacheWriteSession } from './audio-cache';
 
 interface StreamEntry {
   targetUrl: string;
   headers: Record<string, string>;
   expiresAt: number;
+  cacheKey?: string;
 }
 
 export interface AudioProxyOptions {
@@ -15,6 +18,7 @@ export interface AudioProxyOptions {
   connectTimeoutMs?: number;
   idleTimeoutMs?: number;
   maxTokens?: number;
+  diskCache?: AudioDiskCache;
 }
 
 const DEFAULT_TTL_MS = 30 * 60 * 1000;
@@ -23,6 +27,92 @@ const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 const DEFAULT_IDLE_TIMEOUT_MS = 20_000;
 const MAX_REDIRECT_HOPS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+type ByteRangeParseResult =
+  | { kind: 'none' }
+  | { kind: 'ok'; start: number; end: number }
+  | { kind: 'unsatisfiable' };
+
+function parseSingleByteRange(rangeHeader: string | undefined, totalSize: number): ByteRangeParseResult {
+  if (!rangeHeader) return { kind: 'none' };
+  const trimmed = rangeHeader.trim();
+  if (!trimmed.toLowerCase().startsWith('bytes=')) {
+    return { kind: 'none' };
+  }
+  const m = /^bytes=(\d*)-(\d*)$/i.exec(trimmed);
+  if (!m) return { kind: 'unsatisfiable' };
+  const startStr = m[1];
+  const endStr = m[2];
+  if (!startStr && !endStr) return { kind: 'unsatisfiable' };
+  if (totalSize <= 0) return { kind: 'unsatisfiable' };
+
+  if (!startStr) {
+    const suffix = Number(endStr);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return { kind: 'unsatisfiable' };
+    const start = Math.max(0, totalSize - suffix);
+    return { kind: 'ok', start, end: totalSize - 1 };
+  }
+
+  const start = Number(startStr);
+  const end = endStr ? Number(endStr) : totalSize - 1;
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start < 0 ||
+    start >= totalSize ||
+    end < start
+  ) {
+    return { kind: 'unsatisfiable' };
+  }
+  return { kind: 'ok', start, end: Math.min(end, totalSize - 1) };
+}
+
+/** 仅允许完整响应（200 OK 或覆盖完整文件 0-(total-1)/total 的 206）且无 content-encoding 写入磁盘缓存。 */
+function resolveCacheableExpectedSize(
+  upstream: Response,
+  hasContentEncoding: boolean
+): number | null | false {
+  if (hasContentEncoding) return false;
+
+  const rawLength = upstream.headers.get('content-length');
+  let parsedLength: number | null = null;
+  if (rawLength !== null) {
+    const trimmed = rawLength.trim();
+    if (!/^\d+$/.test(trimmed)) return false;
+    const n = Number(trimmed);
+    if (!Number.isSafeInteger(n) || n <= 0) return false;
+    parsedLength = n;
+  }
+
+  if (upstream.status === 200) {
+    return parsedLength;
+  }
+
+  if (upstream.status === 206) {
+    const contentRange = upstream.headers.get('content-range')?.trim() ?? '';
+    const m = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(contentRange);
+    if (!m) return false;
+    const start = Number(m[1]);
+    const end = Number(m[2]);
+    const total = Number(m[3]);
+    if (
+      !Number.isSafeInteger(start) ||
+      !Number.isSafeInteger(end) ||
+      !Number.isSafeInteger(total) ||
+      total <= 0 ||
+      start !== 0 ||
+      end !== total - 1
+    ) {
+      return false;
+    }
+    if (parsedLength !== null && parsedLength !== total) {
+      return false;
+    }
+    return total;
+  }
+
+  return false;
+}
 
 function classifyIpv4(octets: [number, number, number, number]): 'loopback' | 'blocked' | 'public' {
   const [a, b] = octets;
@@ -88,12 +178,14 @@ export class AudioProxyServer {
   private readonly connectTimeoutMs: number;
   private readonly idleTimeoutMs: number;
   private readonly maxTokens: number;
+  private readonly diskCache?: AudioDiskCache;
 
   constructor(options: AudioProxyOptions = {}) {
     this.allowLoopbackUpstream = Boolean(options.allowLoopbackUpstream);
     this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
     this.maxTokens = Math.max(1, options.maxTokens ?? DEFAULT_MAX_TOKENS);
+    this.diskCache = options.diskCache;
   }
 
   async start(): Promise<number> {
@@ -153,7 +245,8 @@ export class AudioProxyServer {
   registerStream(
     targetUrl: string,
     headers: Record<string, string> = {},
-    ttlMs: number = DEFAULT_TTL_MS
+    ttlMs: number = DEFAULT_TTL_MS,
+    options?: { cacheKey?: string }
   ): { streamUrl: string; expiresAt: number } {
     if (!this.port) throw new Error('AudioProxyServer is not started');
     if (!Number.isFinite(ttlMs)) {
@@ -171,7 +264,13 @@ export class AudioProxyServer {
 
     const token = crypto.randomBytes(24).toString('base64url');
     const expiresAt = Date.now() + ttlMs;
-    this.tokens.set(token, { targetUrl: parsedUrl.toString(), headers, expiresAt });
+    const cacheKey = options?.cacheKey?.trim() || undefined;
+    this.tokens.set(token, {
+      targetUrl: parsedUrl.toString(),
+      headers,
+      expiresAt,
+      ...(cacheKey ? { cacheKey } : {})
+    });
     return {
       streamUrl: `http://127.0.0.1:${this.port}/stream/${token}`,
       expiresAt
@@ -227,6 +326,69 @@ export class AudioProxyServer {
     throw new Error('Too many upstream redirects');
   }
 
+  private serveCachedFile(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    record: CacheRecord
+  ): void {
+    const isHead = req.method === 'HEAD';
+    const rangeResult = parseSingleByteRange(
+      typeof req.headers.range === 'string' ? req.headers.range : undefined,
+      record.size
+    );
+
+    if (rangeResult.kind === 'unsatisfiable') {
+      res.writeHead(416, {
+        'Cache-Control': 'no-store',
+        'Accept-Ranges': 'bytes',
+        'Content-Range': `bytes */${record.size}`
+      });
+      res.end();
+      return;
+    }
+
+    let start = 0;
+    let end = record.size - 1;
+    let status = 200;
+    const headers: Record<string, string> = {
+      'Cache-Control': 'no-store',
+      'Accept-Ranges': 'bytes',
+      'Content-Type': record.contentType
+    };
+
+    if (rangeResult.kind === 'ok') {
+      status = 206;
+      start = rangeResult.start;
+      end = rangeResult.end;
+      headers['Content-Range'] = `bytes ${start}-${end}/${record.size}`;
+      headers['Content-Length'] = String(end - start + 1);
+    } else {
+      headers['Content-Length'] = String(record.size);
+    }
+
+    res.writeHead(status, headers);
+    if (isHead) {
+      res.end();
+      return;
+    }
+
+    const fileStream = fs.createReadStream(record.filePath, { start, end });
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        fileStream.destroy();
+      }
+    });
+    res.on('error', () => {
+      fileStream.destroy();
+    });
+    fileStream.on('error', () => {
+      if (!res.destroyed) {
+        res.destroy();
+      }
+    });
+    fileStream.pipe(res);
+  }
+
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405, {
@@ -254,6 +416,15 @@ export class AudioProxyServer {
       return;
     }
 
+    // 磁盘缓存命中：直接本地文件切片响应，零上游请求
+    if (this.diskCache && entry.cacheKey) {
+      const cached = this.diskCache.get(entry.cacheKey);
+      if (cached) {
+        this.serveCachedFile(req, res, cached);
+        return;
+      }
+    }
+
     const forwardHeaders: Record<string, string> = {
       'User-Agent':
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
@@ -271,6 +442,17 @@ export class AudioProxyServer {
 
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
     let nodeStream: Readable | null = null;
+    let cacheTee: Transform | null = null;
+    let writeSession: CacheWriteSession | null = null;
+    let streamEndedCleanly = false;
+    let abortedOrErrored = false;
+
+    const abortCacheSession = () => {
+      if (!writeSession) return;
+      const session = writeSession;
+      writeSession = null;
+      void session.abort();
+    };
 
     const clearTimers = () => {
       if (connectTimer) {
@@ -283,17 +465,23 @@ export class AudioProxyServer {
       }
     };
 
-    // 使用 res.close 且判断 !res.writableEnded，避免 GET 请求读取完毕时误中止上游流
+    // 使用 res.close 且判断 !res.writableEnded && !streamEndedCleanly，避免读取完毕或提交落盘阶段误中止
     res.on('close', () => {
       clearTimers();
-      if (!res.writableEnded) {
+      if (!res.writableEnded && !streamEndedCleanly) {
+        abortedOrErrored = true;
+        abortCacheSession();
         controller.abort();
+        cacheTee?.destroy();
         nodeStream?.destroy();
       }
     });
     res.on('error', () => {
       clearTimers();
+      abortedOrErrored = true;
+      abortCacheSession();
       controller.abort();
+      cacheTee?.destroy();
       nodeStream?.destroy();
     });
 
@@ -335,12 +523,25 @@ export class AudioProxyServer {
         return;
       }
 
+      const expectedCacheSize =
+        this.diskCache && entry.cacheKey
+          ? resolveCacheableExpectedSize(upstream, hasContentEncoding)
+          : false;
+      if (expectedCacheSize !== false && this.diskCache && entry.cacheKey) {
+        writeSession = this.diskCache.createWriteSession(
+          entry.cacheKey,
+          upstream.headers.get('content-type') || 'application/octet-stream'
+        );
+      }
+
       const stream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
       nodeStream = stream;
 
       const resetIdleTimer = () => {
         if (idleTimer) clearTimeout(idleTimer);
         idleTimer = setTimeout(() => {
+          abortedOrErrored = true;
+          abortCacheSession();
           controller.abort();
           stream.destroy(new Error('Upstream audio stream stalled'));
         }, this.idleTimeoutMs);
@@ -348,20 +549,81 @@ export class AudioProxyServer {
       };
 
       resetIdleTimer();
-      stream.on('data', resetIdleTimer);
-      stream.on('end', clearTimers);
+      stream.on('data', () => {
+        resetIdleTimer();
+      });
       stream.on('close', clearTimers);
       stream.on('error', () => {
+        abortedOrErrored = true;
         clearTimers();
+        abortCacheSession();
+        cacheTee?.destroy();
         // 已发送响应头后的流中断必须销毁连接，防止 res.end() 伪造正常 EOF 误触发 <audio> ended
         if (!res.destroyed) {
           res.destroy();
         }
       });
 
-      stream.pipe(res);
+      if (writeSession) {
+        // 尾块落盘屏障：仅暂存最后一片直至 commit 原子 rename 完成再推送收尾，
+        // 既保持流式首帧零阻塞，又保证客户端收到最后一字节时磁盘缓存已 100% 可命中
+        let pendingChunk: Buffer | null = null;
+        const tee = new Transform({
+          transform(chunk, _encoding, callback) {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            if (buf.length === 0) {
+              callback();
+              return;
+            }
+            if (writeSession && !abortedOrErrored) {
+              writeSession.write(buf);
+            }
+            if (pendingChunk) {
+              this.push(pendingChunk);
+            }
+            pendingChunk = buf;
+            callback();
+          },
+          flush(callback) {
+            clearTimers();
+            streamEndedCleanly = true;
+            const session = writeSession;
+            writeSession = null;
+            const finish = () => {
+              if (pendingChunk && !res.destroyed) {
+                this.push(pendingChunk);
+              }
+              pendingChunk = null;
+              callback();
+            };
+            if (!abortedOrErrored && session) {
+              void session
+                .commit(expectedCacheSize === false ? null : expectedCacheSize)
+                .catch(() => {})
+                .finally(finish);
+            } else {
+              finish();
+            }
+          }
+        });
+        tee.on('error', () => {
+          abortedOrErrored = true;
+          clearTimers();
+          abortCacheSession();
+          if (!res.destroyed) {
+            res.destroy();
+          }
+        });
+        cacheTee = tee;
+        stream.pipe(tee).pipe(res);
+      } else {
+        stream.on('end', clearTimers);
+        stream.pipe(res);
+      }
     } catch {
+      abortedOrErrored = true;
       clearTimers();
+      abortCacheSession();
       if (!res.headersSent) {
         res.writeHead(502, { 'Cache-Control': 'no-store' });
         res.end('Upstream audio error');

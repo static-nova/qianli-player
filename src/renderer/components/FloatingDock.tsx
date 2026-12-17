@@ -13,6 +13,7 @@ import { useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useActiveQueue } from '@renderer/stores/use-active-queue';
 import { useUiStore } from '@renderer/stores/ui-store';
+import { AudioEffectsPopover } from './AudioEffectsPopover';
 import { CollectPlaylistButton } from './CollectPlaylistButton';
 import { CrossfadeImage } from './CrossfadeImage';
 import { QualityPicker } from './QualityPicker';
@@ -580,11 +581,13 @@ export function FloatingDock() {
               )}
             </button>
 
+            <AudioEffectsPopover isDark={isDark} />
+
             <VolumeSlider
               volume={volume}
               isDark={isDark}
               onChange={setVolume}
-              className="w-[72px] lg:w-[90px] xl:w-[110px]"
+              className="w-[64px] lg:w-[86px] xl:w-[106px]"
             />
 
             <button

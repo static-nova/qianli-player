@@ -62,6 +62,7 @@ interface PlayerStore {
   consecutiveFailures: number;
   shuffleOrder: number[];
   playHistory: string[];
+  sleepTimerEndAt: number | null;
 
   init(): Promise<void>;
   playTrack(
@@ -86,6 +87,7 @@ interface PlayerStore {
   setVolume(volume: number): void;
   setAudioQuality(quality: AudioQuality): Promise<void>;
   cyclePlayMode(): void;
+  setSleepTimer(minutes: number | null): void;
   flushPersist(): void;
 }
 
@@ -216,6 +218,23 @@ let scrobbledForSeq = -1;
 let scrobbleTrackSeq = -1;
 let scrobbleAccumulatedMs = 0;
 let scrobbleLastTimeMs: number | null = null;
+let sleepTimerHandle: ReturnType<typeof setTimeout> | null = null;
+
+function clearSleepTimerHandle() {
+  if (sleepTimerHandle) {
+    clearTimeout(sleepTimerHandle);
+    sleepTimerHandle = null;
+  }
+}
+
+function syncAudioEngineSettings(settings: typeof DEFAULT_APP_SETTINGS) {
+  audioEngine.setFadeEnabled(settings.audioFade);
+  audioEngine.setSmartTransitionEnabled(settings.smartTransition);
+  audioEngine.setEq(settings.eqEnabled, settings.eqBands);
+  audioEngine.setLoudnessNormalization(settings.loudnessNormalization);
+  audioEngine.setPlaybackRate(settings.playbackRate);
+  void audioEngine.setOutputDevice(settings.audioOutputDeviceId);
+}
 
 function resetScrobbleCounter(seq: number) {
   scrobbleTrackSeq = seq;
@@ -835,6 +854,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     consecutiveFailures: 0,
     shuffleOrder: [],
     playHistory: [],
+    sleepTimerEndAt: null,
 
     async init() {
       audioEngine.init({
@@ -973,8 +993,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           const fallbackTheme = saved.theme ?? 'dark';
           const restoredSettings = sanitizeAppSettings(saved.settings, fallbackTheme);
           useUiStore.getState().hydrateSettings(restoredSettings, fallbackTheme);
-          audioEngine.setFadeEnabled(restoredSettings.audioFade);
-          audioEngine.setSmartTransitionEnabled(restoredSettings.smartTransition);
+          syncAudioEngineSettings(restoredSettings);
 
           const savedQueue = Array.isArray(saved.queue)
             ? saved.queue.filter((t) => t && t.provider === 'netease')
@@ -1040,17 +1059,15 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
             autoPlayStartMs = restoredTimeMs;
           }
         } else {
-          audioEngine.setFadeEnabled(DEFAULT_APP_SETTINGS.audioFade);
-          audioEngine.setSmartTransitionEnabled(DEFAULT_APP_SETTINGS.smartTransition);
+          syncAudioEngineSettings(DEFAULT_APP_SETTINGS);
           audioEngine.setVolume(get().volume);
         }
       } catch {
-        audioEngine.setFadeEnabled(DEFAULT_APP_SETTINGS.audioFade);
-        audioEngine.setSmartTransitionEnabled(DEFAULT_APP_SETTINGS.smartTransition);
+        syncAudioEngineSettings(DEFAULT_APP_SETTINGS);
         audioEngine.setVolume(get().volume);
       }
 
-      // 主题与设置变更后同步淡入淡出、智能过渡及防抖持久化，保持 ui-store 与 player-store 解耦
+      // 主题与设置变更后同步淡入淡出、智能过渡、音效工具及防抖持久化，保持 ui-store 与 player-store 解耦
       unsubTheme?.();
       unsubTheme = useUiStore.subscribe((state, prevState) => {
         if (state.settings.audioFade !== prevState.settings.audioFade) {
@@ -1061,6 +1078,26 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           if (!state.settings.smartTransition) {
             invalidatePreload();
             set({ isTransitioning: false });
+          }
+        }
+        if (
+          state.settings.eqEnabled !== prevState.settings.eqEnabled ||
+          state.settings.eqBands !== prevState.settings.eqBands
+        ) {
+          audioEngine.setEq(state.settings.eqEnabled, state.settings.eqBands);
+        }
+        if (state.settings.loudnessNormalization !== prevState.settings.loudnessNormalization) {
+          audioEngine.setLoudnessNormalization(state.settings.loudnessNormalization);
+        }
+        if (state.settings.playbackRate !== prevState.settings.playbackRate) {
+          audioEngine.setPlaybackRate(state.settings.playbackRate);
+        }
+        if (state.settings.audioOutputDeviceId !== prevState.settings.audioOutputDeviceId) {
+          void audioEngine.setOutputDevice(state.settings.audioOutputDeviceId);
+        }
+        if (state.settings.audioCacheMaxMb !== prevState.settings.audioCacheMaxMb) {
+          if (typeof window !== 'undefined') {
+            void window.qianliAPI?.setAudioCacheMaxMb?.(state.settings.audioCacheMaxMb);
           }
         }
         if (state.theme !== prevState.theme || state.settings !== prevState.settings) {
@@ -1595,6 +1632,31 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       });
       schedulePersist();
       useUiStore.getState().showToast(`播放模式：${labels[next]}`);
+    },
+
+    setSleepTimer(minutes) {
+      clearSleepTimerHandle();
+      if (minutes === null || !Number.isFinite(minutes) || minutes <= 0) {
+        const hadTimer = get().sleepTimerEndAt !== null;
+        if (hadTimer) {
+          set({ sleepTimerEndAt: null });
+          useUiStore.getState().showToast('已关闭睡眠定时');
+        }
+        return;
+      }
+
+      const clampedMinutes = Math.min(480, Math.max(1, Math.round(minutes)));
+      const durationMs = clampedMinutes * 60_000;
+      const endAt = Date.now() + durationMs;
+      set({ sleepTimerEndAt: endAt });
+      useUiStore.getState().showToast(`睡眠定时已开启 · ${clampedMinutes} 分钟后暂停`);
+
+      sleepTimerHandle = setTimeout(() => {
+        sleepTimerHandle = null;
+        set({ sleepTimerEndAt: null, isPlaying: false });
+        audioEngine.pause();
+        useUiStore.getState().showToast('睡眠定时已到，已暂停播放');
+      }, durationMs);
     },
 
     flushPersist() {

@@ -530,6 +530,7 @@ describe('AudioEngine dual-deck crossfade', () => {
         const node = {
           type: 'lowshelf',
           frequency: { value: 150 },
+          Q: { value: 1 },
           gain: createMockParam(0),
           connect: vi.fn()
         };
@@ -576,8 +577,8 @@ describe('AudioEngine dual-deck crossfade', () => {
 
     // 第一次手动切歌 holdForCrossfade：立即触发预压低曲线
     expect(engine.holdForCrossfade()).toBe(true);
-    const deckAGain = createdGains[2]; // [0]=mixBus, [1]=masterGain, [2]=deckA gain
-    const masterGain = createdGains[1];
+    const deckAGain = createdGains[3]; // [0]=mixBus, [1]=loudnessGain, [2]=masterGain, [3]=deckA gain
+    const masterGain = createdGains[2];
     expect(deckAGain.gain.setValueCurveAtTime).toHaveBeenCalled();
 
     // 在新曲尚未加载完成时快速二次切歌：仍保持旧音轨继续发声不硬切
@@ -589,7 +590,7 @@ describe('AudioEngine dual-deck crossfade', () => {
       durationMs: 1_000,
       mode: 'manual'
     });
-    const deckBGain = createdGains[3];
+    const deckBGain = createdGains[4];
     expect(deckBGain.gain.setValueCurveAtTime).toHaveBeenCalled();
     expect(createdFilters.some((f) => f.gain.setValueCurveAtTime.mock.calls.length > 0)).toBe(true);
 

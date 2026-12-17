@@ -1,6 +1,10 @@
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import zlib from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AudioDiskCache } from '@main/proxy/audio-cache';
 import { AudioProxyServer } from '@main/proxy/audio-proxy';
 
 describe('AudioProxyServer', () => {
@@ -241,5 +245,152 @@ describe('AudioProxyServer', () => {
     expect(() => proxy.registerStream(upstreamUrl, undefined, Number.NaN)).toThrow('Invalid stream TTL');
     expect(() => proxy.registerStream(upstreamUrl, undefined, Number.POSITIVE_INFINITY)).toThrow('Invalid stream TTL');
     expect(() => proxy.registerStream(upstreamUrl, undefined, Number.NEGATIVE_INFINITY)).toThrow('Invalid stream TTL');
+  });
+
+  it('集成 AudioDiskCache：200 OK 与完整 206 落盘后二次任意 Range/HEAD 命中零上游请求，416 边界正确，部分 206/断流/gzip 绝不污染缓存', async () => {
+    const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qianli-proxy-cache-'));
+    let upstreamHits = 0;
+    const hitServer = http.createServer((req, res) => {
+      upstreamHits += 1;
+
+      if (req.url === '/mid-error') {
+        res.writeHead(200, {
+          'Content-Type': 'audio/mpeg',
+          'Content-Length': '100'
+        });
+        res.write(Buffer.from('HALF_DATA'));
+        setTimeout(() => {
+          res.socket?.destroy();
+        }, 15);
+        return;
+      }
+
+      if (req.url === '/gzip') {
+        const compressed = zlib.gzipSync(payload);
+        res.writeHead(200, {
+          'Content-Type': 'audio/mpeg',
+          'Content-Encoding': 'gzip',
+          'Content-Length': String(compressed.length)
+        });
+        res.end(compressed);
+        return;
+      }
+
+      const range = req.headers.range;
+      if (range) {
+        const m = /bytes=(\d+)-(\d*)/.exec(range);
+        const start = m ? Number(m[1]) : 0;
+        const end = m && m[2] ? Number(m[2]) : payload.length - 1;
+        const chunk = payload.subarray(start, end + 1);
+        res.writeHead(206, {
+          'Content-Type': 'audio/mpeg',
+          'Content-Range': `bytes ${start}-${end}/${payload.length}`,
+          'Content-Length': String(chunk.length),
+          'Accept-Ranges': 'bytes'
+        });
+        res.end(chunk);
+        return;
+      }
+
+      res.writeHead(200, {
+        'Content-Type': 'audio/mpeg',
+        'Content-Length': String(payload.length),
+        'Accept-Ranges': 'bytes'
+      });
+      res.end(payload);
+    });
+
+    await new Promise<void>((resolve) => hitServer.listen(0, '127.0.0.1', resolve));
+    const hitAddr = hitServer.address();
+    if (!hitAddr || typeof hitAddr === 'string') throw new Error('no hitServer addr');
+    const hitBase = `http://127.0.0.1:${hitAddr.port}`;
+
+    const diskCache = new AudioDiskCache(cacheDir, 1024 * 1024);
+    const cachedProxy = new AudioProxyServer({
+      allowLoopbackUpstream: true,
+      diskCache,
+      idleTimeoutMs: 200
+    });
+    await cachedProxy.start();
+
+    try {
+      // 1) 首次 200 OK 写入缓存
+      const s200 = cachedProxy.registerStream(`${hitBase}/song.mp3`, {}, 60_000, {
+        cacheKey: 'netease:1001:exhigh'
+      });
+      const r1 = await fetch(s200.streamUrl);
+      expect(r1.status).toBe(200);
+      expect(await r1.text()).toBe(payload.toString());
+      expect(upstreamHits).toBe(1);
+
+      // 2) 二次请求任意 Range、HEAD 与越界 Range 均直接命中磁盘缓存，上游命中次数保持 1（新增 0 次）
+      const rRange = await fetch(s200.streamUrl, { headers: { Range: 'bytes=10-29' } });
+      expect(rRange.status).toBe(206);
+      expect(rRange.headers.get('content-range')).toBe(`bytes 10-29/${payload.length}`);
+      expect(rRange.headers.get('content-length')).toBe('20');
+      expect(rRange.headers.get('accept-ranges')).toBe('bytes');
+      expect(rRange.headers.get('cache-control')).toBe('no-store');
+      expect(await rRange.text()).toBe(payload.subarray(10, 30).toString());
+
+      const rHead = await fetch(s200.streamUrl, { method: 'HEAD' });
+      expect(rHead.status).toBe(200);
+      expect(rHead.headers.get('content-length')).toBe(String(payload.length));
+      expect(await rHead.text()).toBe('');
+
+      const r416 = await fetch(s200.streamUrl, { headers: { Range: 'bytes=999-1024' } });
+      expect(r416.status).toBe(416);
+      expect(r416.headers.get('content-range')).toBe(`bytes */${payload.length}`);
+      expect(upstreamHits).toBe(1);
+
+      // 3) Chromium 首包常见 `Range: bytes=0-` 返回完整区间 `206 bytes 0-(N-1)/N` 也可安全落盘
+      const sFull206 = cachedProxy.registerStream(`${hitBase}/song2.mp3`, {}, 60_000, {
+        cacheKey: 'netease:1002:lossless'
+      });
+      const rFull206 = await fetch(sFull206.streamUrl, { headers: { Range: 'bytes=0-' } });
+      expect(rFull206.status).toBe(206);
+      expect(await rFull206.text()).toBe(payload.toString());
+      expect(upstreamHits).toBe(2);
+
+      const rFull206Hit = await fetch(sFull206.streamUrl, { headers: { Range: 'bytes=5-9' } });
+      expect(rFull206Hit.status).toBe(206);
+      expect(await rFull206Hit.text()).toBe('56789');
+      expect(upstreamHits).toBe(2);
+
+      // 4) 部分区间 206（如 bytes=4-15）绝不写入正式缓存
+      const sPartial = cachedProxy.registerStream(`${hitBase}/song3.mp3`, {}, 60_000, {
+        cacheKey: 'netease:1003:exhigh'
+      });
+      const rPartial = await fetch(sPartial.streamUrl, { headers: { Range: 'bytes=4-15' } });
+      expect(rPartial.status).toBe(206);
+      expect(await rPartial.text()).toBe(payload.subarray(4, 16).toString());
+      expect(diskCache.get('netease:1003:exhigh')).toBeNull();
+
+      // 5) 上游中途断流与带 content-encoding 的响应绝不写入正式缓存
+      const sErr = cachedProxy.registerStream(`${hitBase}/mid-error`, {}, 60_000, {
+        cacheKey: 'netease:1004:exhigh'
+      });
+      await new Promise<void>((resolve) => {
+        const req = http.get(sErr.streamUrl, (res) => {
+          res.on('data', () => {});
+          res.on('close', () => resolve());
+          res.on('error', () => resolve());
+        });
+        req.on('error', () => resolve());
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(diskCache.get('netease:1004:exhigh')).toBeNull();
+
+      const sGzip = cachedProxy.registerStream(`${hitBase}/gzip`, {}, 60_000, {
+        cacheKey: 'netease:1005:exhigh'
+      });
+      const rGzip = await fetch(sGzip.streamUrl);
+      expect(rGzip.status).toBe(200);
+      await rGzip.text();
+      expect(diskCache.get('netease:1005:exhigh')).toBeNull();
+    } finally {
+      await cachedProxy.stop();
+      await new Promise<void>((resolve) => hitServer.close(() => resolve()));
+      fs.rmSync(cacheDir, { recursive: true, force: true });
+    }
   });
 });

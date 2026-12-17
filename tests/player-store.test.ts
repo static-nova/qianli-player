@@ -15,6 +15,13 @@ import { useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { AudioEngine, audioEngine } from '@renderer/audio/audio-engine';
+import {
+  EQ_BAND_FREQUENCIES,
+  EQ_PRESETS,
+  sanitizeEqBands,
+  sanitizeEqPreset,
+  sanitizePlaybackRate
+} from '@shared/audio-eq';
 import { DEFAULT_APP_SETTINGS } from '@shared/settings';
 import type { QianliAPI } from '@shared/ipc-channels';
 import type { PersistedPlayerState, UnifiedTrack } from '@shared/types';
@@ -1624,5 +1631,265 @@ describe('player-store & audio-engine', () => {
       loadSpy.mockRestore();
       clearSpy.mockRestore();
     }
+  });
+
+  it('audio-eq.ts 参数校验与钳制正确覆盖 10 段频率、6 档预设与倍速范围', () => {
+    expect(EQ_BAND_FREQUENCIES).toEqual([31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]);
+    expect(EQ_PRESETS.map((p) => p.id)).toEqual(['flat', 'pop', 'rock', 'vocal', 'bass', 'classical']);
+    for (const preset of EQ_PRESETS) {
+      expect(preset.bands).toHaveLength(10);
+    }
+
+    expect(sanitizeEqBands(null)).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    expect(sanitizeEqBands([15.67, -20, 1.26, Number.NaN, 'x', -0])).toEqual([
+      12, -12, 1.3, 0, 0, 0, 0, 0, 0, 0
+    ]);
+    expect(sanitizeEqPreset('rock')).toBe('rock');
+    expect(sanitizeEqPreset('custom')).toBe('custom');
+    expect(sanitizeEqPreset('unknown-preset')).toBe('flat');
+
+    expect(sanitizePlaybackRate(1.25)).toBe(1.25);
+    expect(sanitizePlaybackRate(0.1)).toBe(0.5);
+    expect(sanitizePlaybackRate(5)).toBe(2);
+    expect(sanitizePlaybackRate('fast')).toBe(1);
+  });
+
+  it('睡眠定时到点平滑暂停并提示，取消或重置定时器不泄漏', async () => {
+    vi.useFakeTimers();
+    const mockApi = createMockQianliAPI();
+    vi.stubGlobal('window', { qianliAPI: mockApi });
+    const pauseSpy = vi.spyOn(audioEngine, 'pause').mockImplementation(() => {});
+
+    try {
+      usePlayerStore.setState({ isPlaying: true, sleepTimerEndAt: null });
+
+      // 设 15 分钟后取消：到达 15 分钟时不应触发暂停
+      usePlayerStore.getState().setSleepTimer(15);
+      expect(usePlayerStore.getState().sleepTimerEndAt).not.toBeNull();
+      usePlayerStore.getState().setSleepTimer(null);
+      expect(usePlayerStore.getState().sleepTimerEndAt).toBeNull();
+      await vi.advanceTimersByTimeAsync(16 * 60_000);
+      expect(pauseSpy).not.toHaveBeenCalled();
+
+      // 重置为 15 分钟后再改为 30 分钟：仅在第 30 分钟触发一次暂停
+      usePlayerStore.getState().setSleepTimer(15);
+      usePlayerStore.getState().setSleepTimer(30);
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      expect(pauseSpy).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(pauseSpy).toHaveBeenCalledTimes(1);
+      expect(usePlayerStore.getState().sleepTimerEndAt).toBeNull();
+      expect(useUiStore.getState().toast?.message).toContain('睡眠定时');
+    } finally {
+      usePlayerStore.getState().setSleepTimer(null);
+      pauseSpy.mockRestore();
+    }
+  });
+
+  it('init() 与 ui-store.settings 变更自动同步 EQ、响度均衡、倍速、输出设备及磁盘缓存上限', async () => {
+    const setAudioCacheMaxMb = vi.fn(async (maxMb: number) => ({
+      ok: true,
+      data: { bytes: 0, files: 0, maxBytes: maxMb * 1024 * 1024 }
+    }));
+    const saved: PersistedPlayerState = {
+      queue: [],
+      currentIndex: -1,
+      playMode: 'list',
+      volume: 0.7,
+      theme: 'dark',
+      settings: {
+        ...DEFAULT_APP_SETTINGS,
+        eqEnabled: true,
+        eqPreset: 'bass',
+        eqBands: [6, 5, 3.5, 1.5, 0, 0, 0, 0.5, 1, 1],
+        loudnessNormalization: true,
+        playbackRate: 1.25,
+        audioOutputDeviceId: 'speaker-1',
+        audioCacheMaxMb: 1024
+      }
+    };
+    const mockApi = createMockQianliAPI({
+      loadState: vi.fn(async () => ({ ok: true, data: saved })),
+      setAudioCacheMaxMb
+    });
+    vi.stubGlobal('window', { qianliAPI: mockApi });
+
+    const eqSpy = vi.spyOn(audioEngine, 'setEq').mockImplementation(() => {});
+    const loudSpy = vi.spyOn(audioEngine, 'setLoudnessNormalization').mockImplementation(() => {});
+    const rateSpy = vi.spyOn(audioEngine, 'setPlaybackRate').mockImplementation(() => {});
+    const devSpy = vi.spyOn(audioEngine, 'setOutputDevice').mockImplementation(async () => true);
+
+    try {
+      await usePlayerStore.getState().init();
+      expect(eqSpy).toHaveBeenCalledWith(true, [6, 5, 3.5, 1.5, 0, 0, 0, 0.5, 1, 1]);
+      expect(loudSpy).toHaveBeenCalledWith(true);
+      expect(rateSpy).toHaveBeenCalledWith(1.25);
+      expect(devSpy).toHaveBeenCalledWith('speaker-1');
+
+      useUiStore.getState().updateSettings({
+        eqEnabled: false,
+        playbackRate: 1.5,
+        loudnessNormalization: false,
+        audioOutputDeviceId: 'headset-2',
+        audioCacheMaxMb: 256
+      });
+
+      expect(eqSpy).toHaveBeenLastCalledWith(false, [6, 5, 3.5, 1.5, 0, 0, 0, 0.5, 1, 1]);
+      expect(rateSpy).toHaveBeenLastCalledWith(1.5);
+      expect(loudSpy).toHaveBeenLastCalledWith(false);
+      expect(devSpy).toHaveBeenLastCalledWith('headset-2');
+      expect(setAudioCacheMaxMb).toHaveBeenCalledWith(256);
+    } finally {
+      eqSpy.mockRestore();
+      loudSpy.mockRestore();
+      rateSpy.mockRestore();
+      devSpy.mockRestore();
+    }
+  });
+
+  it('AudioEngine 维持跨曲目 playbackRate 且 setOutputDevice 在不支持 setSinkId 时优雅返回 false', async () => {
+    const { MockAudio, instances } = createMockAudioClass();
+    vi.stubGlobal('Audio', MockAudio);
+
+    const engine = new AudioEngine();
+    engine.init({
+      onTimeUpdate: () => {},
+      onEnded: () => {},
+      onPlayingChange: () => {},
+      onStreamExpiredRecovery: async () => null,
+      onFatalError: () => {},
+      onNext: () => {},
+      onPrev: () => {}
+    });
+
+    engine.setPlaybackRate(1.5);
+    await engine.loadAndPlay('http://127.0.0.1:9999/stream/1', makeTrack('netease:1'));
+    expect(instances[0].playbackRate).toBe(1.5);
+
+    // 越界倍速自动钳制
+    engine.setPlaybackRate(3.5);
+    expect(instances[0].playbackRate).toBe(2);
+
+    // MockAudio 无 setSinkId，返回 false 且不抛错
+    await expect(engine.setOutputDevice('device-xyz')).resolves.toBe(false);
+  });
+
+  it('AudioEngine 10 段 EQ 开关平滑应用/归零，响度均衡在 [-6dB, +4dB] 钳制并在暂停或关闭时复位 1.0', async () => {
+    vi.useFakeTimers();
+    const { MockAudio, instances } = createMockAudioClass();
+    vi.stubGlobal('Audio', MockAudio);
+
+    const createdFilters: Array<{
+      type: string;
+      frequency: { value: number };
+      Q: { value: number };
+      gain: {
+        value: number;
+        cancelScheduledValues: ReturnType<typeof vi.fn>;
+        setValueAtTime: ReturnType<typeof vi.fn>;
+        setTargetAtTime: ReturnType<typeof vi.fn>;
+      };
+      connect: ReturnType<typeof vi.fn>;
+    }> = [];
+    const createdGains: Array<{
+      gain: {
+        value: number;
+        cancelScheduledValues: ReturnType<typeof vi.fn>;
+        setValueAtTime: ReturnType<typeof vi.fn>;
+        setTargetAtTime: ReturnType<typeof vi.fn>;
+      };
+      connect: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    let mockSampleAmplitude = 0.01; // -40 dBFS，远低于 -16 dBFS，期望触发上限 +4 dB（~1.585）
+    const makeParam = (init: number) => ({
+      value: init,
+      cancelScheduledValues: vi.fn(),
+      setValueAtTime: vi.fn(function (this: { value: number }, v: number) {
+        this.value = v;
+      }),
+      setTargetAtTime: vi.fn(function (this: { value: number }, v: number) {
+        this.value = v;
+      })
+    });
+
+    class MockAudioContext {
+      state: AudioContextState = 'running';
+      currentTime = 0;
+      destination = {};
+      resume = vi.fn(async () => {});
+      createGain = vi.fn(() => {
+        const node = { gain: makeParam(1), connect: vi.fn() };
+        createdGains.push(node);
+        return node;
+      });
+      createBiquadFilter = vi.fn(() => {
+        const node = {
+          type: 'peaking',
+          frequency: { value: 1000 },
+          Q: { value: 1 },
+          gain: makeParam(0),
+          connect: vi.fn()
+        };
+        createdFilters.push(node);
+        return node;
+      });
+      createAnalyser = vi.fn(() => ({
+        fftSize: 1024,
+        smoothingTimeConstant: 0.4,
+        getFloatTimeDomainData: vi.fn((arr: Float32Array) => arr.fill(mockSampleAmplitude)),
+        connect: vi.fn()
+      }));
+      createMediaElementSource = vi.fn(() => ({ connect: vi.fn() }));
+    }
+
+    vi.stubGlobal('AudioContext', MockAudioContext);
+
+    const engine = new AudioEngine();
+    engine.init({
+      onTimeUpdate: () => {},
+      onEnded: () => {},
+      onPlayingChange: () => {},
+      onStreamExpiredRecovery: async () => null,
+      onFatalError: () => {},
+      onNext: () => {},
+      onPrev: () => {}
+    });
+
+    await engine.loadAndPlay('http://127.0.0.1:9999/stream/1', makeTrack('netease:1'));
+    await instances[0].trigger('playing');
+
+    // 10 段 EQ 节点按 lowshelf / peaking(Q=1.4) / highshelf 建链
+    const eqNodes = createdFilters.slice(0, 10);
+    expect(eqNodes).toHaveLength(10);
+    expect(eqNodes[0].type).toBe('lowshelf');
+    expect(eqNodes[0].frequency.value).toBe(31);
+    expect(eqNodes[1].type).toBe('peaking');
+    expect(eqNodes[1].Q.value).toBe(1.4);
+    expect(eqNodes[9].type).toBe('highshelf');
+    expect(eqNodes[9].frequency.value).toBe(16000);
+
+    engine.setEq(true, [6, 4, 2, 0, -1, -2, 1, 2, 3, 4]);
+    expect(eqNodes.map((n) => n.gain.value)).toEqual([6, 4, 2, 0, -1, -2, 1, 2, 3, 4]);
+
+    // 关闭 EQ 时全部增益归 0 dB
+    engine.setEq(false, [6, 4, 2, 0, -1, -2, 1, 2, 3, 4]);
+    expect(eqNodes.map((n) => n.gain.value)).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+
+    // 响度均衡：极轻音频钳制在上限 1.585（+4 dB），极响音频钳制在下限 0.501（-6 dB），关闭后平滑复位 1.0
+    const loudnessGain = createdGains[1]; // [0]=mixBus, [1]=loudnessGain, [2]=masterGain
+    engine.setLoudnessNormalization(true);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(loudnessGain.gain.value).toBeGreaterThanOrEqual(1.58);
+    expect(loudnessGain.gain.value).toBeLessThanOrEqual(1.585);
+
+    mockSampleAmplitude = 0.9; // ~-0.9 dBFS
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(loudnessGain.gain.value).toBeGreaterThanOrEqual(0.501);
+    expect(loudnessGain.gain.value).toBeLessThan(0.6);
+
+    engine.setLoudnessNormalization(false);
+    expect(loudnessGain.gain.value).toBe(1);
   });
 });

@@ -163,7 +163,11 @@ const api: QianliAPI = {
     const listener = (_e: Electron.IpcRendererEvent, patch: DesktopLyricsSettingsPatch) => cb(patch);
     ipcRenderer.on(IPC_CHANNELS.EVENT_DESKTOP_LYRICS_SETTINGS, listener);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_DESKTOP_LYRICS_SETTINGS, listener);
-  }
+  },
+
+  getCacheStats: () => ipcRenderer.invoke(IPC_CHANNELS.CACHE_GET_STATS),
+  clearAudioCache: () => ipcRenderer.invoke(IPC_CHANNELS.CACHE_CLEAR),
+  setAudioCacheMaxMb: (maxMb: number) => ipcRenderer.invoke(IPC_CHANNELS.CACHE_SET_MAX_MB, maxMb)
 };
 
 contextBridge.exposeInMainWorld('qianliAPI', api);

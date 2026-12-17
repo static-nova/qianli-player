@@ -1,3 +1,4 @@
+import { sanitizeEqBands, sanitizeEqPreset, sanitizePlaybackRate } from './audio-eq';
 import type {
   AppSettings,
   CloseAction,
@@ -14,6 +15,8 @@ export const DESKTOP_LYRICS_FONT_SIZE_MIN = 18;
 export const DESKTOP_LYRICS_FONT_SIZE_MAX = 48;
 export const DESKTOP_LYRICS_OPACITY_MIN = 0.35;
 export const DESKTOP_LYRICS_OPACITY_MAX = 1;
+export const AUDIO_CACHE_MAX_MB_MIN = 0;
+export const AUDIO_CACHE_MAX_MB_MAX = 4096;
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   themePreference: 'dark',
@@ -37,7 +40,14 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   desktopLyricsEnabled: false,
   desktopLyricsLocked: false,
   desktopLyricsFontSize: 28,
-  desktopLyricsOpacity: 0.95
+  desktopLyricsOpacity: 0.95,
+  audioCacheMaxMb: 512,
+  eqEnabled: false,
+  eqPreset: 'flat',
+  eqBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  loudnessNormalization: false,
+  audioOutputDeviceId: '',
+  playbackRate: 1
 };
 
 const VALID_THEME_PREFS = new Set<ThemePreference>(['dark', 'light', 'system']);
@@ -126,6 +136,18 @@ export function sanitizeDesktopLyricsBounds(raw: unknown): DesktopLyricsBounds |
   };
 }
 
+export function sanitizeAudioCacheMaxMb(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return DEFAULT_APP_SETTINGS.audioCacheMaxMb;
+  }
+  return Math.min(AUDIO_CACHE_MAX_MB_MAX, Math.max(AUDIO_CACHE_MAX_MB_MIN, Math.round(raw)));
+}
+
+export function sanitizeAudioOutputDeviceId(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().slice(0, 256);
+}
+
 /** 清洗应用设置对象，缺失或非法字段回退至默认值（themePreference 回退至兼容主题）。 */
 export function sanitizeAppSettings(raw: unknown, fallbackTheme: ThemeMode = 'dark'): AppSettings {
   const obj =
@@ -186,6 +208,16 @@ export function sanitizeAppSettings(raw: unknown, fallbackTheme: ThemeMode = 'da
         : DEFAULT_APP_SETTINGS.desktopLyricsLocked,
     desktopLyricsFontSize: sanitizeDesktopLyricsFontSize(obj.desktopLyricsFontSize),
     desktopLyricsOpacity: sanitizeDesktopLyricsOpacity(obj.desktopLyricsOpacity),
-    ...(desktopLyricsBounds ? { desktopLyricsBounds } : {})
+    ...(desktopLyricsBounds ? { desktopLyricsBounds } : {}),
+    audioCacheMaxMb: sanitizeAudioCacheMaxMb(obj.audioCacheMaxMb),
+    eqEnabled: typeof obj.eqEnabled === 'boolean' ? obj.eqEnabled : DEFAULT_APP_SETTINGS.eqEnabled,
+    eqPreset: sanitizeEqPreset(obj.eqPreset),
+    eqBands: sanitizeEqBands(obj.eqBands),
+    loudnessNormalization:
+      typeof obj.loudnessNormalization === 'boolean'
+        ? obj.loudnessNormalization
+        : DEFAULT_APP_SETTINGS.loudnessNormalization,
+    audioOutputDeviceId: sanitizeAudioOutputDeviceId(obj.audioOutputDeviceId),
+    playbackRate: sanitizePlaybackRate(obj.playbackRate)
   };
 }

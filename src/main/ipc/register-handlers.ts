@@ -23,6 +23,7 @@ import type {
 } from '@shared/types';
 import { ProviderError } from '@main/providers/provider.interface';
 import type { ProviderRegistry } from '@main/providers/registry';
+import type { AudioDiskCache } from '@main/proxy/audio-cache';
 import type { AudioProxyServer } from '@main/proxy/audio-proxy';
 import { sanitizePersistedState, type StateStore } from '@main/storage/state-store';
 import {
@@ -213,6 +214,13 @@ export function assertOptionalAudioQuality(value: unknown): AudioQuality | undef
   return parsed;
 }
 
+export function assertAudioCacheMaxMb(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 4096) {
+    throw new ProviderError('UNKNOWN_ERROR', '缓存上限必须为 0~4096 之间的整数（MB）');
+  }
+  return value;
+}
+
 export function assertPersistedState(value: unknown): PersistedPlayerState {
   const sanitized = sanitizePersistedState(value);
   if (!sanitized) {
@@ -367,6 +375,7 @@ export function registerIpcHandlers(deps: {
   getDesktopLyricsWindow?: () => BrowserWindow | null;
   registry: ProviderRegistry;
   audioProxy: AudioProxyServer;
+  audioCache?: AudioDiskCache;
   stateStore: StateStore;
   allowedUrlCheck?: (url: string) => boolean;
   onSystemSettingsChanged?: (payload: SystemSettingsPayload) => void;
@@ -382,6 +391,7 @@ export function registerIpcHandlers(deps: {
     getDesktopLyricsWindow,
     registry,
     audioProxy,
+    audioCache,
     stateStore,
     allowedUrlCheck,
     onSystemSettingsChanged,
@@ -685,7 +695,16 @@ export function registerIpcHandlers(deps: {
         const validTrackId = assertNumericId(trackId, 'trackId');
         const validQuality = assertOptionalAudioQuality(quality);
         const raw = await registry.resolveRawStream(validProvider, validTrackId, validQuality);
-        const { streamUrl, expiresAt } = audioProxy.registerStream(raw.url, raw.headers);
+        // 30 秒 VIP 试听流绝不写入正式曲目缓存键，避免开通 VIP 后命中旧试听片段
+        const cacheKey = !raw.isPreviewOnly
+          ? `${validProvider}:${validTrackId}:${raw.quality ?? validQuality ?? 'default'}`
+          : undefined;
+        const { streamUrl, expiresAt } = audioProxy.registerStream(
+          raw.url,
+          raw.headers,
+          undefined,
+          cacheKey ? { cacheKey } : undefined
+        );
         return {
           streamUrl,
           isPreviewOnly: raw.isPreviewOnly,
@@ -696,6 +715,39 @@ export function registerIpcHandlers(deps: {
           expiresAt
         };
       })
+  );
+
+  ipcMain.handle(IPC_CHANNELS.CACHE_GET_STATS, (e) =>
+    wrapResult(async () => {
+      checkSender(e);
+      if (!audioCache) {
+        return { bytes: 0, files: 0, maxBytes: 0 };
+      }
+      return audioCache.getStats();
+    })
+  );
+
+  ipcMain.handle(IPC_CHANNELS.CACHE_CLEAR, (e) =>
+    wrapResult(async () => {
+      checkSender(e);
+      if (audioCache) {
+        await audioCache.clear();
+      }
+      return true;
+    })
+  );
+
+  ipcMain.handle(IPC_CHANNELS.CACHE_SET_MAX_MB, (e, maxMb: unknown) =>
+    wrapResult(async () => {
+      checkSender(e);
+      const validMaxMb = assertAudioCacheMaxMb(maxMb);
+      const maxBytes = validMaxMb * 1024 * 1024;
+      if (!audioCache) {
+        return { bytes: 0, files: 0, maxBytes };
+      }
+      await audioCache.setMaxBytes(maxBytes);
+      return audioCache.getStats();
+    })
   );
 
   ipcMain.handle(IPC_CHANNELS.TRACK_GET_LYRICS, (e, provider: unknown, trackId: unknown) =>
