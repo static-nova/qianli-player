@@ -2,12 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } fr
 import {
   ArrowDown,
   ArrowUp,
+  BookmarkCheck,
+  BookmarkPlus,
   Disc3,
   Heart,
   Loader2,
+  Pencil,
   Play,
   Search,
   Shuffle,
+  Trash2,
   X
 } from 'lucide-react';
 import type { UnifiedTrack } from '@shared/types';
@@ -15,6 +19,7 @@ import { useAuthStore } from '@renderer/stores/auth-store';
 import { filterPlaylistTracks, useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
+import { PlaylistEditorModal } from './PlaylistEditorModal';
 import { openTrackContextMenu } from './TrackContextMenu';
 import { VirtualTrackList } from './VirtualTrackList';
 
@@ -62,6 +67,7 @@ function shuffleCopy(tracks: UnifiedTrack[]): UnifiedTrack[] {
 export function PlaylistView() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const statuses = useAuthStore((s) => s.statuses);
+  const playlists = useLibraryStore((s) => s.playlists);
   const activePlaylist = useLibraryStore((s) => s.activePlaylist);
   const activeTracks = useLibraryStore((s) => s.activeTracks);
   const activePlaylistHasMore = useLibraryStore((s) => s.activePlaylistHasMore);
@@ -69,6 +75,8 @@ export function PlaylistView() {
   const loadingMoreTracks = useLibraryStore((s) => s.loadingMoreTracks);
   const likedIds = useLibraryStore((s) => s.likedIds.netease);
   const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
+  const removeTrackFromPlaylist = useLibraryStore((s) => s.removeTrackFromPlaylist);
+  const toggleSubscribePlaylist = useLibraryStore((s) => s.toggleSubscribePlaylist);
   const loadMorePlaylistTracks = useLibraryStore((s) => s.loadMorePlaylistTracks);
   const loadAllActivePlaylistTracks = useLibraryStore((s) => s.loadAllActivePlaylistTracks);
 
@@ -87,13 +95,36 @@ export function PlaylistView() {
   const [filterQuery, setFilterQuery] = useState('');
   const [sortKey, setSortKey] = useState<PlaylistSortKey>('default');
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
+  const [editorModal, setEditorModal] = useState<{ open: boolean; mode: 'rename' | 'delete' }>({
+    open: false,
+    mode: 'rename'
+  });
+  const [subscribing, setSubscribing] = useState(false);
 
-  // 切换歌单时重置歌单内搜索词与排序状态
+  // 切换歌单时重置歌单内搜索词、排序状态与编辑弹窗
   useEffect(() => {
     setFilterQuery('');
     setSortKey('default');
     setSortDirection('asc');
+    setEditorModal((prev) => (prev.open ? { ...prev, open: false } : prev));
+    setSubscribing(false);
   }, [activePlaylist?.uid]);
+
+  const canEditActivePlaylist = Boolean(
+    activePlaylist && activePlaylist.isMine && !activePlaylist.isLiked
+  );
+  const canSubscribeActivePlaylist = Boolean(
+    activePlaylist && !activePlaylist.isMine && !activePlaylist.isLiked
+  );
+  const isSubscribed = useMemo(
+    () =>
+      Boolean(
+        activePlaylist &&
+          statuses.netease.loggedIn &&
+          playlists.netease.some((pl) => pl.id === activePlaylist.id)
+      ),
+    [activePlaylist, playlists.netease, statuses.netease.loggedIn]
+  );
 
   const likedIdSet = useMemo(() => new Set(likedIds), [likedIds]);
   const normalizedQuery = filterQuery.trim();
@@ -153,16 +184,25 @@ export function PlaylistView() {
     [toggleLikeTrack]
   );
 
+  const handleRemoveFromPlaylist = useCallback(
+    (track: UnifiedTrack) => {
+      if (!activePlaylist || !activePlaylist.isMine || activePlaylist.isLiked) return;
+      void removeTrackFromPlaylist(activePlaylist, track);
+    },
+    [activePlaylist, removeTrackFromPlaylist]
+  );
+
   const handleTrackContextMenu = useCallback(
     (track: UnifiedTrack, e: MouseEvent<HTMLDivElement>) => {
       openTrackContextMenu({
         track,
         x: e.clientX,
         y: e.clientY,
-        onPlay: handlePlayRow
+        onPlay: handlePlayRow,
+        ...(canEditActivePlaylist ? { onRemoveFromPlaylist: handleRemoveFromPlaylist } : {})
       });
     },
-    [handlePlayRow]
+    [handlePlayRow, canEditActivePlaylist, handleRemoveFromPlaylist]
   );
 
   const handleEndReached = useCallback(() => {
@@ -274,6 +314,21 @@ export function PlaylistView() {
     void playTrack(shuffled[0], shuffled);
   };
 
+  const handleToggleSubscribe = async () => {
+    if (!activePlaylist || subscribing) return;
+    if (!statuses.netease.loggedIn || statuses.netease.expired) {
+      openAuthModal('netease');
+      showToast('请先登录网易云账号后再收藏歌单');
+      return;
+    }
+    setSubscribing(true);
+    try {
+      await toggleSubscribePlaylist(activePlaylist, !isSubscribed);
+    } finally {
+      setSubscribing(false);
+    }
+  };
+
   return (
     <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-[112px]">
       <div className="w-full max-w-[1440px] mx-auto">
@@ -344,7 +399,7 @@ export function PlaylistView() {
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-3 mt-4">
-              <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={handlePlayAll}
@@ -374,6 +429,62 @@ export function PlaylistView() {
                   <Shuffle className="w-3.5 h-3.5" />
                   <span>随机混排</span>
                 </button>
+
+                {canEditActivePlaylist && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setEditorModal({ open: true, mode: 'rename' })}
+                      className="qianli-press qianli-ripple h-9 px-3.5 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover cursor-pointer"
+                      style={{
+                        background: 'var(--surface-1)',
+                        color: 'var(--text-primary)',
+                        border: '1px solid var(--divider)'
+                      }}
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>重命名</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setEditorModal({ open: true, mode: 'delete' })}
+                      className="qianli-press qianli-ripple h-9 px-3.5 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:bg-rose-500/15 hover:text-rose-500 transition-colors cursor-pointer"
+                      style={{
+                        background: 'var(--surface-1)',
+                        color: 'var(--text-secondary)',
+                        border: '1px solid var(--divider)'
+                      }}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>删除</span>
+                    </button>
+                  </>
+                )}
+
+                {canSubscribeActivePlaylist && (
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleSubscribe()}
+                    disabled={subscribing}
+                    aria-pressed={isSubscribed}
+                    className="qianli-press qianli-ripple h-9 px-3.5 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-50 cursor-pointer"
+                    style={{
+                      background: isSubscribed ? 'var(--pill-active-bg)' : 'var(--surface-1)',
+                      color: isSubscribed ? 'var(--pill-active-text)' : 'var(--text-primary)',
+                      border: '1px solid var(--divider)'
+                    }}
+                  >
+                    {subscribing ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : isSubscribed ? (
+                      <BookmarkCheck className="w-3.5 h-3.5" />
+                    ) : (
+                      <BookmarkPlus className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isSubscribed ? '已收藏' : '收藏歌单'}</span>
+                  </button>
+                )}
               </div>
 
               {/* 全歌单通用：排序分段控件 + 歌单内快捷搜索框 */}
@@ -573,6 +684,13 @@ export function PlaylistView() {
           )}
         </div>
       </div>
+
+      <PlaylistEditorModal
+        open={editorModal.open}
+        mode={editorModal.mode}
+        playlist={activePlaylist}
+        onClose={() => setEditorModal((prev) => ({ ...prev, open: false }))}
+      />
     </div>
   );
 }

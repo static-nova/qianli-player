@@ -52,6 +52,11 @@ export const IPC_CHANNELS = {
   LIBRARY_GET_LIKED_IDS: 'library:get-liked-ids',
   LIBRARY_TOGGLE_LIKE: 'library:toggle-like',
   LIBRARY_ADD_TO_PLAYLIST: 'library:add-to-playlist',
+  LIBRARY_CREATE_PLAYLIST: 'library:create-playlist',
+  LIBRARY_RENAME_PLAYLIST: 'library:rename-playlist',
+  LIBRARY_DELETE_PLAYLIST: 'library:delete-playlist',
+  LIBRARY_REMOVE_FROM_PLAYLIST: 'library:remove-from-playlist',
+  LIBRARY_SUBSCRIBE_PLAYLIST: 'library:subscribe-playlist',
   DISCOVER_GET_HOME: 'discover:get-home',
   SEARCH_TRACKS: 'search:tracks',
   SEARCH_COMPOSITE: 'search:composite',
@@ -123,6 +128,11 @@ export interface QianliAPI {
   getLikedTrackIds(provider: ProviderId): Promise<AppResult<string[]>>;
   toggleLikeTrack(provider: ProviderId, trackId: string, liked: boolean): Promise<AppResult<boolean>>;
   addTrackToPlaylist(provider: ProviderId, playlistId: string, trackId: string): Promise<AppResult<boolean>>;
+  createPlaylist?(name: string, privacy?: boolean): Promise<AppResult<UnifiedPlaylist>>;
+  renamePlaylist?(playlistId: string, name: string): Promise<AppResult<boolean>>;
+  deletePlaylist?(playlistId: string): Promise<AppResult<boolean>>;
+  removeTrackFromPlaylist?(playlistId: string, trackId: string): Promise<AppResult<boolean>>;
+  toggleSubscribePlaylist?(playlistId: string, subscribe: boolean): Promise<AppResult<boolean>>;
   getHomeDiscover(): Promise<AppResult<HomeDiscoverData>>;
   searchTracks(keyword: string, provider: ProviderId | 'all', limit?: number): Promise<AppResult<UnifiedTrack[]>>;
   searchComposite(

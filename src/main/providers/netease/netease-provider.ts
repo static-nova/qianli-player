@@ -507,9 +507,32 @@ export class NeteaseProvider implements MusicProvider {
       const status = await this.getAuthStatus();
       if (!status.loggedIn || !this.cachedUid) return [];
     }
-    const body = await this.callApi('user_playlist', { uid: this.cachedUid, limit: 100, offset: 0 });
-    const list = Array.isArray(body.playlist) ? body.playlist : [];
-    return list.map((item: Record<string, any>, idx: number) => mapNeteasePlaylist(item, idx));
+    const PAGE_SIZE = 100;
+    const MAX_PAGES = 20;
+    const seen = new Set<string>();
+    const results: UnifiedPlaylist[] = [];
+    let globalIdx = 0;
+
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const offset = page * PAGE_SIZE;
+      const body = await this.callApi('user_playlist', {
+        uid: this.cachedUid,
+        limit: PAGE_SIZE,
+        offset
+      });
+      const list = Array.isArray(body.playlist) ? body.playlist : [];
+      for (const item of list) {
+        const mapped = mapNeteasePlaylist(item, globalIdx);
+        globalIdx++;
+        if (!mapped.id || seen.has(mapped.uid)) continue;
+        seen.add(mapped.uid);
+        results.push(mapped);
+      }
+      if (body.more !== true || list.length < PAGE_SIZE) {
+        break;
+      }
+    }
+    return results;
   }
 
   async getPlaylistTracks(playlistId: string, limit = 100, offset = 0): Promise<UnifiedTrack[]> {
@@ -597,6 +620,117 @@ export class NeteaseProvider implements MusicProvider {
       String(inner.message ?? inner.msg ?? body.message ?? '收藏到歌单失败'),
       'netease'
     );
+  }
+
+  async createPlaylist(name: string, privacy = false): Promise<UnifiedPlaylist> {
+    if (!hasNeteaseMusicU(this.cookie())) {
+      throw new ProviderError('AUTH_REQUIRED', '请先登录网易云账号后再新建歌单', 'netease');
+    }
+    const cleanName = name.trim();
+    const body = await this.callApi('playlist_create', {
+      name: cleanName,
+      ...(privacy ? { privacy: '10' } : {})
+    });
+    const code = Number(body.code ?? 200);
+    if (code !== 200) {
+      throw new ProviderError(
+        'UNKNOWN_ERROR',
+        String(body.message ?? body.msg ?? '新建歌单失败'),
+        'netease'
+      );
+    }
+    const raw =
+      body.playlist && typeof body.playlist === 'object'
+        ? (body.playlist as Record<string, any>)
+        : { id: body.id, name: cleanName };
+    const mapped = mapNeteasePlaylist(
+      {
+        ...raw,
+        id: raw.id ?? body.id,
+        name: raw.name ?? cleanName
+      },
+      1
+    );
+    return {
+      ...mapped,
+      isMine: true,
+      isLiked: false
+    };
+  }
+
+  async renamePlaylist(playlistId: string, name: string): Promise<boolean> {
+    if (!hasNeteaseMusicU(this.cookie())) {
+      throw new ProviderError('AUTH_REQUIRED', '请先登录网易云账号后再重命名歌单', 'netease');
+    }
+    const body = await this.callApi('playlist_name_update', {
+      id: playlistId,
+      name: name.trim()
+    });
+    const code = Number(body.code ?? 200);
+    if (code !== 200) {
+      throw new ProviderError(
+        'UNKNOWN_ERROR',
+        String(body.message ?? body.msg ?? '重命名歌单失败'),
+        'netease'
+      );
+    }
+    return true;
+  }
+
+  async deletePlaylist(playlistId: string): Promise<boolean> {
+    if (!hasNeteaseMusicU(this.cookie())) {
+      throw new ProviderError('AUTH_REQUIRED', '请先登录网易云账号后再删除歌单', 'netease');
+    }
+    const body = await this.callApi('playlist_delete', { id: playlistId });
+    const code = Number(body.code ?? 200);
+    if (code !== 200) {
+      throw new ProviderError(
+        'UNKNOWN_ERROR',
+        String(body.message ?? body.msg ?? '删除歌单失败'),
+        'netease'
+      );
+    }
+    return true;
+  }
+
+  async removeTrackFromPlaylist(playlistId: string, trackId: string): Promise<boolean> {
+    if (!hasNeteaseMusicU(this.cookie())) {
+      throw new ProviderError('AUTH_REQUIRED', '请先登录网易云账号后再移出歌单曲目', 'netease');
+    }
+    const body = await this.callApi('playlist_tracks', {
+      op: 'del',
+      pid: playlistId,
+      tracks: trackId
+    });
+    const inner = body.body && typeof body.body === 'object' ? (body.body as Record<string, any>) : body;
+    const code = Number(inner.code ?? body.code ?? 200);
+    if (code !== 200) {
+      throw new ProviderError(
+        'UNKNOWN_ERROR',
+        String(inner.message ?? inner.msg ?? body.message ?? body.msg ?? '从歌单移除曲目失败'),
+        'netease'
+      );
+    }
+    return true;
+  }
+
+  async toggleSubscribePlaylist(playlistId: string, subscribe: boolean): Promise<boolean> {
+    if (!hasNeteaseMusicU(this.cookie())) {
+      throw new ProviderError('AUTH_REQUIRED', '请先登录网易云账号后再收藏歌单', 'netease');
+    }
+    const body = await this.callApi('playlist_subscribe', {
+      t: subscribe ? 1 : 2,
+      id: playlistId
+    });
+    const code = Number(body.code ?? 200);
+    if (code !== 200) {
+      throw new ProviderError(
+        'UNKNOWN_ERROR',
+        String(body.message ?? body.msg ?? (subscribe ? '收藏歌单失败' : '取消收藏歌单失败')),
+        'netease'
+      );
+    }
+    return true;
   }
 
   async searchTracks(keyword: string, limit = 30, offset = 0): Promise<UnifiedTrack[]> {

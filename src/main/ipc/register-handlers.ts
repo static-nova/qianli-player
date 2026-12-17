@@ -577,6 +577,55 @@ export function registerIpcHandlers(deps: {
         return registry.addTrackToPlaylist(validProvider, validPlaylistId, validTrackId);
       })
   );
+  ipcMain.handle(
+    IPC_CHANNELS.LIBRARY_CREATE_PLAYLIST,
+    (e, name: unknown, privacy?: unknown) =>
+      wrapResult(async () => {
+        checkSender(e);
+        const validName = assertNonEmptyString(name, 'name', 80);
+        const validPrivacy = privacy === undefined ? false : assertBoolean(privacy, 'privacy');
+        return registry.createPlaylist(validName, validPrivacy);
+      })
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.LIBRARY_RENAME_PLAYLIST,
+    (e, playlistId: unknown, name: unknown) =>
+      wrapResult(async () => {
+        checkSender(e);
+        const validPlaylistId = assertNumericId(playlistId, 'playlistId');
+        const validName = assertNonEmptyString(name, 'name', 80);
+        return registry.renamePlaylist(validPlaylistId, validName);
+      })
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.LIBRARY_DELETE_PLAYLIST,
+    (e, playlistId: unknown) =>
+      wrapResult(async () => {
+        checkSender(e);
+        const validPlaylistId = assertNumericId(playlistId, 'playlistId');
+        return registry.deletePlaylist(validPlaylistId);
+      })
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.LIBRARY_REMOVE_FROM_PLAYLIST,
+    (e, playlistId: unknown, trackId: unknown) =>
+      wrapResult(async () => {
+        checkSender(e);
+        const validPlaylistId = assertNumericId(playlistId, 'playlistId');
+        const validTrackId = assertNumericId(trackId, 'trackId');
+        return registry.removeTrackFromPlaylist(validPlaylistId, validTrackId);
+      })
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.LIBRARY_SUBSCRIBE_PLAYLIST,
+    (e, playlistId: unknown, subscribe: unknown) =>
+      wrapResult(async () => {
+        checkSender(e);
+        const validPlaylistId = assertNumericId(playlistId, 'playlistId');
+        const validSubscribe = assertBoolean(subscribe, 'subscribe');
+        return registry.toggleSubscribePlaylist(validPlaylistId, validSubscribe);
+      })
+  );
   ipcMain.handle(IPC_CHANNELS.DISCOVER_GET_HOME, (e) =>
     wrapResult(async () => {
       checkSender(e);

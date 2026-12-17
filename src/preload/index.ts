@@ -78,6 +78,16 @@ const api: QianliAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_TOGGLE_LIKE, provider, trackId, liked),
   addTrackToPlaylist: (provider: ProviderId, playlistId: string, trackId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_ADD_TO_PLAYLIST, provider, playlistId, trackId),
+  createPlaylist: (name: string, privacy = false) =>
+    ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_CREATE_PLAYLIST, name, privacy),
+  renamePlaylist: (playlistId: string, name: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_RENAME_PLAYLIST, playlistId, name),
+  deletePlaylist: (playlistId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_DELETE_PLAYLIST, playlistId),
+  removeTrackFromPlaylist: (playlistId: string, trackId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_REMOVE_FROM_PLAYLIST, playlistId, trackId),
+  toggleSubscribePlaylist: (playlistId: string, subscribe: boolean) =>
+    ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_SUBSCRIBE_PLAYLIST, playlistId, subscribe),
   getHomeDiscover: () => ipcRenderer.invoke(IPC_CHANNELS.DISCOVER_GET_HOME),
   searchTracks: (keyword: string, provider: ProviderId | 'all', limit?: number) =>
     ipcRenderer.invoke(IPC_CHANNELS.SEARCH_TRACKS, keyword, provider, limit),

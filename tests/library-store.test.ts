@@ -757,6 +757,116 @@ describe('library-store', () => {
       hasMore: false
     });
   });
+
+  it('Task 8: createPlaylist / renamePlaylist / deletePlaylist 同步状态、保护我喜欢歌单并处理当前视图跳转', async () => {
+    const likedPl = makePlaylist('1', { name: '我喜欢的音乐', isLiked: true, isMine: true });
+    const myPl = makePlaylist('2', { name: '旧歌单', isLiked: false, isMine: true });
+    const createdPl = makePlaylist('3', { name: '新建歌单', isLiked: false, isMine: true, trackCount: 0 });
+
+    const getPlaylists = vi.fn(async () => ({ ok: true as const, data: [likedPl, myPl, createdPl] }));
+    const createPlaylistApi = vi.fn(async () => ({ ok: true as const, data: createdPl }));
+    const renamePlaylistApi = vi.fn(async () => ({ ok: true as const, data: true }));
+    const deletePlaylistApi = vi.fn(async () => ({ ok: true as const, data: true }));
+
+    vi.stubGlobal('window', {
+      qianliAPI: createMockApi({
+        getPlaylists,
+        createPlaylist: createPlaylistApi,
+        renamePlaylist: renamePlaylistApi,
+        deletePlaylist: deletePlaylistApi
+      })
+    });
+
+    useLibraryStore.setState({
+      playlists: { netease: [likedPl, myPl] },
+      activePlaylist: myPl,
+      activeTracks: [makeTrack('101')]
+    });
+    useUiStore.setState({ activeView: 'playlist' });
+
+    // 新建歌单并刷新列表
+    const created = await useLibraryStore.getState().createPlaylist('新建歌单', true);
+    expect(created).toEqual(createdPl);
+    expect(createPlaylistApi).toHaveBeenCalledWith('新建歌单', true);
+    expect(getPlaylists).toHaveBeenCalledWith('netease');
+    expect(useLibraryStore.getState().playlists.netease.map((p) => p.id)).toEqual(['1', '2', '3']);
+
+    // 禁止重命名与删除「我喜欢的音乐」
+    expect(await useLibraryStore.getState().renamePlaylist('1', '试图改名')).toBe(false);
+    expect(await useLibraryStore.getState().deletePlaylist('1')).toBe(false);
+    expect(renamePlaylistApi).not.toHaveBeenCalled();
+    expect(deletePlaylistApi).not.toHaveBeenCalled();
+
+    // 重命名当前歌单，同步更新 playlists 与 activePlaylist.name
+    expect(await useLibraryStore.getState().renamePlaylist('2', '全新歌单名')).toBe(true);
+    expect(renamePlaylistApi).toHaveBeenCalledWith('2', '全新歌单名');
+    expect(useLibraryStore.getState().activePlaylist?.name).toBe('全新歌单名');
+    expect(useLibraryStore.getState().playlists.netease.find((p) => p.id === '2')?.name).toBe('全新歌单名');
+
+    // 删除当前正在查看的歌单，从 playlists 移除并清空 activePlaylist/activeTracks，跳回 home
+    expect(await useLibraryStore.getState().deletePlaylist('2')).toBe(true);
+    expect(deletePlaylistApi).toHaveBeenCalledWith('2');
+    expect(useLibraryStore.getState().playlists.netease.some((p) => p.id === '2')).toBe(false);
+    expect(useLibraryStore.getState().activePlaylist).toBeNull();
+    expect(useLibraryStore.getState().activeTracks).toEqual([]);
+    expect(useUiStore.getState().activeView).toBe('home');
+  });
+
+  it('Task 8: removeTrackFromPlaylist 支持乐观移出、失败精确回滚及 toggleSubscribePlaylist 刷新列表', async () => {
+    const myPl = makePlaylist('20', { name: '自建歌单', isMine: true, isLiked: false, trackCount: 3 });
+    const otherPl = makePlaylist('99', { name: '他人精选', isMine: false, isLiked: false, trackCount: 15 });
+    const t1 = makeTrack('11');
+    const t2 = makeTrack('12');
+    const t3 = makeTrack('13');
+
+    let resolveRemove!: (val: AppResult<boolean>) => void;
+    const removeApi = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<AppResult<boolean>>((resolve) => {
+            resolveRemove = resolve;
+          })
+      )
+      .mockResolvedValueOnce({ ok: true, data: true });
+    const subscribeApi = vi.fn(async () => ({ ok: true as const, data: true }));
+    const getPlaylists = vi.fn(async () => ({ ok: true as const, data: [myPl, otherPl] }));
+
+    vi.stubGlobal('window', {
+      qianliAPI: createMockApi({
+        removeTrackFromPlaylist: removeApi,
+        toggleSubscribePlaylist: subscribeApi,
+        getPlaylists
+      })
+    });
+
+    useLibraryStore.setState({
+      playlists: { netease: [myPl] },
+      activePlaylist: myPl,
+      activeTracks: [t1, t2, t3]
+    });
+
+    // 发起移出 t2：立即乐观移出
+    const failPromise = useLibraryStore.getState().removeTrackFromPlaylist(myPl, t2);
+    expect(useLibraryStore.getState().activeTracks.map((t) => t.id)).toEqual(['11', '13']);
+
+    // 返回失败后精确回滚 t2 到原位
+    resolveRemove({ ok: false, error: { code: 'UNKNOWN_ERROR', message: '移出失败' } });
+    expect(await failPromise).toBe(false);
+    expect(useLibraryStore.getState().activeTracks.map((t) => t.id)).toEqual(['11', '12', '13']);
+
+    // 再次移出 t2 成功：保持移出并刷新歌单列表
+    expect(await useLibraryStore.getState().removeTrackFromPlaylist(myPl, t2)).toBe(true);
+    expect(useLibraryStore.getState().activeTracks.map((t) => t.id)).toEqual(['11', '13']);
+    expect(getPlaylists).toHaveBeenCalledWith('netease');
+
+    // 收藏他人歌单成功后刷新 playlists
+    getPlaylists.mockClear();
+    expect(await useLibraryStore.getState().toggleSubscribePlaylist(otherPl, true)).toBe(true);
+    expect(subscribeApi).toHaveBeenCalledWith('99', true);
+    expect(getPlaylists).toHaveBeenCalledWith('netease');
+    expect(useLibraryStore.getState().playlists.netease.some((p) => p.id === '99')).toBe(true);
+  });
 });
 
 describe('extractAmbientColors', () => {

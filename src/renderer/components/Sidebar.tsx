@@ -11,6 +11,7 @@ import {
   Loader2,
   PanelLeftClose,
   PanelLeftOpen,
+  Plus,
   Radio,
   RefreshCw,
   Search,
@@ -21,6 +22,7 @@ import type { UnifiedPlaylist } from '@shared/types';
 import { useAuthStore } from '@renderer/stores/auth-store';
 import { useLibraryStore } from '@renderer/stores/library-store';
 import { useUiStore } from '@renderer/stores/ui-store';
+import { PlaylistEditorModal } from './PlaylistEditorModal';
 
 interface SidebarProps {
   onOpenSearch: () => void;
@@ -111,6 +113,7 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
   const openAuthModal = useUiStore((s) => s.openAuthModal);
 
   const [brokenCoverMap, setBrokenCoverMap] = useState<Record<string, boolean>>({});
+  const [createModalOpen, setCreateModalOpen] = useState(false);
 
   const canGoBack = navIndex > 0;
   const canGoForward = navIndex < navHistory.length - 1;
@@ -416,20 +419,32 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
             我的歌单
           </span>
           {statuses.netease.loggedIn && (
-            <button
-              type="button"
-              onClick={handleRefreshAll}
-              disabled={isRefreshingAny}
-              title="刷新网易云歌单"
-              className="qianli-press-icon qianli-ripple w-5 h-5 rounded-md flex items-center justify-center acrylic-hover disabled:opacity-50 cursor-pointer"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              {isRefreshingAny ? (
-                <Loader2 className="w-3 h-3 animate-spin" />
-              ) : (
-                <RefreshCw className="w-3 h-3" />
-              )}
-            </button>
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => setCreateModalOpen(true)}
+                title="新建歌单"
+                aria-label="新建歌单"
+                className="qianli-press-icon qianli-ripple w-5 h-5 rounded-md flex items-center justify-center acrylic-hover cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleRefreshAll}
+                disabled={isRefreshingAny}
+                title="刷新网易云歌单"
+                className="qianli-press-icon qianli-ripple w-5 h-5 rounded-md flex items-center justify-center acrylic-hover disabled:opacity-50 cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {isRefreshingAny ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3 h-3" />
+                )}
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -644,6 +659,12 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
           <Settings className="w-[15px] h-[15px]" />
         </button>
       </div>
+
+      <PlaylistEditorModal
+        open={createModalOpen}
+        mode="create"
+        onClose={() => setCreateModalOpen(false)}
+      />
     </aside>
   );
 }

@@ -94,6 +94,26 @@ export class ProviderRegistry {
     return this.get(provider).addTrackToPlaylist(playlistId, trackId);
   }
 
+  createPlaylist(name: string, privacy = false): Promise<UnifiedPlaylist> {
+    return this.netease.createPlaylist(name, privacy);
+  }
+
+  renamePlaylist(playlistId: string, name: string): Promise<boolean> {
+    return this.netease.renamePlaylist(playlistId, name);
+  }
+
+  deletePlaylist(playlistId: string): Promise<boolean> {
+    return this.netease.deletePlaylist(playlistId);
+  }
+
+  removeTrackFromPlaylist(playlistId: string, trackId: string): Promise<boolean> {
+    return this.netease.removeTrackFromPlaylist(playlistId, trackId);
+  }
+
+  toggleSubscribePlaylist(playlistId: string, subscribe: boolean): Promise<boolean> {
+    return this.netease.toggleSubscribePlaylist(playlistId, subscribe);
+  }
+
   resolveRawStream(provider: ProviderId, trackId: string, quality?: AudioQuality): Promise<RawStreamResult> {
     return this.get(provider).resolveRawStream(trackId, quality);
   }

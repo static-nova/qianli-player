@@ -17,6 +17,11 @@ const ncmMocks = vi.hoisted(() => ({
   likelist: vi.fn(),
   like: vi.fn(),
   playlist_tracks: vi.fn(),
+  user_playlist: vi.fn(),
+  playlist_create: vi.fn(),
+  playlist_name_update: vi.fn(),
+  playlist_delete: vi.fn(),
+  playlist_subscribe: vi.fn(),
   recommend_songs: vi.fn(),
   recommend_resource: vi.fn(),
   personalized: vi.fn(),
@@ -1199,6 +1204,195 @@ describe('NeteaseProvider', () => {
         provider: 'netease'
       });
       expect(ncmMocks.lyric).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Task 8: 歌单全量分页与完整 CRUD', () => {
+    it('getUserPlaylists 循环分页拉取 >100 歌单、按 uid 去重保序且仅首条标记 isLiked', async () => {
+      const provider = new NeteaseProvider(createCredentialStore('MUSIC_U=tok'));
+      ncmMocks.user_account.mockResolvedValueOnce({
+        status: 200,
+        body: { code: 200, profile: { userId: 7788, nickname: 'Tester' } }
+      });
+
+      const page1 = Array.from({ length: 100 }, (_, i) => ({
+        id: 1000 + i,
+        name: `歌单 ${i}`,
+        subscribed: i >= 50,
+        trackCount: i + 1
+      }));
+      // 第 2 页包含 1 条与第 1 页重复的 id=1099，外加 19 条新歌单
+      const page2 = [
+        { id: 1099, name: '歌单 99 重复', subscribed: true, trackCount: 100 },
+        ...Array.from({ length: 19 }, (_, i) => ({
+          id: 2000 + i,
+          name: `二页歌单 ${i}`,
+          subscribed: true,
+          trackCount: i + 1
+        }))
+      ];
+
+      ncmMocks.user_playlist
+        .mockResolvedValueOnce({ status: 200, body: { code: 200, more: true, playlist: page1 } })
+        .mockResolvedValueOnce({ status: 200, body: { code: 200, more: false, playlist: page2 } });
+
+      const playlists = await provider.getUserPlaylists();
+      expect(ncmMocks.user_playlist).toHaveBeenCalledTimes(2);
+      expect(ncmMocks.user_playlist).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ uid: 7788, limit: 100, offset: 0 })
+      );
+      expect(ncmMocks.user_playlist).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ uid: 7788, limit: 100, offset: 100 })
+      );
+
+      expect(playlists).toHaveLength(119);
+      expect(playlists[0].id).toBe('1000');
+      expect(playlists[0].isLiked).toBe(true);
+      expect(playlists[1].isLiked).toBe(false);
+      // 第 2 页首条不因页内索引为 0 被误标 isLiked
+      expect(playlists[100].id).toBe('2000');
+      expect(playlists[100].isLiked).toBe(false);
+      // 重复条目保留先出现版本
+      expect(playlists[99].name).toBe('歌单 99');
+    });
+
+    it('getUserPlaylists 最多拉取 20 页防止 more=true 死循环', async () => {
+      const provider = new NeteaseProvider(createCredentialStore('MUSIC_U=tok'));
+      ncmMocks.user_account.mockResolvedValueOnce({
+        status: 200,
+        body: { code: 200, profile: { userId: 7789, nickname: 'HeavyUser' } }
+      });
+
+      ncmMocks.user_playlist.mockImplementation(async (params: Record<string, unknown>) => {
+        const offset = Number(params.offset ?? 0);
+        return {
+          status: 200,
+          body: {
+            code: 200,
+            more: true,
+            playlist: Array.from({ length: 100 }, (_, i) => ({
+              id: offset + i + 1,
+              name: `PL ${offset + i + 1}`,
+              subscribed: true,
+              trackCount: 1
+            }))
+          }
+        };
+      });
+
+      const playlists = await provider.getUserPlaylists();
+      expect(ncmMocks.user_playlist).toHaveBeenCalledTimes(20);
+      expect(playlists).toHaveLength(2000);
+    });
+
+    it('歌单 CRUD 与收藏操作在未登录时全部抛出 AUTH_REQUIRED', async () => {
+      const guest = new NeteaseProvider(createCredentialStore(''));
+      await expect(guest.createPlaylist('新建')).rejects.toMatchObject({
+        name: 'ProviderError',
+        code: 'AUTH_REQUIRED'
+      });
+      await expect(guest.renamePlaylist('100', '新名')).rejects.toMatchObject({
+        name: 'ProviderError',
+        code: 'AUTH_REQUIRED'
+      });
+      await expect(guest.deletePlaylist('100')).rejects.toMatchObject({
+        name: 'ProviderError',
+        code: 'AUTH_REQUIRED'
+      });
+      await expect(guest.removeTrackFromPlaylist('100', '200')).rejects.toMatchObject({
+        name: 'ProviderError',
+        code: 'AUTH_REQUIRED'
+      });
+      await expect(guest.toggleSubscribePlaylist('100', true)).rejects.toMatchObject({
+        name: 'ProviderError',
+        code: 'AUTH_REQUIRED'
+      });
+    });
+
+    it('createPlaylist / renamePlaylist / deletePlaylist / removeTrackFromPlaylist / toggleSubscribePlaylist 校验参数与返回码', async () => {
+      const provider = new NeteaseProvider(createCredentialStore('MUSIC_U=tok'));
+
+      // createPlaylist (普通 + 隐私)
+      ncmMocks.playlist_create.mockResolvedValueOnce({
+        status: 200,
+        body: {
+          code: 200,
+          id: 55001,
+          playlist: { id: 55001, name: '私密歌单', coverImgUrl: 'http://p1.music.126.net/a.jpg', trackCount: 0 }
+        }
+      });
+      const createdPrivate = await provider.createPlaylist('私密歌单', true);
+      expect(ncmMocks.playlist_create).toHaveBeenCalledWith(
+        expect.objectContaining({ name: '私密歌单', privacy: '10' })
+      );
+      expect(createdPrivate).toMatchObject({
+        uid: 'netease:55001',
+        id: '55001',
+        name: '私密歌单',
+        isMine: true,
+        isLiked: false
+      });
+
+      ncmMocks.playlist_create.mockResolvedValueOnce({
+        status: 200,
+        body: { code: 200, id: 55002, playlist: { id: 55002, name: '公开歌单', trackCount: 0 } }
+      });
+      await provider.createPlaylist('公开歌单', false);
+      const secondCallArg = ncmMocks.playlist_create.mock.calls[1][0] as Record<string, unknown>;
+      expect(secondCallArg.name).toBe('公开歌单');
+      expect(secondCallArg.privacy).toBeUndefined();
+
+      // renamePlaylist
+      ncmMocks.playlist_name_update.mockResolvedValueOnce({ status: 200, body: { code: 200 } });
+      expect(await provider.renamePlaylist('55001', '改名后')).toBe(true);
+      expect(ncmMocks.playlist_name_update).toHaveBeenCalledWith(
+        expect.objectContaining({ id: '55001', name: '改名后' })
+      );
+      ncmMocks.playlist_name_update.mockResolvedValueOnce({ status: 200, body: { code: 400, message: '名称非法' } });
+      await expect(provider.renamePlaylist('55001', '坏名')).rejects.toMatchObject({
+        name: 'ProviderError',
+        code: 'UNKNOWN_ERROR'
+      });
+
+      // deletePlaylist
+      ncmMocks.playlist_delete.mockResolvedValueOnce({ status: 200, body: { code: 200 } });
+      expect(await provider.deletePlaylist('55001')).toBe(true);
+      expect(ncmMocks.playlist_delete).toHaveBeenCalledWith(expect.objectContaining({ id: '55001' }));
+
+      // removeTrackFromPlaylist 嵌套 body.body.code 校验
+      ncmMocks.playlist_tracks.mockResolvedValueOnce({
+        status: 200,
+        body: { code: 200, body: { code: 200 } }
+      });
+      expect(await provider.removeTrackFromPlaylist('55001', '186016')).toBe(true);
+      expect(ncmMocks.playlist_tracks).toHaveBeenCalledWith(
+        expect.objectContaining({ op: 'del', pid: '55001', tracks: '186016' })
+      );
+
+      ncmMocks.playlist_tracks.mockResolvedValueOnce({
+        status: 200,
+        body: { code: 200, body: { code: 500, message: '无权移出' } }
+      });
+      await expect(provider.removeTrackFromPlaylist('55001', '186016')).rejects.toMatchObject({
+        name: 'ProviderError',
+        code: 'UNKNOWN_ERROR',
+        message: '无权移出'
+      });
+
+      // toggleSubscribePlaylist (t: 1 收藏 / t: 2 取消收藏)
+      ncmMocks.playlist_subscribe.mockResolvedValueOnce({ status: 200, body: { code: 200 } });
+      expect(await provider.toggleSubscribePlaylist('88001', true)).toBe(true);
+      expect(ncmMocks.playlist_subscribe).toHaveBeenCalledWith(
+        expect.objectContaining({ t: 1, id: '88001' })
+      );
+
+      ncmMocks.playlist_subscribe.mockResolvedValueOnce({ status: 200, body: { code: 200 } });
+      expect(await provider.toggleSubscribePlaylist('88001', false)).toBe(true);
+      expect(ncmMocks.playlist_subscribe).toHaveBeenCalledWith(
+        expect.objectContaining({ t: 2, id: '88001' })
+      );
     });
   });
 });

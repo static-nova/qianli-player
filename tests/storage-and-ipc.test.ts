@@ -1206,6 +1206,109 @@ describe('IPC Validation & registerIpcHandlers', () => {
       undefined
     );
   });
+
+  it('validates Task 8 playlist CRUD IPC channels (sender auth, numeric IDs, 1..80 name, booleans)', async () => {
+    const mockWebContents = { send: vi.fn() };
+    const mockWindow = {
+      isDestroyed: () => false,
+      webContents: mockWebContents
+    };
+
+    const createPlaylist = vi.fn(async (name: string, privacy: boolean) => ({
+      uid: 'netease:9001',
+      id: '9001',
+      provider: 'netease' as const,
+      name,
+      description: '',
+      coverUrl: '',
+      trackCount: 0,
+      isMine: true,
+      isLiked: false,
+      privacy
+    }));
+    const renamePlaylist = vi.fn(async () => true);
+    const deletePlaylist = vi.fn(async () => true);
+    const removeTrackFromPlaylist = vi.fn(async () => true);
+    const toggleSubscribePlaylist = vi.fn(async () => true);
+
+    registerIpcHandlers({
+      getWindow: () => mockWindow as unknown as Electron.BrowserWindow,
+      registry: {
+        createPlaylist,
+        renamePlaylist,
+        deletePlaylist,
+        removeTrackFromPlaylist,
+        toggleSubscribePlaylist
+      } as never,
+      audioProxy: { registerStream: vi.fn() } as never,
+      stateStore: new StateStore(tmpDir),
+      allowedUrlCheck: (url) => url.startsWith('http://localhost:5173/')
+    });
+
+    const validEvent = {
+      sender: mockWebContents,
+      senderFrame: { url: 'http://localhost:5173/index.html' }
+    };
+    const untrustedEvent = {
+      sender: mockWebContents,
+      senderFrame: { url: 'https://evil.example/' }
+    };
+
+    const createH = electronMock.invokeHandlers.get(IPC_CHANNELS.LIBRARY_CREATE_PLAYLIST)!;
+    const renameH = electronMock.invokeHandlers.get(IPC_CHANNELS.LIBRARY_RENAME_PLAYLIST)!;
+    const deleteH = electronMock.invokeHandlers.get(IPC_CHANNELS.LIBRARY_DELETE_PLAYLIST)!;
+    const removeH = electronMock.invokeHandlers.get(IPC_CHANNELS.LIBRARY_REMOVE_FROM_PLAYLIST)!;
+    const subscribeH = electronMock.invokeHandlers.get(IPC_CHANNELS.LIBRARY_SUBSCRIBE_PLAYLIST)!;
+
+    expect(createH).toBeTypeOf('function');
+    expect(renameH).toBeTypeOf('function');
+    expect(deleteH).toBeTypeOf('function');
+    expect(removeH).toBeTypeOf('function');
+    expect(subscribeH).toBeTypeOf('function');
+
+    // 未授权来源全部拒绝
+    expect(((await createH(untrustedEvent, '新歌单', false)) as { ok: boolean }).ok).toBe(false);
+    expect(((await renameH(untrustedEvent, '9001', '改名')) as { ok: boolean }).ok).toBe(false);
+    expect(((await deleteH(untrustedEvent, '9001')) as { ok: boolean }).ok).toBe(false);
+    expect(((await removeH(untrustedEvent, '9001', '186016')) as { ok: boolean }).ok).toBe(false);
+    expect(((await subscribeH(untrustedEvent, '9001', true)) as { ok: boolean }).ok).toBe(false);
+
+    // 非法名称、超长名称（>80）、非法 ID、非法布尔值全部拦截
+    const over80 = 'a'.repeat(81);
+    expect(((await createH(validEvent, '   ', false)) as { ok: boolean }).ok).toBe(false);
+    expect(((await createH(validEvent, over80, false)) as { ok: boolean }).ok).toBe(false);
+    expect(((await createH(validEvent, '合法名', 'true')) as { ok: boolean }).ok).toBe(false);
+    expect(((await renameH(validEvent, '../123', '合法名')) as { ok: boolean }).ok).toBe(false);
+    expect(((await renameH(validEvent, '9001', '')) as { ok: boolean }).ok).toBe(false);
+    expect(((await renameH(validEvent, '9001', over80)) as { ok: boolean }).ok).toBe(false);
+    expect(((await deleteH(validEvent, 'not-num')) as { ok: boolean }).ok).toBe(false);
+    expect(((await removeH(validEvent, 'abc', '186016')) as { ok: boolean }).ok).toBe(false);
+    expect(((await removeH(validEvent, '9001', 'bad-track')) as { ok: boolean }).ok).toBe(false);
+    expect(((await subscribeH(validEvent, 'bad', true)) as { ok: boolean }).ok).toBe(false);
+    expect(((await subscribeH(validEvent, '9001', 1)) as { ok: boolean }).ok).toBe(false);
+    expect(createPlaylist).not.toHaveBeenCalled();
+    expect(renamePlaylist).not.toHaveBeenCalled();
+    expect(deletePlaylist).not.toHaveBeenCalled();
+    expect(removeTrackFromPlaylist).not.toHaveBeenCalled();
+    expect(toggleSubscribePlaylist).not.toHaveBeenCalled();
+
+    // 合法参数透传（含 80 字边界与首尾空白裁剪）
+    const exact80 = '歌'.repeat(80);
+    expect(((await createH(validEvent, `  ${exact80}  `, true)) as { ok: boolean }).ok).toBe(true);
+    expect(createPlaylist).toHaveBeenCalledWith(exact80, true);
+
+    expect(((await renameH(validEvent, '9001', '  深夜漫游  ')) as { ok: boolean }).ok).toBe(true);
+    expect(renamePlaylist).toHaveBeenCalledWith('9001', '深夜漫游');
+
+    expect(((await deleteH(validEvent, '9001')) as { ok: boolean }).ok).toBe(true);
+    expect(deletePlaylist).toHaveBeenCalledWith('9001');
+
+    expect(((await removeH(validEvent, '9001', '186016')) as { ok: boolean }).ok).toBe(true);
+    expect(removeTrackFromPlaylist).toHaveBeenCalledWith('9001', '186016');
+
+    expect(((await subscribeH(validEvent, '9001', false)) as { ok: boolean }).ok).toBe(true);
+    expect(toggleSubscribePlaylist).toHaveBeenCalledWith('9001', false);
+  });
 });
 
 describe('Production Build CSP Meta Injection', () => {

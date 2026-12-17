@@ -81,6 +81,11 @@ interface LibraryStore {
   clearPrivateLibrary(provider?: ProviderId): void;
   toggleLikeTrack(track: UnifiedTrack): Promise<boolean>;
   addTrackToPlaylist(playlist: UnifiedPlaylist, track: UnifiedTrack): Promise<boolean>;
+  createPlaylist(name: string, privacy?: boolean): Promise<UnifiedPlaylist | null>;
+  renamePlaylist(playlistId: string, name: string): Promise<boolean>;
+  deletePlaylist(playlistId: string): Promise<boolean>;
+  removeTrackFromPlaylist(playlist: UnifiedPlaylist, track: UnifiedTrack): Promise<boolean>;
+  toggleSubscribePlaylist(playlist: UnifiedPlaylist, subscribe: boolean): Promise<boolean>;
   selectPlaylist(playlist: UnifiedPlaylist): Promise<void>;
   loadMorePlaylistTracks(): Promise<void>;
   loadAllActivePlaylistTracks(): Promise<void>;
@@ -494,6 +499,227 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
         collectingTrackUid: s.collectingTrackUid === track.uid ? null : s.collectingTrackUid
       }));
       useUiStore.getState().showToast('收藏到歌单失败');
+      return false;
+    }
+  },
+
+  async createPlaylist(name, privacy = false) {
+    const cleanName = name.trim();
+    if (!cleanName) {
+      useUiStore.getState().showToast('请输入歌单名称');
+      return null;
+    }
+    if (cleanName.length > 80) {
+      useUiStore.getState().showToast('歌单名称不能超过 80 个字符');
+      return null;
+    }
+    const api = window.qianliAPI.createPlaylist;
+    if (!api) {
+      useUiStore.getState().showToast('当前版本暂不支持新建歌单');
+      return null;
+    }
+    try {
+      const res = await api(cleanName, privacy);
+      if (res.ok && res.data) {
+        await get().fetchPlaylists('netease');
+        useUiStore.getState().showToast(`已创建歌单「${res.data.name}」`);
+        return res.data;
+      }
+      useUiStore.getState().showToast(res.error?.message ?? '新建歌单失败');
+      return null;
+    } catch {
+      useUiStore.getState().showToast('新建歌单失败');
+      return null;
+    }
+  },
+
+  async renamePlaylist(playlistId, name) {
+    const target =
+      get().playlists.netease.find((pl) => pl.id === playlistId) ??
+      (get().activePlaylist?.id === playlistId ? get().activePlaylist : null);
+    if (target?.isLiked) {
+      useUiStore.getState().showToast('「我喜欢的音乐」不支持重命名');
+      return false;
+    }
+    const cleanName = name.trim();
+    if (!cleanName) {
+      useUiStore.getState().showToast('请输入歌单名称');
+      return false;
+    }
+    if (cleanName.length > 80) {
+      useUiStore.getState().showToast('歌单名称不能超过 80 个字符');
+      return false;
+    }
+    const api = window.qianliAPI.renamePlaylist;
+    if (!api) {
+      useUiStore.getState().showToast('当前版本暂不支持重命名歌单');
+      return false;
+    }
+    try {
+      const res = await api(playlistId, cleanName);
+      if (res.ok) {
+        set((s) => ({
+          playlists: {
+            ...s.playlists,
+            netease: s.playlists.netease.map((pl) =>
+              pl.id === playlistId ? { ...pl, name: cleanName } : pl
+            )
+          },
+          activePlaylist:
+            s.activePlaylist?.id === playlistId
+              ? { ...s.activePlaylist, name: cleanName }
+              : s.activePlaylist
+        }));
+        useUiStore.getState().showToast(`已重命名为「${cleanName}」`);
+        return true;
+      }
+      useUiStore.getState().showToast(res.error?.message ?? '重命名歌单失败');
+      return false;
+    } catch {
+      useUiStore.getState().showToast('重命名歌单失败');
+      return false;
+    }
+  },
+
+  async deletePlaylist(playlistId) {
+    const target =
+      get().playlists.netease.find((pl) => pl.id === playlistId) ??
+      (get().activePlaylist?.id === playlistId ? get().activePlaylist : null);
+    if (target?.isLiked) {
+      useUiStore.getState().showToast('「我喜欢的音乐」不支持删除');
+      return false;
+    }
+    const api = window.qianliAPI.deletePlaylist;
+    if (!api) {
+      useUiStore.getState().showToast('当前版本暂不支持删除歌单');
+      return false;
+    }
+    try {
+      const res = await api(playlistId);
+      if (res.ok) {
+        const deletedActive = get().activePlaylist?.id === playlistId;
+        if (deletedActive) {
+          playlistReqSeq++;
+        }
+        set((s) => ({
+          playlists: {
+            ...s.playlists,
+            netease: s.playlists.netease.filter((pl) => pl.id !== playlistId)
+          },
+          ...(deletedActive
+            ? {
+                activePlaylist: null,
+                activeTracks: [],
+                activePlaylistHasMore: false,
+                loadingTracks: false,
+                loadingMoreTracks: false
+              }
+            : {})
+        }));
+        if (deletedActive) {
+          useUiStore.getState().setActiveView('home');
+        }
+        useUiStore
+          .getState()
+          .showToast(target?.name ? `已删除歌单「${target.name}」` : '已删除歌单');
+        return true;
+      }
+      useUiStore.getState().showToast(res.error?.message ?? '删除歌单失败');
+      return false;
+    } catch {
+      useUiStore.getState().showToast('删除歌单失败');
+      return false;
+    }
+  },
+
+  async removeTrackFromPlaylist(playlist, track) {
+    const api = window.qianliAPI.removeTrackFromPlaylist;
+    if (!api) {
+      useUiStore.getState().showToast('当前版本暂不支持移出歌单曲目');
+      return false;
+    }
+
+    const stateBefore = get();
+    const isViewingTarget = stateBefore.activePlaylist?.uid === playlist.uid;
+    const removedIndex = isViewingTarget
+      ? stateBefore.activeTracks.findIndex((t) => t.uid === track.uid)
+      : -1;
+    let decrementedCount = false;
+
+    if (isViewingTarget && removedIndex >= 0) {
+      set((s) => {
+        if (s.activePlaylist?.uid !== playlist.uid) return s;
+        const nextTracks = s.activeTracks.filter((t) => t.uid !== track.uid);
+        if (nextTracks.length === s.activeTracks.length) return s;
+        const nextTrackCount = s.activePlaylist.trackCount > 0 ? s.activePlaylist.trackCount - 1 : 0;
+        decrementedCount = s.activePlaylist.trackCount > 0;
+        return {
+          activeTracks: nextTracks,
+          activePlaylist: { ...s.activePlaylist, trackCount: nextTrackCount }
+        };
+      });
+    }
+
+    const rollbackTrack = () => {
+      if (removedIndex < 0) return;
+      set((s) => {
+        if (s.activePlaylist?.uid !== playlist.uid) return s;
+        if (s.activeTracks.some((t) => t.uid === track.uid)) return s;
+        const insertAt = Math.min(removedIndex, s.activeTracks.length);
+        const restored = [
+          ...s.activeTracks.slice(0, insertAt),
+          track,
+          ...s.activeTracks.slice(insertAt)
+        ];
+        return {
+          activeTracks: restored,
+          activePlaylist: decrementedCount
+            ? { ...s.activePlaylist, trackCount: s.activePlaylist.trackCount + 1 }
+            : s.activePlaylist
+        };
+      });
+    };
+
+    try {
+      const res = await api(playlist.id, track.id);
+      if (res.ok) {
+        useUiStore.getState().showToast(`已从「${playlist.name}」移出 · ${track.title}`);
+        await get().fetchPlaylists(playlist.provider);
+        return true;
+      }
+      rollbackTrack();
+      useUiStore.getState().showToast(res.error?.message ?? '从歌单移除曲目失败');
+      return false;
+    } catch {
+      rollbackTrack();
+      useUiStore.getState().showToast('从歌单移除曲目失败');
+      return false;
+    }
+  },
+
+  async toggleSubscribePlaylist(playlist, subscribe) {
+    const api = window.qianliAPI.toggleSubscribePlaylist;
+    if (!api) {
+      useUiStore.getState().showToast('当前版本暂不支持收藏歌单');
+      return false;
+    }
+    try {
+      const res = await api(playlist.id, subscribe);
+      if (res.ok) {
+        await get().fetchPlaylists('netease');
+        useUiStore
+          .getState()
+          .showToast(
+            subscribe ? `已收藏歌单「${playlist.name}」` : `已取消收藏「${playlist.name}」`
+          );
+        return true;
+      }
+      useUiStore
+        .getState()
+        .showToast(res.error?.message ?? (subscribe ? '收藏歌单失败' : '取消收藏歌单失败'));
+      return false;
+    } catch {
+      useUiStore.getState().showToast(subscribe ? '收藏歌单失败' : '取消收藏歌单失败');
       return false;
     }
   },
