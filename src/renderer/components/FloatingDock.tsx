@@ -260,9 +260,12 @@ export function FloatingDock() {
   const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
   const ambientColors = useUiStore((s) => s.ambientColors);
   const ambientGlow = useUiStore((s) => s.settings.ambientGlow);
+  const desktopLyricsEnabled = useUiStore((s) => s.settings.desktopLyricsEnabled);
+  const desktopLyricsLocked = useUiStore((s) => s.settings.desktopLyricsLocked);
   const theme = useUiStore((s) => s.theme);
   const setQueueOpen = useUiStore((s) => s.setQueueOpen);
   const setLyricsOpen = useUiStore((s) => s.setLyricsOpen);
+  const updateSettings = useUiStore((s) => s.updateSettings);
 
   const likedIds = useLibraryStore((s) => s.likedIds);
   const likingTrackUid = useLibraryStore((s) => s.likingTrackUid);
@@ -286,6 +289,11 @@ export function FloatingDock() {
     : false;
   const isLiking = Boolean(currentTrack && likingTrackUid === currentTrack.uid);
   const isSpecialPlayMode = playMode !== 'list';
+  const desktopLyricsTitle = desktopLyricsEnabled
+    ? desktopLyricsLocked
+      ? '桌面歌词已锁定，右键托盘或在设置中解锁'
+      : '关闭桌面歌词'
+    : '开启桌面歌词';
 
   const handleDockClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!currentTrack) return;
@@ -550,11 +558,33 @@ export function FloatingDock() {
               )}
             </button>
 
+            <button
+              type="button"
+              onClick={() => updateSettings({ desktopLyricsEnabled: !desktopLyricsEnabled })}
+              title={desktopLyricsTitle}
+              aria-label={desktopLyricsTitle}
+              aria-pressed={desktopLyricsEnabled}
+              className="qianli-press-icon qianli-ripple relative w-7 h-7 lg:w-8 lg:h-8 rounded-full flex items-center justify-center acrylic-hover shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+              style={{
+                background: desktopLyricsEnabled ? 'var(--pill-active-bg)' : 'transparent',
+                color: desktopLyricsEnabled ? 'var(--pill-active-text)' : 'var(--text-secondary)'
+              }}
+            >
+              <span className="text-[12px] font-semibold leading-none">词</span>
+              {desktopLyricsEnabled && desktopLyricsLocked && (
+                <span
+                  className="w-1.5 h-1.5 rounded-full absolute top-1 right-1"
+                  style={{ background: 'var(--status-warning)' }}
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+
             <VolumeSlider
               volume={volume}
               isDark={isDark}
               onChange={setVolume}
-              className="w-[82px] lg:w-[96px] xl:w-[114px]"
+              className="w-[72px] lg:w-[90px] xl:w-[110px]"
             />
 
             <button

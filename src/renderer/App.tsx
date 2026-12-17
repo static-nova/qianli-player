@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
+import { findActiveLyricIndex } from '@shared/lyrics';
+import type { DesktopLyricsPayload } from '@shared/types';
 import { AlbumView } from '@renderer/components/AlbumView';
 import { ArtistView } from '@renderer/components/ArtistView';
 import { AuthModal } from '@renderer/components/AuthModal';
@@ -33,6 +35,7 @@ export function App() {
   const theme = useUiStore((s) => s.theme);
   const windowMaterial = useUiStore((s) => s.settings.windowMaterial);
   const ambientGlow = useUiStore((s) => s.settings.ambientGlow);
+  const desktopLyricsEnabled = useUiStore((s) => s.settings.desktopLyricsEnabled);
   const activeView = useUiStore((s) => s.activeView);
   const lyricsOpen = useUiStore((s) => s.lyricsOpen);
   const ambientColors = useUiStore((s) => s.ambientColors);
@@ -208,6 +211,10 @@ export function App() {
       scheduleSettleIfTransient(snapshot.transition);
     });
 
+    const offDesktopLyricsSettings = window.qianliAPI.onDesktopLyricsSettingsChanged?.((patch) => {
+      useUiStore.getState().syncDesktopLyricsFromMain(patch);
+    });
+
     void window.qianliAPI
       .getWindowState?.()
       .then((snapshot) => {
@@ -222,9 +229,152 @@ export function App() {
       offAuth();
       offSystemTheme?.();
       offWindowState?.();
+      offDesktopLyricsSettings?.();
       if (settleTimer) clearTimeout(settleTimer);
     };
   }, []);
+
+  // 桌面悬浮歌词双向同步：仅在开启时订阅播控与歌词状态，关闭时零开销
+  useEffect(() => {
+    if (!desktopLyricsEnabled || !window.qianliAPI?.pushDesktopLyricsState) {
+      return undefined;
+    }
+
+    const THROTTLE_MS = 150;
+    let throttleTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastPushedAt = 0;
+    let lastTrackUid = '';
+    let lastLineIdx = -2;
+    let lastIsPlaying = false;
+    let lastLyricsRef: unknown = null;
+    let lastOffsetMs = 0;
+    let lastStyleKey = '';
+    let lastTimeMs = 0;
+
+    const buildPayload = (): {
+      payload: DesktopLyricsPayload;
+      trackUid: string;
+      lineIdx: number;
+      lyricsRef: unknown;
+      styleKey: string;
+    } => {
+      const player = usePlayerStore.getState();
+      const ui = useUiStore.getState();
+      const track = player.currentIndex >= 0 ? (player.queue[player.currentIndex] ?? null) : null;
+      const previewBase = player.isPreviewOnly && player.previewStartMs > 0 ? player.previewStartMs : 0;
+      const syncTimeMs = player.currentTimeMs + previewBase;
+      const effectiveTimeMs = syncTimeMs + player.lyricOffsetMs;
+      const lineIdx = findActiveLyricIndex(player.lyrics, effectiveTimeMs);
+      const activeLine = lineIdx >= 0 ? player.lyrics[lineIdx] : null;
+      const nextLineObj = lineIdx >= 0 ? player.lyrics[lineIdx + 1] : player.lyrics[0];
+
+      const payload: DesktopLyricsPayload = {
+        trackTitle: track?.title ?? '',
+        artist: track ? track.artists.join(' / ') : '',
+        isPlaying: player.isPlaying,
+        currentLine: activeLine?.text ?? '',
+        nextLine: nextLineObj?.text ?? '',
+        ...(ui.settings.lyricShowTranslation && activeLine?.translation
+          ? { translation: activeLine.translation }
+          : {}),
+        ...(activeLine?.words && activeLine.words.length > 0 ? { words: activeLine.words } : {}),
+        ...(activeLine ? { lineStartMs: activeLine.timeMs } : {}),
+        ...(activeLine?.endMs !== undefined ? { lineEndMs: activeLine.endMs } : {}),
+        currentTimeMs: syncTimeMs,
+        lyricOffsetMs: player.lyricOffsetMs,
+        updatedAt: Date.now(),
+        locked: ui.settings.desktopLyricsLocked,
+        fontSize: ui.settings.desktopLyricsFontSize,
+        opacity: ui.settings.desktopLyricsOpacity,
+        theme: ui.theme
+      };
+
+      const styleKey = `${ui.theme}:${ui.settings.desktopLyricsLocked ? 1 : 0}:${ui.settings.desktopLyricsFontSize}:${ui.settings.desktopLyricsOpacity}:${ui.settings.lyricShowTranslation ? 1 : 0}`;
+      return {
+        payload,
+        trackUid: track?.uid ?? '',
+        lineIdx,
+        lyricsRef: player.lyrics,
+        styleKey
+      };
+    };
+
+    const flushNow = () => {
+      if (throttleTimer) {
+        clearTimeout(throttleTimer);
+        throttleTimer = null;
+      }
+      const snap = buildPayload();
+      lastPushedAt = Date.now();
+      lastTrackUid = snap.trackUid;
+      lastLineIdx = snap.lineIdx;
+      lastIsPlaying = snap.payload.isPlaying;
+      lastLyricsRef = snap.lyricsRef;
+      lastOffsetMs = snap.payload.lyricOffsetMs;
+      lastStyleKey = snap.styleKey;
+      lastTimeMs = snap.payload.currentTimeMs;
+      window.qianliAPI.pushDesktopLyricsState?.(snap.payload);
+    };
+
+    const scheduleSync = (forceImmediate = false) => {
+      const snap = buildPayload();
+      const jumped = Math.abs(snap.payload.currentTimeMs - lastTimeMs) > 400;
+      const immediate =
+        forceImmediate ||
+        snap.trackUid !== lastTrackUid ||
+        snap.lineIdx !== lastLineIdx ||
+        snap.payload.isPlaying !== lastIsPlaying ||
+        snap.lyricsRef !== lastLyricsRef ||
+        snap.payload.lyricOffsetMs !== lastOffsetMs ||
+        snap.styleKey !== lastStyleKey ||
+        jumped;
+
+      if (immediate) {
+        flushNow();
+        return;
+      }
+
+      if (!snap.payload.isPlaying) {
+        return;
+      }
+
+      const elapsed = Date.now() - lastPushedAt;
+      if (elapsed >= THROTTLE_MS) {
+        flushNow();
+      } else if (!throttleTimer) {
+        throttleTimer = setTimeout(() => {
+          throttleTimer = null;
+          flushNow();
+        }, THROTTLE_MS - elapsed);
+      }
+    };
+
+    flushNow();
+
+    const unsubPlayer = usePlayerStore.subscribe(() => {
+      scheduleSync(false);
+    });
+    const unsubUi = useUiStore.subscribe((state, prev) => {
+      if (
+        state.theme !== prev.theme ||
+        state.settings.desktopLyricsLocked !== prev.settings.desktopLyricsLocked ||
+        state.settings.desktopLyricsFontSize !== prev.settings.desktopLyricsFontSize ||
+        state.settings.desktopLyricsOpacity !== prev.settings.desktopLyricsOpacity ||
+        state.settings.lyricShowTranslation !== prev.settings.lyricShowTranslation
+      ) {
+        scheduleSync(true);
+      }
+    });
+
+    return () => {
+      unsubPlayer();
+      unsubUi();
+      if (throttleTimer) {
+        clearTimeout(throttleTimer);
+        throttleTimer = null;
+      }
+    };
+  }, [desktopLyricsEnabled]);
 
   // 应用内快捷键：Ctrl/Meta+K 聚焦搜索、Escape 关闭浮层、Space/方向键/M/L 播控与歌词切换
   useEffect(() => {

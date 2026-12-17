@@ -8,6 +8,9 @@ import {
 import type {
   AudioQuality,
   AuthStatus,
+  DesktopLyricsCommand,
+  DesktopLyricsPayload,
+  DesktopLyricsSettingsPatch,
   InitialWindowAppearance,
   PersistedPlayerState,
   ProviderId,
@@ -118,6 +121,27 @@ const api: QianliAPI = {
     const listener = (_e: Electron.IpcRendererEvent, state: WindowStateSnapshot) => cb(state);
     ipcRenderer.on(IPC_CHANNELS.EVENT_WINDOW_STATE, listener);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_WINDOW_STATE, listener);
+  },
+
+  setDesktopLyricsOpen: (open: boolean) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_LYRICS_SET_OPEN, open),
+  setDesktopLyricsLocked: (locked: boolean) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_LYRICS_SET_LOCKED, locked),
+  pushDesktopLyricsState: (payload: DesktopLyricsPayload) => {
+    ipcRenderer.send(IPC_CHANNELS.DESKTOP_LYRICS_PUSH_STATE, payload);
+  },
+  onDesktopLyricsState: (cb: (payload: DesktopLyricsPayload) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, payload: DesktopLyricsPayload) => cb(payload);
+    ipcRenderer.on(IPC_CHANNELS.EVENT_DESKTOP_LYRICS_STATE, listener);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_DESKTOP_LYRICS_STATE, listener);
+  },
+  sendDesktopLyricsCommand: (cmd: DesktopLyricsCommand) => {
+    ipcRenderer.send(IPC_CHANNELS.DESKTOP_LYRICS_COMMAND, cmd);
+  },
+  onDesktopLyricsSettingsChanged: (cb: (patch: DesktopLyricsSettingsPatch) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, patch: DesktopLyricsSettingsPatch) => cb(patch);
+    ipcRenderer.on(IPC_CHANNELS.EVENT_DESKTOP_LYRICS_SETTINGS, listener);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_DESKTOP_LYRICS_SETTINGS, listener);
   }
 };
 

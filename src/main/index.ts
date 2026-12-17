@@ -1,13 +1,21 @@
 import { app, BrowserWindow, globalShortcut, nativeTheme, session, type Tray } from 'electron';
 import { IPC_CHANNELS } from '@shared/ipc-channels';
 import { sanitizeAppSettings } from '@shared/settings';
-import type { CloseAction, ThemeMode, ThemePreference, WindowMaterial } from '@shared/types';
+import type {
+  CloseAction,
+  DesktopLyricsBounds,
+  DesktopLyricsSettingsPatch,
+  ThemeMode,
+  ThemePreference,
+  WindowMaterial
+} from '@shared/types';
 import { registerIpcHandlers } from './ipc/register-handlers';
 import { NeteaseProvider } from './providers/netease/netease-provider';
 import { ProviderRegistry } from './providers/registry';
 import { AudioProxyServer } from './proxy/audio-proxy';
 import { CredentialStore } from './storage/credential-store';
 import { sanitizeThemeMode, StateStore } from './storage/state-store';
+import { DesktopLyricsController } from './window/desktop-lyrics-window';
 import {
   applyWindowMaterial,
   createMainWindow,
@@ -19,6 +27,7 @@ import {
 import {
   setupTrayAndShortcuts,
   syncGlobalMediaShortcuts,
+  updateTrayDesktopLyricsState,
   updateTrayState
 } from './window/tray-and-shortcuts';
 
@@ -32,11 +41,41 @@ let quitWatchdog: ReturnType<typeof setTimeout> | null = null;
 let runtimeCloseAction: CloseAction = 'tray';
 let runtimeThemePreference: ThemePreference = 'dark';
 let runtimeWindowMaterial: WindowMaterial = 'acrylic';
+let runtimeDesktopLyricsLocked = false;
+let runtimeDesktopLyricsBounds: DesktopLyricsBounds | undefined;
 
 const QUIT_WATCHDOG_MS = 6000;
 const PROXY_STOP_TIMEOUT_MS = 2500;
 
 const audioProxy = new AudioProxyServer();
+
+function notifyMainDesktopLyricsSettings(patch: DesktopLyricsSettingsPatch): void {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send(IPC_CHANNELS.EVENT_DESKTOP_LYRICS_SETTINGS, patch);
+  }
+}
+
+const desktopLyrics = new DesktopLyricsController({
+  onBoundsChanged: (bounds) => {
+    runtimeDesktopLyricsBounds = bounds;
+    notifyMainDesktopLyricsSettings({ bounds });
+  },
+  onOpenChanged: (enabled) => {
+    updateTrayDesktopLyricsState(tray, {
+      enabled,
+      locked: runtimeDesktopLyricsLocked
+    });
+    notifyMainDesktopLyricsSettings({ enabled });
+  },
+  onLockedChanged: (locked) => {
+    runtimeDesktopLyricsLocked = locked;
+    updateTrayDesktopLyricsState(tray, {
+      enabled: desktopLyrics.isOpen(),
+      locked
+    });
+    notifyMainDesktopLyricsSettings({ locked });
+  }
+});
 
 function configureSessionSecurity(audioProxyPort: number): void {
   // 默认拒绝一切未显式授权的浏览器敏感权限（麦克风、摄像头、通知、定位等）
@@ -131,6 +170,7 @@ if (!gotLock) {
         return;
       }
       isQuitting = true;
+      desktopLyrics.destroy();
       const canCloseNow = prepareAnimatedWindowClose(win, () => {
         if (!win.isDestroyed()) {
           win.close();
@@ -175,12 +215,15 @@ if (!gotLock) {
       runtimeCloseAction = initialSettings.closeAction;
       runtimeThemePreference = initialSettings.themePreference;
       runtimeWindowMaterial = initialSettings.windowMaterial;
+      runtimeDesktopLyricsLocked = initialSettings.desktopLyricsLocked;
+      runtimeDesktopLyricsBounds = initialSettings.desktopLyricsBounds;
 
       const netease = new NeteaseProvider(credentialStore);
       const registry = new ProviderRegistry(netease);
 
       registerIpcHandlers({
         getWindow: () => mainWindow,
+        getDesktopLyricsWindow: () => desktopLyrics.getWindow(),
         registry,
         audioProxy,
         stateStore: store,
@@ -192,6 +235,31 @@ if (!gotLock) {
         },
         onTrayStateUpdated: (payload) => {
           updateTrayState(tray, payload);
+        },
+        onDesktopLyricsSetOpen: (open) => {
+          if (open) {
+            desktopLyrics.open(runtimeDesktopLyricsBounds, runtimeDesktopLyricsLocked);
+            return desktopLyrics.isOpen();
+          }
+          desktopLyrics.close();
+          return false;
+        },
+        onDesktopLyricsSetLocked: (locked) => {
+          runtimeDesktopLyricsLocked = locked;
+          desktopLyrics.setLocked(locked);
+          return desktopLyrics.isLocked();
+        },
+        onDesktopLyricsPushState: (payload) => {
+          desktopLyrics.pushState(payload);
+        },
+        onDesktopLyricsCommand: (cmd) => {
+          if (cmd === 'close') {
+            desktopLyrics.close();
+          } else if (cmd === 'toggle-lock') {
+            const nextLocked = !desktopLyrics.isLocked();
+            runtimeDesktopLyricsLocked = nextLocked;
+            desktopLyrics.setLocked(nextLocked);
+          }
         }
       });
 
@@ -200,6 +268,25 @@ if (!gotLock) {
         showMainWindow,
         () => {
           isQuitting = true;
+          desktopLyrics.destroy();
+        },
+        {
+          getState: () => ({
+            enabled: desktopLyrics.isOpen() || initialSettings.desktopLyricsEnabled,
+            locked: runtimeDesktopLyricsLocked
+          }),
+          toggleOpen: () => {
+            if (desktopLyrics.isOpen()) {
+              desktopLyrics.close();
+            } else {
+              desktopLyrics.open(runtimeDesktopLyricsBounds, runtimeDesktopLyricsLocked);
+            }
+          },
+          toggleLocked: () => {
+            const nextLocked = !runtimeDesktopLyricsLocked;
+            runtimeDesktopLyricsLocked = nextLocked;
+            desktopLyrics.setLocked(nextLocked);
+          }
         }
       );
       syncGlobalMediaShortcuts(initialSettings.globalMediaShortcuts, () => mainWindow);
@@ -212,6 +299,10 @@ if (!gotLock) {
       );
       createAndBindMainWindow(startHidden);
       windowsReady = true;
+
+      if (initialSettings.desktopLyricsEnabled && !isQuitting) {
+        desktopLyrics.open(runtimeDesktopLyricsBounds, runtimeDesktopLyricsLocked);
+      }
 
       nativeTheme.on('updated', () => {
         if (runtimeThemePreference !== 'system') return;
@@ -237,6 +328,7 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    desktopLyrics.destroy();
     // 退出看门狗：避免底层句柄或渲染进程阻塞导致进程常驻锁死单实例
     if (!quitWatchdog) {
       quitWatchdog = setTimeout(() => {
@@ -248,6 +340,7 @@ if (!gotLock) {
 
   app.on('will-quit', (event) => {
     isQuitting = true;
+    desktopLyrics.destroy();
     globalShortcut.unregisterAll();
     if (tray && !tray.isDestroyed()) {
       tray.destroy();

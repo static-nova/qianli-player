@@ -5,6 +5,10 @@ import type {
   AudioQuality,
   AuthStatus,
   CloudTracksPage,
+  DesktopLyricsBounds,
+  DesktopLyricsCommand,
+  DesktopLyricsPayload,
+  DesktopLyricsSettingsPatch,
   HomeDiscoverData,
   HotSearchItem,
   InitialWindowAppearance,
@@ -71,10 +75,17 @@ export const IPC_CHANNELS = {
   STATE_SAVE_SYNC: 'state:save-sync',
   TRAY_UPDATE_STATE: 'tray:update-state',
 
+  DESKTOP_LYRICS_SET_OPEN: 'desktop-lyrics:set-open',
+  DESKTOP_LYRICS_SET_LOCKED: 'desktop-lyrics:set-locked',
+  DESKTOP_LYRICS_PUSH_STATE: 'desktop-lyrics:push-state',
+  DESKTOP_LYRICS_COMMAND: 'desktop-lyrics:command',
+
   EVENT_MEDIA_ACTION: 'event:media-action',
   EVENT_AUTH_UPDATED: 'event:auth-updated',
   EVENT_SYSTEM_THEME_UPDATED: 'event:system-theme-updated',
-  EVENT_WINDOW_STATE: 'event:window-state'
+  EVENT_WINDOW_STATE: 'event:window-state',
+  EVENT_DESKTOP_LYRICS_STATE: 'event:desktop-lyrics-state',
+  EVENT_DESKTOP_LYRICS_SETTINGS: 'event:desktop-lyrics-settings'
 } as const;
 
 export type MediaAction = 'play-pause' | 'next' | 'prev' | 'toggle-like';
@@ -139,4 +150,11 @@ export interface QianliAPI {
   onAuthUpdated(cb: (status: AuthStatus) => void): () => void;
   onSystemThemeUpdated: (cb: (theme: ThemeMode) => void) => () => void;
   onWindowStateChanged?: (cb: (state: WindowStateSnapshot) => void) => () => void;
+
+  setDesktopLyricsOpen?(open: boolean): Promise<AppResult<boolean>>;
+  setDesktopLyricsLocked?(locked: boolean): Promise<AppResult<boolean>>;
+  pushDesktopLyricsState?(payload: DesktopLyricsPayload): void;
+  onDesktopLyricsState?(cb: (payload: DesktopLyricsPayload) => void): () => void;
+  sendDesktopLyricsCommand?(cmd: DesktopLyricsCommand): void;
+  onDesktopLyricsSettingsChanged?(cb: (patch: DesktopLyricsSettingsPatch) => void): () => void;
 }

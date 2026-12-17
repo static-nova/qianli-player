@@ -1,6 +1,7 @@
 import type {
   AppSettings,
   CloseAction,
+  DesktopLyricsBounds,
   LyricAlign,
   LyricFontSize,
   SmartTransitionDuration,
@@ -8,6 +9,11 @@ import type {
   ThemePreference,
   WindowMaterial
 } from './types';
+
+export const DESKTOP_LYRICS_FONT_SIZE_MIN = 18;
+export const DESKTOP_LYRICS_FONT_SIZE_MAX = 48;
+export const DESKTOP_LYRICS_OPACITY_MIN = 0.35;
+export const DESKTOP_LYRICS_OPACITY_MAX = 1;
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   themePreference: 'dark',
@@ -27,7 +33,11 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   lyricShowRomanization: false,
   lyricFontSize: 'md',
   lyricAlign: 'left',
-  lyricBlur: true
+  lyricBlur: true,
+  desktopLyricsEnabled: false,
+  desktopLyricsLocked: false,
+  desktopLyricsFontSize: 28,
+  desktopLyricsOpacity: 0.95
 };
 
 const VALID_THEME_PREFS = new Set<ThemePreference>(['dark', 'light', 'system']);
@@ -73,10 +83,54 @@ export function sanitizeSmartTransitionDuration(raw: unknown): SmartTransitionDu
     : DEFAULT_APP_SETTINGS.smartTransitionDuration;
 }
 
+export function sanitizeDesktopLyricsFontSize(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return DEFAULT_APP_SETTINGS.desktopLyricsFontSize;
+  }
+  return Math.min(
+    DESKTOP_LYRICS_FONT_SIZE_MAX,
+    Math.max(DESKTOP_LYRICS_FONT_SIZE_MIN, Math.round(raw))
+  );
+}
+
+export function sanitizeDesktopLyricsOpacity(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return DEFAULT_APP_SETTINGS.desktopLyricsOpacity;
+  }
+  const clamped = Math.min(DESKTOP_LYRICS_OPACITY_MAX, Math.max(DESKTOP_LYRICS_OPACITY_MIN, raw));
+  return Math.round(clamped * 100) / 100;
+}
+
+export function sanitizeDesktopLyricsBounds(raw: unknown): DesktopLyricsBounds | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const { x, y, width, height } = obj;
+  if (
+    typeof x !== 'number' ||
+    typeof y !== 'number' ||
+    typeof width !== 'number' ||
+    typeof height !== 'number' ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height)
+  ) {
+    return undefined;
+  }
+  if (width <= 0 || height <= 0) return undefined;
+  return {
+    x: Math.max(-32_768, Math.min(32_768, Math.round(x))),
+    y: Math.max(-32_768, Math.min(32_768, Math.round(y))),
+    width: Math.max(360, Math.min(4096, Math.round(width))),
+    height: Math.max(76, Math.min(1080, Math.round(height)))
+  };
+}
+
 /** 清洗应用设置对象，缺失或非法字段回退至默认值（themePreference 回退至兼容主题）。 */
 export function sanitizeAppSettings(raw: unknown, fallbackTheme: ThemeMode = 'dark'): AppSettings {
   const obj =
     raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const desktopLyricsBounds = sanitizeDesktopLyricsBounds(obj.desktopLyricsBounds);
 
   return {
     themePreference: sanitizeThemePreference(obj.themePreference, fallbackTheme),
@@ -121,6 +175,17 @@ export function sanitizeAppSettings(raw: unknown, fallbackTheme: ThemeMode = 'da
         : DEFAULT_APP_SETTINGS.lyricShowRomanization,
     lyricFontSize: sanitizeLyricFontSize(obj.lyricFontSize),
     lyricAlign: sanitizeLyricAlign(obj.lyricAlign),
-    lyricBlur: typeof obj.lyricBlur === 'boolean' ? obj.lyricBlur : DEFAULT_APP_SETTINGS.lyricBlur
+    lyricBlur: typeof obj.lyricBlur === 'boolean' ? obj.lyricBlur : DEFAULT_APP_SETTINGS.lyricBlur,
+    desktopLyricsEnabled:
+      typeof obj.desktopLyricsEnabled === 'boolean'
+        ? obj.desktopLyricsEnabled
+        : DEFAULT_APP_SETTINGS.desktopLyricsEnabled,
+    desktopLyricsLocked:
+      typeof obj.desktopLyricsLocked === 'boolean'
+        ? obj.desktopLyricsLocked
+        : DEFAULT_APP_SETTINGS.desktopLyricsLocked,
+    desktopLyricsFontSize: sanitizeDesktopLyricsFontSize(obj.desktopLyricsFontSize),
+    desktopLyricsOpacity: sanitizeDesktopLyricsOpacity(obj.desktopLyricsOpacity),
+    ...(desktopLyricsBounds ? { desktopLyricsBounds } : {})
   };
 }

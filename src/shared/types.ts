@@ -53,6 +53,45 @@ export interface AppSettings {
   lyricFontSize: LyricFontSize;
   lyricAlign: LyricAlign;
   lyricBlur: boolean;
+  desktopLyricsEnabled: boolean;
+  desktopLyricsLocked: boolean;
+  desktopLyricsFontSize: number;
+  desktopLyricsOpacity: number;
+  desktopLyricsBounds?: DesktopLyricsBounds;
+}
+
+export interface DesktopLyricsBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface DesktopLyricsPayload {
+  trackTitle: string;
+  artist: string;
+  isPlaying: boolean;
+  currentLine: string;
+  nextLine: string;
+  translation?: string;
+  words?: LyricWord[];
+  lineStartMs?: number;
+  lineEndMs?: number;
+  currentTimeMs: number;
+  lyricOffsetMs: number;
+  updatedAt: number;
+  locked: boolean;
+  fontSize: number;
+  opacity: number;
+  theme: ThemeMode;
+}
+
+export type DesktopLyricsCommand = 'play-pause' | 'prev' | 'next' | 'close' | 'toggle-lock';
+
+export interface DesktopLyricsSettingsPatch {
+  enabled?: boolean;
+  locked?: boolean;
+  bounds?: DesktopLyricsBounds;
 }
 
 export interface SystemSettingsPayload {

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { DEFAULT_APP_SETTINGS, sanitizeAppSettings } from '@shared/settings';
 import type {
   AppSettings,
+  DesktopLyricsSettingsPatch,
   ProviderId,
   ThemeMode,
   WindowMaterial,
@@ -47,6 +48,7 @@ interface UiStore {
   setTheme(theme: ThemeMode): void;
   toggleTheme(): void;
   updateSettings(patch: Partial<AppSettings>): void;
+  syncDesktopLyricsFromMain(patch: DesktopLyricsSettingsPatch): void;
   hydrateSettings(settings: AppSettings, fallbackTheme?: ThemeMode): void;
   applyResolvedSystemTheme(effectiveTheme: ThemeMode): void;
   setActiveView(view: ActiveView): void;
@@ -181,6 +183,47 @@ export const useUiStore = create<UiStore>((set, get) => ({
         })
         .catch(() => {});
     }
+
+    if (typeof window !== 'undefined') {
+      if (prev.desktopLyricsEnabled !== next.desktopLyricsEnabled) {
+        void window.qianliAPI?.setDesktopLyricsOpen?.(next.desktopLyricsEnabled);
+      }
+      if (prev.desktopLyricsLocked !== next.desktopLyricsLocked) {
+        void window.qianliAPI?.setDesktopLyricsLocked?.(next.desktopLyricsLocked);
+      }
+    }
+  },
+
+  syncDesktopLyricsFromMain(patch) {
+    const prev = get().settings;
+    const rawNext: Partial<AppSettings> = {};
+    let changed = false;
+
+    if (typeof patch.enabled === 'boolean' && patch.enabled !== prev.desktopLyricsEnabled) {
+      rawNext.desktopLyricsEnabled = patch.enabled;
+      changed = true;
+    }
+    if (typeof patch.locked === 'boolean' && patch.locked !== prev.desktopLyricsLocked) {
+      rawNext.desktopLyricsLocked = patch.locked;
+      changed = true;
+    }
+    if (patch.bounds) {
+      const pb = prev.desktopLyricsBounds;
+      if (
+        !pb ||
+        pb.x !== patch.bounds.x ||
+        pb.y !== patch.bounds.y ||
+        pb.width !== patch.bounds.width ||
+        pb.height !== patch.bounds.height
+      ) {
+        rawNext.desktopLyricsBounds = patch.bounds;
+        changed = true;
+      }
+    }
+
+    if (!changed) return;
+    const next = sanitizeAppSettings({ ...prev, ...rawNext }, get().theme);
+    set({ settings: next });
   },
 
   hydrateSettings(settings, fallbackTheme = 'dark') {

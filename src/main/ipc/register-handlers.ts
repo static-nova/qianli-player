@@ -2,10 +2,17 @@ import path from 'node:path';
 import { app, ipcMain, type BrowserWindow } from 'electron';
 import { parseAudioQuality } from '@shared/audio-quality';
 import { IPC_CHANNELS, type TrayPlaybackState } from '@shared/ipc-channels';
+import {
+  sanitizeDesktopLyricsFontSize,
+  sanitizeDesktopLyricsOpacity
+} from '@shared/settings';
 import type {
   AppResult,
   AudioQuality,
   CloseAction,
+  DesktopLyricsCommand,
+  DesktopLyricsPayload,
+  LyricWord,
   PersistedPlayerState,
   ProviderId,
   SearchType,
@@ -34,20 +41,32 @@ export interface IpcSenderEventLike {
   senderFrame?: { url?: string } | null;
 }
 
-/** 校验 IPC 请求必须来自当前主窗口且来源帧属于本应用受信任源。 */
-export function assertAuthorizedSender(
+/** 校验 IPC 请求必须来自允许的窗口列表之一且来源帧属于本应用受信任源。 */
+export function assertAuthorizedWindowSender(
   event: IpcSenderEventLike,
-  getWindow: () => BrowserWindow | null,
+  getAllowedWindows: Array<() => BrowserWindow | null>,
   allowedUrlCheck: (url: string) => boolean = isAllowedAppNavigation
 ): void {
-  const win = getWindow();
-  if (!win || win.isDestroyed() || event.sender !== win.webContents) {
+  const matched = getAllowedWindows.some((getWin) => {
+    const win = getWin();
+    return Boolean(win && !win.isDestroyed() && event.sender === win.webContents);
+  });
+  if (!matched) {
     throw new ProviderError('UNKNOWN_ERROR', '未授权的 IPC 调用来源');
   }
   const frameUrl = event.senderFrame?.url ?? '';
   if (!frameUrl || !allowedUrlCheck(frameUrl)) {
     throw new ProviderError('UNKNOWN_ERROR', '非法的 IPC 来源帧');
   }
+}
+
+/** 校验 IPC 请求必须来自当前主窗口且来源帧属于本应用受信任源。 */
+export function assertAuthorizedSender(
+  event: IpcSenderEventLike,
+  getWindow: () => BrowserWindow | null,
+  allowedUrlCheck: (url: string) => boolean = isAllowedAppNavigation
+): void {
+  assertAuthorizedWindowSender(event, [getWindow], allowedUrlCheck);
 }
 
 export function assertProviderId(value: unknown): ProviderId {
@@ -226,23 +245,130 @@ export function assertTrayPlaybackState(value: unknown): TrayPlaybackState {
   return { title, artist, isPlaying, isLiked };
 }
 
+export function assertDesktopLyricsCommand(value: unknown): DesktopLyricsCommand {
+  if (
+    value === 'play-pause' ||
+    value === 'prev' ||
+    value === 'next' ||
+    value === 'close' ||
+    value === 'toggle-lock'
+  ) {
+    return value;
+  }
+  throw new ProviderError('UNKNOWN_ERROR', '不支持的桌面歌词控制指令');
+}
+
+export function assertDesktopLyricsPayload(value: unknown): DesktopLyricsPayload {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new ProviderError('UNKNOWN_ERROR', '桌面歌词同步数据格式非法');
+  }
+  const obj = value as Record<string, unknown>;
+  const trackTitle = assertOptionalString(obj.trackTitle, 'trackTitle', 300);
+  const artist = assertOptionalString(obj.artist, 'artist', 300);
+  const isPlaying = assertBoolean(obj.isPlaying, 'isPlaying');
+  const currentLine = assertOptionalString(obj.currentLine, 'currentLine', 500);
+  const nextLine = assertOptionalString(obj.nextLine, 'nextLine', 500);
+  const translation =
+    obj.translation === undefined
+      ? undefined
+      : assertOptionalString(obj.translation, 'translation', 500);
+
+  let words: LyricWord[] | undefined;
+  if (obj.words !== undefined) {
+    if (!Array.isArray(obj.words)) {
+      throw new ProviderError('UNKNOWN_ERROR', 'words 必须为数组');
+    }
+    words = [];
+    for (const item of obj.words.slice(0, 200)) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const w = item as Record<string, unknown>;
+      if (
+        typeof w.startMs === 'number' &&
+        Number.isFinite(w.startMs) &&
+        typeof w.durationMs === 'number' &&
+        Number.isFinite(w.durationMs) &&
+        typeof w.text === 'string' &&
+        w.text.length <= 64
+      ) {
+        words.push({
+          startMs: Math.max(0, w.startMs),
+          durationMs: Math.max(0, w.durationMs),
+          text: w.text
+        });
+      }
+    }
+  }
+
+  const lineStartMs =
+    typeof obj.lineStartMs === 'number' && Number.isFinite(obj.lineStartMs)
+      ? Math.max(0, obj.lineStartMs)
+      : undefined;
+  const lineEndMs =
+    typeof obj.lineEndMs === 'number' && Number.isFinite(obj.lineEndMs)
+      ? Math.max(0, obj.lineEndMs)
+      : undefined;
+  const currentTimeMs =
+    typeof obj.currentTimeMs === 'number' && Number.isFinite(obj.currentTimeMs)
+      ? Math.max(0, obj.currentTimeMs)
+      : 0;
+  const lyricOffsetMs =
+    typeof obj.lyricOffsetMs === 'number' && Number.isFinite(obj.lyricOffsetMs)
+      ? Math.min(5000, Math.max(-5000, Math.round(obj.lyricOffsetMs)))
+      : 0;
+  const updatedAt =
+    typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : Date.now();
+  const locked = assertBoolean(obj.locked, 'locked');
+  const fontSize = sanitizeDesktopLyricsFontSize(obj.fontSize);
+  const opacity = sanitizeDesktopLyricsOpacity(obj.opacity);
+  const theme = assertThemeMode(obj.theme);
+
+  return {
+    trackTitle,
+    artist,
+    isPlaying,
+    currentLine,
+    nextLine,
+    ...(translation !== undefined ? { translation } : {}),
+    ...(words && words.length > 0 ? { words } : {}),
+    ...(lineStartMs !== undefined ? { lineStartMs } : {}),
+    ...(lineEndMs !== undefined ? { lineEndMs } : {}),
+    currentTimeMs,
+    lyricOffsetMs,
+    updatedAt,
+    locked,
+    fontSize,
+    opacity,
+    theme
+  };
+}
+
 export function registerIpcHandlers(deps: {
   getWindow: () => BrowserWindow | null;
+  getDesktopLyricsWindow?: () => BrowserWindow | null;
   registry: ProviderRegistry;
   audioProxy: AudioProxyServer;
   stateStore: StateStore;
   allowedUrlCheck?: (url: string) => boolean;
   onSystemSettingsChanged?: (payload: SystemSettingsPayload) => void;
   onTrayStateUpdated?: (payload: TrayPlaybackState) => void;
+  onDesktopLyricsSetOpen?: (open: boolean) => boolean;
+  onDesktopLyricsSetLocked?: (locked: boolean) => boolean;
+  onDesktopLyricsPushState?: (payload: DesktopLyricsPayload) => void;
+  onDesktopLyricsCommand?: (cmd: DesktopLyricsCommand) => void;
 }): void {
   const {
     getWindow,
+    getDesktopLyricsWindow,
     registry,
     audioProxy,
     stateStore,
     allowedUrlCheck,
     onSystemSettingsChanged,
-    onTrayStateUpdated
+    onTrayStateUpdated,
+    onDesktopLyricsSetOpen,
+    onDesktopLyricsSetLocked,
+    onDesktopLyricsPushState,
+    onDesktopLyricsCommand
   } = deps;
 
   const sendToWindow = (channel: string, payload: unknown): void => {
@@ -590,6 +716,46 @@ export function registerIpcHandlers(deps: {
       onTrayStateUpdated?.(safePayload);
     } catch {
       // 单向托盘同步在鉴权或参数校验失败时静默忽略
+    }
+  });
+
+  // 桌面歌词主控通道：仅允许主窗口开关、锁定与推流同步
+  ipcMain.handle(IPC_CHANNELS.DESKTOP_LYRICS_SET_OPEN, (e, open: unknown) =>
+    wrapResult(async () => {
+      checkSender(e);
+      const validOpen = assertBoolean(open, 'open');
+      return onDesktopLyricsSetOpen ? onDesktopLyricsSetOpen(validOpen) : false;
+    })
+  );
+  ipcMain.handle(IPC_CHANNELS.DESKTOP_LYRICS_SET_LOCKED, (e, locked: unknown) =>
+    wrapResult(async () => {
+      checkSender(e);
+      const validLocked = assertBoolean(locked, 'locked');
+      return onDesktopLyricsSetLocked ? onDesktopLyricsSetLocked(validLocked) : false;
+    })
+  );
+  ipcMain.on(IPC_CHANNELS.DESKTOP_LYRICS_PUSH_STATE, (e, payload: unknown) => {
+    try {
+      checkSender(e);
+      const safePayload = assertDesktopLyricsPayload(payload);
+      onDesktopLyricsPushState?.(safePayload);
+    } catch {
+      // 单向歌词推送在鉴权或参数校验失败时静默忽略
+    }
+  });
+
+  // 桌面歌词受限控制通道：仅放行桌面歌词窗自身 webContents（最小权限隔离）
+  ipcMain.on(IPC_CHANNELS.DESKTOP_LYRICS_COMMAND, (e, cmd: unknown) => {
+    try {
+      if (!getDesktopLyricsWindow) return;
+      assertAuthorizedWindowSender(e, [getDesktopLyricsWindow], allowedUrlCheck);
+      const validCmd = assertDesktopLyricsCommand(cmd);
+      if (validCmd === 'play-pause' || validCmd === 'prev' || validCmd === 'next') {
+        sendToWindow(IPC_CHANNELS.EVENT_MEDIA_ACTION, validCmd);
+      }
+      onDesktopLyricsCommand?.(validCmd);
+    } catch {
+      // 非法来源或非法指令静默丢弃
     }
   });
 }

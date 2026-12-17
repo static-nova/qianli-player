@@ -12,6 +12,12 @@ import {
   X
 } from 'lucide-react';
 import { AUDIO_QUALITY_OPTIONS } from '@shared/audio-quality';
+import {
+  DESKTOP_LYRICS_FONT_SIZE_MAX,
+  DESKTOP_LYRICS_FONT_SIZE_MIN,
+  DESKTOP_LYRICS_OPACITY_MAX,
+  DESKTOP_LYRICS_OPACITY_MIN
+} from '@shared/settings';
 import type {
   CloseAction,
   LyricAlign,
@@ -56,9 +62,9 @@ const TABS: ReadonlyArray<TabMeta> = [
   {
     id: 'lyrics',
     short: '歌词',
-    title: '沉浸歌词',
-    desc: '字号、对齐、译文注音',
-    subtitle: '所见即所得调校全屏沉浸歌词舞台排版与景深层次',
+    title: '沉浸歌词与桌面词',
+    desc: '字号、译文、桌面悬浮词',
+    subtitle: '所见即所得调校全屏沉浸歌词排版与桌面透明悬浮歌词',
     icon: AlignLeft
   },
   {
@@ -1071,6 +1077,128 @@ export function SettingsModal() {
                       checked={settings.lyricBlur}
                       onChange={(v) => updateSettings({ lyricBlur: v })}
                     />
+                  </div>
+                </GlassCard>
+
+                {/* 桌面悬浮歌词独立配置卡 */}
+                <GlassCard>
+                  <CardHeader
+                    title="桌面悬浮歌词"
+                    hint={
+                      settings.desktopLyricsLocked
+                        ? '已锁定鼠标穿透 · 可在此或托盘解锁'
+                        : '透明置顶 · 悬停可拖拽与播控'
+                    }
+                  />
+                  <div className="divide-y" style={{ borderColor: 'var(--divider)' }}>
+                    <div style={{ borderColor: 'var(--divider)' }}>
+                      <SettingSwitchRow
+                        title="启用桌面悬浮歌词"
+                        desc="在桌面顶层无边框通透展示当前歌词，支持逐字扫色与自动记忆位置"
+                        checked={settings.desktopLyricsEnabled}
+                        onChange={(v) => updateSettings({ desktopLyricsEnabled: v })}
+                      />
+                    </div>
+                    <div style={{ borderColor: 'var(--divider)' }}>
+                      <SettingSwitchRow
+                        title="锁定窗口（鼠标穿透）"
+                        desc={
+                          settings.desktopLyricsLocked
+                            ? '当前已穿透鼠标事件，可通过此处开关或右键系统托盘随时解锁'
+                            : '开启后悬浮歌词完全忽略鼠标点击与悬停，不遮挡底层办公或游戏操作'
+                        }
+                        checked={settings.desktopLyricsLocked}
+                        disabled={!settings.desktopLyricsEnabled && !settings.desktopLyricsLocked}
+                        onChange={(v) => updateSettings({ desktopLyricsLocked: v })}
+                      />
+                    </div>
+                  </div>
+
+                  <div
+                    className={`qianli-settings-two-col grid gap-4 pt-3.5 mt-2 ${
+                      !settings.desktopLyricsEnabled ? 'opacity-50' : ''
+                    }`}
+                    style={{ borderTop: '1px solid var(--divider)' }}
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className="qianli-settings-row-title font-medium"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          桌面歌词字号
+                        </span>
+                        <span
+                          className="text-[11.5px] font-semibold tabular-nums px-2 py-0.5 rounded-lg"
+                          style={{
+                            background: 'var(--pill-bg)',
+                            color: 'var(--text-primary)'
+                          }}
+                        >
+                          {settings.desktopLyricsFontSize}px
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={DESKTOP_LYRICS_FONT_SIZE_MIN}
+                        max={DESKTOP_LYRICS_FONT_SIZE_MAX}
+                        step={1}
+                        value={settings.desktopLyricsFontSize}
+                        aria-label="桌面歌词字号"
+                        onChange={(e) =>
+                          updateSettings({ desktopLyricsFontSize: Number(e.target.value) })
+                        }
+                        className="w-full accent-[var(--settings-accent)] cursor-pointer"
+                      />
+                      <div
+                        className="flex items-center justify-between text-[10.5px] tabular-nums"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        <span>{DESKTOP_LYRICS_FONT_SIZE_MIN}px</span>
+                        <span>28px 标准</span>
+                        <span>{DESKTOP_LYRICS_FONT_SIZE_MAX}px</span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className="qianli-settings-row-title font-medium"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          桌面歌词透明度
+                        </span>
+                        <span
+                          className="text-[11.5px] font-semibold tabular-nums px-2 py-0.5 rounded-lg"
+                          style={{
+                            background: 'var(--pill-bg)',
+                            color: 'var(--text-primary)'
+                          }}
+                        >
+                          {Math.round(settings.desktopLyricsOpacity * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={Math.round(DESKTOP_LYRICS_OPACITY_MIN * 100)}
+                        max={Math.round(DESKTOP_LYRICS_OPACITY_MAX * 100)}
+                        step={5}
+                        value={Math.round(settings.desktopLyricsOpacity * 100)}
+                        aria-label="桌面歌词透明度"
+                        onChange={(e) =>
+                          updateSettings({ desktopLyricsOpacity: Number(e.target.value) / 100 })
+                        }
+                        className="w-full accent-[var(--settings-accent)] cursor-pointer"
+                      />
+                      <div
+                        className="flex items-center justify-between text-[10.5px] tabular-nums"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        <span>{Math.round(DESKTOP_LYRICS_OPACITY_MIN * 100)}%</span>
+                        <span>95% 推荐</span>
+                        <span>100%</span>
+                      </div>
+                    </div>
                   </div>
                 </GlassCard>
               </>

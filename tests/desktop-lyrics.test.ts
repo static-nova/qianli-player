@@ -1,0 +1,562 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { IPC_CHANNELS } from '@shared/ipc-channels';
+import type { DesktopLyricsBounds, DesktopLyricsPayload } from '@shared/types';
+
+type EventHandler = (...args: unknown[]) => void;
+
+interface MockBrowserWindowInstance {
+  options: Record<string, unknown>;
+  destroyed: boolean;
+  visible: boolean;
+  bounds: DesktopLyricsBounds;
+  winEvents: Map<string, EventHandler[]>;
+  wcEvents: Map<string, EventHandler[]>;
+  windowOpenHandler: ((details: { url: string }) => { action: string }) | null;
+  webContents: {
+    send: ReturnType<typeof vi.fn>;
+    on: ReturnType<typeof vi.fn>;
+    once: ReturnType<typeof vi.fn>;
+    isDestroyed: () => boolean;
+    setWindowOpenHandler: ReturnType<typeof vi.fn>;
+  };
+  isDestroyed: () => boolean;
+  isVisible: () => boolean;
+  show: ReturnType<typeof vi.fn>;
+  showInactive: ReturnType<typeof vi.fn>;
+  close: ReturnType<typeof vi.fn>;
+  destroy: ReturnType<typeof vi.fn>;
+  setIgnoreMouseEvents: ReturnType<typeof vi.fn>;
+  setFocusable: ReturnType<typeof vi.fn>;
+  setAlwaysOnTop: ReturnType<typeof vi.fn>;
+  getBounds: ReturnType<typeof vi.fn>;
+  loadURL: ReturnType<typeof vi.fn>;
+  loadFile: ReturnType<typeof vi.fn>;
+  on: ReturnType<typeof vi.fn>;
+  once: ReturnType<typeof vi.fn>;
+  emitWin(event: string, ...args: unknown[]): void;
+  emitWc(event: string, ...args: unknown[]): void;
+}
+
+const electronMock = vi.hoisted(() => {
+  const createdWindows: MockBrowserWindowInstance[] = [];
+  const invokeHandlers = new Map<string, (...args: unknown[]) => unknown>();
+  const onListeners = new Map<string, (...args: unknown[]) => unknown>();
+  let displays: Array<{ workArea: DesktopLyricsBounds }> = [
+    { workArea: { x: 0, y: 0, width: 1920, height: 1040 } }
+  ];
+
+  function createWindowInstance(options: Record<string, unknown>): MockBrowserWindowInstance {
+    const winEvents = new Map<string, EventHandler[]>();
+    const wcEvents = new Map<string, EventHandler[]>();
+    const addListener = (map: Map<string, EventHandler[]>, evt: string, fn: EventHandler) => {
+      const list = map.get(evt) ?? [];
+      list.push(fn);
+      map.set(evt, list);
+    };
+    const emit = (map: Map<string, EventHandler[]>, evt: string, ...args: unknown[]) => {
+      const list = [...(map.get(evt) ?? [])];
+      for (const fn of list) fn(...args);
+    };
+
+    const inst: MockBrowserWindowInstance = {
+      options,
+      destroyed: false,
+      visible: Boolean(options.show),
+      bounds: {
+        x: typeof options.x === 'number' ? options.x : 0,
+        y: typeof options.y === 'number' ? options.y : 0,
+        width: typeof options.width === 'number' ? options.width : 720,
+        height: typeof options.height === 'number' ? options.height : 116
+      },
+      winEvents,
+      wcEvents,
+      windowOpenHandler: null,
+      webContents: {
+        send: vi.fn(),
+        on: vi.fn((evt: string, fn: EventHandler) => addListener(wcEvents, evt, fn)),
+        once: vi.fn((evt: string, fn: EventHandler) => {
+          const wrapper: EventHandler = (...args) => {
+            const list = wcEvents.get(evt) ?? [];
+            wcEvents.set(
+              evt,
+              list.filter((item) => item !== wrapper)
+            );
+            fn(...args);
+          };
+          addListener(wcEvents, evt, wrapper);
+        }),
+        isDestroyed: () => inst.destroyed,
+        setWindowOpenHandler: vi.fn((handler: (details: { url: string }) => { action: string }) => {
+          inst.windowOpenHandler = handler;
+        })
+      },
+      isDestroyed: () => inst.destroyed,
+      isVisible: () => inst.visible,
+      show: vi.fn(() => {
+        inst.visible = true;
+      }),
+      showInactive: vi.fn(() => {
+        inst.visible = true;
+      }),
+      close: vi.fn(() => {
+        inst.destroyed = true;
+        inst.visible = false;
+        emit(winEvents, 'closed');
+      }),
+      destroy: vi.fn(() => {
+        inst.destroyed = true;
+        inst.visible = false;
+        emit(winEvents, 'closed');
+      }),
+      setIgnoreMouseEvents: vi.fn(),
+      setFocusable: vi.fn(),
+      setAlwaysOnTop: vi.fn(),
+      getBounds: vi.fn(() => ({ ...inst.bounds })),
+      loadURL: vi.fn(async () => {}),
+      loadFile: vi.fn(async () => {}),
+      on: vi.fn((evt: string, fn: EventHandler) => addListener(winEvents, evt, fn)),
+      once: vi.fn((evt: string, fn: EventHandler) => {
+        const wrapper: EventHandler = (...args) => {
+          const list = winEvents.get(evt) ?? [];
+          winEvents.set(
+            evt,
+            list.filter((item) => item !== wrapper)
+          );
+          fn(...args);
+        };
+        addListener(winEvents, evt, wrapper);
+      }),
+      emitWin(evt: string, ...args: unknown[]) {
+        emit(winEvents, evt, ...args);
+      },
+      emitWc(evt: string, ...args: unknown[]) {
+        emit(wcEvents, evt, ...args);
+      }
+    };
+
+    createdWindows.push(inst);
+    return inst;
+  }
+
+  return {
+    createdWindows,
+    invokeHandlers,
+    onListeners,
+    setDisplays(next: Array<{ workArea: DesktopLyricsBounds }>) {
+      displays = next;
+    },
+    reset() {
+      createdWindows.length = 0;
+      invokeHandlers.clear();
+      onListeners.clear();
+      displays = [{ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }];
+      electronMock.BrowserWindow.mockClear();
+      electronMock.screen.getAllDisplays.mockClear();
+    },
+    app: {
+      isPackaged: false,
+      getAppPath: vi.fn(() => process.cwd()),
+      getPath: vi.fn(() => os.tmpdir()),
+      setLoginItemSettings: vi.fn(),
+      quit: vi.fn()
+    },
+    ipcMain: {
+      handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
+        invokeHandlers.set(channel, handler);
+      }),
+      on: vi.fn((channel: string, listener: (...args: unknown[]) => unknown) => {
+        onListeners.set(channel, listener);
+      })
+    },
+    nativeTheme: {
+      themeSource: 'dark',
+      shouldUseDarkColors: true
+    },
+    nativeImage: {
+      createEmpty: vi.fn(() => ({ isEmpty: () => true })),
+      createFromPath: vi.fn(() => ({ isEmpty: () => true })),
+      createFromDataURL: vi.fn(() => ({ isEmpty: () => false }))
+    },
+    shell: {
+      openExternal: vi.fn(async () => {})
+    },
+    dialog: {
+      showErrorBox: vi.fn()
+    },
+    screen: {
+      getAllDisplays: vi.fn(() => displays)
+    },
+    Menu: {
+      buildFromTemplate: vi.fn((template: unknown[]) => ({ template }))
+    },
+    globalShortcut: {
+      register: vi.fn(() => true),
+      unregister: vi.fn(),
+      unregisterAll: vi.fn()
+    },
+    Tray: vi.fn(),
+    BrowserWindow: vi.fn(function MockBrowserWindow(options: Record<string, unknown>) {
+      return createWindowInstance(options);
+    })
+  };
+});
+
+vi.mock('electron', () => ({
+  app: electronMock.app,
+  ipcMain: electronMock.ipcMain,
+  nativeTheme: electronMock.nativeTheme,
+  nativeImage: electronMock.nativeImage,
+  shell: electronMock.shell,
+  dialog: electronMock.dialog,
+  screen: electronMock.screen,
+  Menu: electronMock.Menu,
+  globalShortcut: electronMock.globalShortcut,
+  Tray: electronMock.Tray,
+  BrowserWindow: electronMock.BrowserWindow
+}));
+
+import {
+  clampBoundsToVisibleDisplay,
+  DesktopLyricsController
+} from '@main/window/desktop-lyrics-window';
+import { registerIpcHandlers } from '@main/ipc/register-handlers';
+import { StateStore } from '@main/storage/state-store';
+
+function makeSamplePayload(overrides?: Partial<DesktopLyricsPayload>): DesktopLyricsPayload {
+  return {
+    trackTitle: '晴天',
+    artist: '周杰伦',
+    isPlaying: true,
+    currentLine: '故事的小黄花',
+    nextLine: '从出生那年就飘着',
+    translation: 'The little yellow flower of the story',
+    words: [
+      { startMs: 1000, durationMs: 300, text: '故' },
+      { startMs: 1300, durationMs: 300, text: '事' }
+    ],
+    lineStartMs: 1000,
+    lineEndMs: 3500,
+    currentTimeMs: 1200,
+    lyricOffsetMs: 0,
+    updatedAt: 1_700_000_000_000,
+    locked: false,
+    fontSize: 28,
+    opacity: 0.95,
+    theme: 'dark',
+    ...overrides
+  };
+}
+
+describe('clampBoundsToVisibleDisplay', () => {
+  const primaryOnly = [{ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }];
+  const dualDisplays = [
+    { workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
+    { workArea: { x: 1920, y: 0, width: 1920, height: 1040 } }
+  ];
+
+  it('returns primary bottom-centered 720x116 bounds when undefined', () => {
+    const res = clampBoundsToVisibleDisplay(undefined, primaryOnly);
+    expect(res.width).toBe(720);
+    expect(res.height).toBe(116);
+    expect(res.x).toBe(Math.round((1920 - 720) / 2));
+    expect(res.y).toBeGreaterThan(800);
+    expect(res.y + res.height).toBeLessThanOrEqual(1040);
+  });
+
+  it('preserves valid coordinates on primary or connected secondary display', () => {
+    const onPrimary = clampBoundsToVisibleDisplay(
+      { x: 320, y: 600, width: 760, height: 124 },
+      primaryOnly
+    );
+    expect(onPrimary).toEqual({ x: 320, y: 600, width: 760, height: 124 });
+
+    const onSecondary = clampBoundsToVisibleDisplay(
+      { x: 2200, y: 700, width: 720, height: 116 },
+      dualDisplays
+    );
+    expect(onSecondary).toEqual({ x: 2200, y: 700, width: 720, height: 116 });
+  });
+
+  it('pulls disconnected secondary display off-screen bounds back to primary bottom-center', () => {
+    const recovered = clampBoundsToVisibleDisplay(
+      { x: 2400, y: 700, width: 720, height: 116 },
+      primaryOnly
+    );
+    expect(recovered.x).toBe(Math.round((1920 - 720) / 2));
+    expect(recovered.y).toBeGreaterThan(800);
+    expect(recovered.y + recovered.height).toBeLessThanOrEqual(1040);
+    expect(recovered.width).toBe(720);
+    expect(recovered.height).toBe(116);
+  });
+
+  it('clamps undersized dimensions to at least 360x76', () => {
+    const clamped = clampBoundsToVisibleDisplay(
+      { x: 200, y: 200, width: 180, height: 40 },
+      primaryOnly
+    );
+    expect(clamped.width).toBe(360);
+    expect(clamped.height).toBe(76);
+    expect(clamped.x).toBe(200);
+    expect(clamped.y).toBe(200);
+  });
+});
+
+describe('DesktopLyricsController', () => {
+  beforeEach(() => {
+    electronMock.reset();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    delete process.env.ELECTRON_RENDERER_URL;
+  });
+
+  it('creates hardened transparent frameless always-on-top window and loads #/desktop-lyrics', () => {
+    process.env.ELECTRON_RENDERER_URL = 'http://localhost:5173';
+    const controller = new DesktopLyricsController();
+    controller.open(undefined, false);
+
+    expect(electronMock.BrowserWindow).toHaveBeenCalledTimes(1);
+    const win = electronMock.createdWindows[0];
+    expect(win.options.transparent).toBe(true);
+    expect(win.options.frame).toBe(false);
+    expect(win.options.alwaysOnTop).toBe(true);
+    expect(win.options.skipTaskbar).toBe(true);
+    expect(win.options.hasShadow).toBe(false);
+    expect(win.options.resizable).toBe(true);
+    expect(win.options.minWidth).toBe(360);
+    expect(win.options.minHeight).toBe(76);
+    expect(win.options.backgroundColor).toBe('#00000000');
+
+    const wp = win.options.webPreferences as Record<string, unknown>;
+    expect(wp.sandbox).toBe(true);
+    expect(wp.contextIsolation).toBe(true);
+    expect(wp.nodeIntegration).toBe(false);
+    expect(wp.webSecurity).toBe(true);
+
+    expect(win.loadURL).toHaveBeenCalledWith('http://localhost:5173#/desktop-lyrics');
+    expect(win.windowOpenHandler?.({ url: 'https://evil.example' })).toEqual({ action: 'deny' });
+
+    // 拦截非应用源导航与重定向
+    const navPrevent = vi.fn();
+    win.emitWc('will-navigate', { preventDefault: navPrevent }, 'https://evil.example/phish');
+    expect(navPrevent).toHaveBeenCalledTimes(1);
+
+    const redirPrevent = vi.fn();
+    win.emitWc('will-redirect', { preventDefault: redirPrevent }, 'https://evil.example/redir');
+    expect(redirPrevent).toHaveBeenCalledTimes(1);
+  });
+
+  it('loads index.html with hash in production mode when ELECTRON_RENDERER_URL is absent', () => {
+    delete process.env.ELECTRON_RENDERER_URL;
+    const controller = new DesktopLyricsController();
+    controller.open();
+    const win = electronMock.createdWindows[0];
+    expect(win.loadFile).toHaveBeenCalledWith(expect.stringContaining('index.html'), {
+      hash: '/desktop-lyrics'
+    });
+  });
+
+  it('applies click-through lock with forward:true and syncs state', () => {
+    const onLockedChanged = vi.fn();
+    const controller = new DesktopLyricsController({ onLockedChanged });
+    controller.open(undefined, false);
+    const win = electronMock.createdWindows[0];
+
+    controller.setLocked(true);
+    expect(controller.isLocked()).toBe(true);
+    expect(win.setIgnoreMouseEvents).toHaveBeenLastCalledWith(true, { forward: true });
+    expect(win.setFocusable).toHaveBeenLastCalledWith(false);
+    expect(onLockedChanged).toHaveBeenLastCalledWith(true);
+
+    controller.setLocked(false);
+    expect(controller.isLocked()).toBe(false);
+    expect(win.setIgnoreMouseEvents).toHaveBeenLastCalledWith(false, { forward: true });
+    expect(win.setFocusable).toHaveBeenLastCalledWith(true);
+    expect(onLockedChanged).toHaveBeenLastCalledWith(false);
+  });
+
+  it('caches pushed state and replays it after did-finish-load', () => {
+    const controller = new DesktopLyricsController();
+    const payload = makeSamplePayload({ currentLine: '窗外的麻雀' });
+    // 在窗口打开前推送状态也应缓存
+    controller.pushState(payload);
+
+    controller.open(undefined, true);
+    const win = electronMock.createdWindows[0];
+    expect(win.webContents.send).not.toHaveBeenCalled();
+
+    win.emitWc('did-finish-load');
+    expect(win.webContents.send).toHaveBeenLastCalledWith(IPC_CHANNELS.EVENT_DESKTOP_LYRICS_STATE, {
+      ...payload,
+      locked: true
+    });
+
+    // 重载完成后再次自动回放最新状态
+    const updated = makeSamplePayload({ currentLine: '在电线杆上多嘴' });
+    controller.pushState(updated);
+    win.webContents.send.mockClear();
+    win.emitWc('did-finish-load');
+    expect(win.webContents.send).toHaveBeenCalledWith(IPC_CHANNELS.EVENT_DESKTOP_LYRICS_STATE, {
+      ...updated,
+      locked: true
+    });
+  });
+
+  it('debounces moved/resized bounds persistence by 300ms and destroys cleanly on quit', () => {
+    const onBoundsChanged = vi.fn();
+    const onOpenChanged = vi.fn();
+    const controller = new DesktopLyricsController({ onBoundsChanged, onOpenChanged });
+    controller.open();
+    const win = electronMock.createdWindows[0];
+
+    win.bounds = { x: 400, y: 780, width: 760, height: 120 };
+    win.emitWin('moved');
+    win.bounds = { x: 420, y: 800, width: 760, height: 120 };
+    win.emitWin('resized');
+    expect(onBoundsChanged).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(300);
+    expect(onBoundsChanged).toHaveBeenCalledTimes(1);
+    expect(onBoundsChanged).toHaveBeenCalledWith({ x: 420, y: 800, width: 760, height: 120 });
+
+    // destroy() 用于主进程退出清理，强制销毁窗口且不误发 onOpenChanged(false)
+    onOpenChanged.mockClear();
+    controller.destroy();
+    expect(win.destroy).toHaveBeenCalledTimes(1);
+    expect(controller.isOpen()).toBe(false);
+    expect(controller.getWindow()).toBeNull();
+    expect(onOpenChanged).not.toHaveBeenCalled();
+  });
+});
+
+describe('Desktop Lyrics IPC Authorization Boundary', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    electronMock.reset();
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qianli-dlyrics-ipc-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('allows desktop lyrics window ONLY on DESKTOP_LYRICS_COMMAND and rejects privileged channels', async () => {
+    const mainWebContents = { send: vi.fn() };
+    const mainWindow = {
+      isDestroyed: () => false,
+      webContents: mainWebContents
+    };
+    const lyricsWebContents = { send: vi.fn() };
+    const lyricsWindow = {
+      isDestroyed: () => false,
+      webContents: lyricsWebContents
+    };
+
+    const logoutMock = vi.fn(async () => ({ provider: 'netease', loggedIn: false }));
+    const onDesktopLyricsSetOpen = vi.fn((open: boolean) => open);
+    const onDesktopLyricsSetLocked = vi.fn((locked: boolean) => locked);
+    const onDesktopLyricsPushState = vi.fn();
+    const onDesktopLyricsCommand = vi.fn();
+
+    const stateStore = new StateStore(tmpDir);
+    registerIpcHandlers({
+      getWindow: () => mainWindow as unknown as Electron.BrowserWindow,
+      getDesktopLyricsWindow: () => lyricsWindow as unknown as Electron.BrowserWindow,
+      registry: {
+        get: vi.fn(() => ({ logout: logoutMock }))
+      } as never,
+      audioProxy: { registerStream: vi.fn() } as never,
+      stateStore,
+      allowedUrlCheck: (url) => url.startsWith('http://localhost:5173/'),
+      onDesktopLyricsSetOpen,
+      onDesktopLyricsSetLocked,
+      onDesktopLyricsPushState,
+      onDesktopLyricsCommand
+    });
+
+    const mainEvent = {
+      sender: mainWebContents,
+      senderFrame: { url: 'http://localhost:5173/index.html' }
+    };
+    const lyricsEvent = {
+      sender: lyricsWebContents,
+      senderFrame: { url: 'http://localhost:5173/index.html#/desktop-lyrics' }
+    };
+    const untrustedLyricsEvent = {
+      sender: lyricsWebContents,
+      senderFrame: { url: 'https://evil.example/' }
+    };
+
+    // 1. 桌面歌词窗尝试调用主进程特权通道 AUTH_LOGOUT 与 STATE_SAVE 必须被拒绝
+    const logoutHandler = electronMock.invokeHandlers.get(IPC_CHANNELS.AUTH_LOGOUT)!;
+    const logoutRes = (await logoutHandler(lyricsEvent, 'netease')) as { ok: boolean };
+    expect(logoutRes.ok).toBe(false);
+    expect(logoutMock).not.toHaveBeenCalled();
+
+    const saveStateHandler = electronMock.invokeHandlers.get(IPC_CHANNELS.STATE_SAVE)!;
+    const saveRes = (await saveStateHandler(lyricsEvent, {
+      queue: [],
+      currentIndex: -1,
+      playMode: 'list',
+      volume: 0.5,
+      theme: 'dark'
+    })) as { ok: boolean };
+    expect(saveRes.ok).toBe(false);
+    expect(stateStore.load()).toBeNull();
+
+    // 桌面歌词窗也不能调用主窗专用的 DESKTOP_LYRICS_SET_OPEN / PUSH_STATE
+    const setOpenHandler = electronMock.invokeHandlers.get(IPC_CHANNELS.DESKTOP_LYRICS_SET_OPEN)!;
+    expect(((await setOpenHandler(lyricsEvent, true)) as { ok: boolean }).ok).toBe(false);
+    expect(onDesktopLyricsSetOpen).not.toHaveBeenCalled();
+
+    const pushStateListener = electronMock.onListeners.get(IPC_CHANNELS.DESKTOP_LYRICS_PUSH_STATE)!;
+    pushStateListener(lyricsEvent, makeSamplePayload());
+    expect(onDesktopLyricsPushState).not.toHaveBeenCalled();
+
+    // 2. 主窗口可以正常调用 DESKTOP_LYRICS_SET_OPEN / SET_LOCKED / PUSH_STATE
+    const setLockedHandler = electronMock.invokeHandlers.get(IPC_CHANNELS.DESKTOP_LYRICS_SET_LOCKED)!;
+    expect(await setOpenHandler(mainEvent, true)).toEqual({ ok: true, data: true });
+    expect(onDesktopLyricsSetOpen).toHaveBeenCalledWith(true);
+    expect(await setLockedHandler(mainEvent, true)).toEqual({ ok: true, data: true });
+    expect(onDesktopLyricsSetLocked).toHaveBeenCalledWith(true);
+
+    // 非法参数被拦截
+    expect(((await setOpenHandler(mainEvent, 'yes')) as { ok: boolean }).ok).toBe(false);
+    expect(((await setLockedHandler(mainEvent, 1)) as { ok: boolean }).ok).toBe(false);
+
+    pushStateListener(mainEvent, makeSamplePayload());
+    expect(onDesktopLyricsPushState).toHaveBeenCalledTimes(1);
+
+    // 3. 桌面歌词窗可以调用 DESKTOP_LYRICS_COMMAND 受限通道
+    const cmdListener = electronMock.onListeners.get(IPC_CHANNELS.DESKTOP_LYRICS_COMMAND)!;
+    expect(cmdListener).toBeTypeOf('function');
+
+    // 非法来源或非法命令均被忽略
+    cmdListener(untrustedLyricsEvent, 'play-pause');
+    cmdListener(lyricsEvent, 'delete-all');
+    expect(mainWebContents.send).not.toHaveBeenCalled();
+    expect(onDesktopLyricsCommand).not.toHaveBeenCalled();
+
+    // 合法播控命令转发给主窗口 EVENT_MEDIA_ACTION，窗口控制命令透传回调
+    cmdListener(lyricsEvent, 'play-pause');
+    expect(mainWebContents.send).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.EVENT_MEDIA_ACTION,
+      'play-pause'
+    );
+    cmdListener(lyricsEvent, 'next');
+    expect(mainWebContents.send).toHaveBeenLastCalledWith(IPC_CHANNELS.EVENT_MEDIA_ACTION, 'next');
+    cmdListener(lyricsEvent, 'prev');
+    expect(mainWebContents.send).toHaveBeenLastCalledWith(IPC_CHANNELS.EVENT_MEDIA_ACTION, 'prev');
+
+    cmdListener(lyricsEvent, 'toggle-lock');
+    expect(onDesktopLyricsCommand).toHaveBeenCalledWith('toggle-lock');
+    cmdListener(lyricsEvent, 'close');
+    expect(onDesktopLyricsCommand).toHaveBeenCalledWith('close');
+  });
+});

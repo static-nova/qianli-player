@@ -149,6 +149,7 @@ import {
 import {
   setupTrayAndShortcuts,
   syncGlobalMediaShortcuts,
+  updateTrayDesktopLyricsState,
   updateTrayState
 } from '@main/window/tray-and-shortcuts';
 
@@ -358,6 +359,50 @@ describe('StateStore & Sanitization', () => {
     });
     expect(sanitizeAppSettings({ smartTransitionDuration: 99 }).smartTransitionDuration).toBe(0);
     expect(sanitizeAppSettings({ globalMediaShortcuts: 'yes' }).globalMediaShortcuts).toBe(false);
+
+    // 桌面悬浮歌词设置清洗与边界钳制
+    expect(DEFAULT_APP_SETTINGS.desktopLyricsEnabled).toBe(false);
+    expect(DEFAULT_APP_SETTINGS.desktopLyricsLocked).toBe(false);
+    expect(DEFAULT_APP_SETTINGS.desktopLyricsFontSize).toBe(28);
+    expect(DEFAULT_APP_SETTINGS.desktopLyricsOpacity).toBe(0.95);
+
+    const desktopLyricsCleaned = sanitizeAppSettings({
+      desktopLyricsEnabled: true,
+      desktopLyricsLocked: true,
+      desktopLyricsFontSize: 99,
+      desktopLyricsOpacity: 0.1,
+      desktopLyricsBounds: { x: 100.4, y: 200.6, width: 720, height: 116 }
+    });
+    expect(desktopLyricsCleaned.desktopLyricsEnabled).toBe(true);
+    expect(desktopLyricsCleaned.desktopLyricsLocked).toBe(true);
+    expect(desktopLyricsCleaned.desktopLyricsFontSize).toBe(48);
+    expect(desktopLyricsCleaned.desktopLyricsOpacity).toBe(0.35);
+    expect(desktopLyricsCleaned.desktopLyricsBounds).toEqual({
+      x: 100,
+      y: 201,
+      width: 720,
+      height: 116
+    });
+
+    const desktopLyricsBad = sanitizeAppSettings({
+      desktopLyricsEnabled: 'yes',
+      desktopLyricsLocked: 1,
+      desktopLyricsFontSize: 10,
+      desktopLyricsOpacity: 5,
+      desktopLyricsBounds: { x: Number.NaN, y: 0, width: -10, height: 100 }
+    });
+    expect(desktopLyricsBad.desktopLyricsEnabled).toBe(false);
+    expect(desktopLyricsBad.desktopLyricsLocked).toBe(false);
+    expect(desktopLyricsBad.desktopLyricsFontSize).toBe(18);
+    expect(desktopLyricsBad.desktopLyricsOpacity).toBe(1);
+    expect(desktopLyricsBad.desktopLyricsBounds).toBeUndefined();
+
+    const desktopLyricsNonNumber = sanitizeAppSettings({
+      desktopLyricsFontSize: 'big',
+      desktopLyricsOpacity: null
+    });
+    expect(desktopLyricsNonNumber.desktopLyricsFontSize).toBe(28);
+    expect(desktopLyricsNonNumber.desktopLyricsOpacity).toBe(0.95);
 
     const cleaned = sanitizePersistedState({
       theme: 'light',
@@ -821,6 +866,27 @@ describe('IPC Validation & registerIpcHandlers', () => {
     expect(unlikeItem?.click).toBeTypeOf('function');
     unlikeItem!.click!();
     expect(mockWebContents.send).toHaveBeenCalledWith(IPC_CHANNELS.EVENT_MEDIA_ACTION, 'toggle-like');
+
+    // 托盘菜单支持动态切换桌面歌词显示/隐藏与锁定/解锁
+    updateTrayDesktopLyricsState(createdTray, { enabled: true, locked: true });
+    const lyricsLockedTemplate = electronMock.Menu.buildFromTemplate.mock.calls.at(-1)?.[0] as Array<{
+      label?: string;
+      enabled?: boolean;
+    }>;
+    expect(lyricsLockedTemplate.some((item) => item.label === '隐藏桌面歌词')).toBe(true);
+    expect(
+      lyricsLockedTemplate.some((item) => item.label === '解锁桌面歌词' && item.enabled === true)
+    ).toBe(true);
+
+    updateTrayDesktopLyricsState(createdTray, { enabled: false, locked: false });
+    const lyricsHiddenTemplate = electronMock.Menu.buildFromTemplate.mock.calls.at(-1)?.[0] as Array<{
+      label?: string;
+      enabled?: boolean;
+    }>;
+    expect(lyricsHiddenTemplate.some((item) => item.label === '显示桌面歌词')).toBe(true);
+    expect(
+      lyricsHiddenTemplate.some((item) => item.label === '锁定桌面歌词' && item.enabled === false)
+    ).toBe(true);
   });
 
   it('validates SEARCH_COMPOSITE, SEARCH_SUGGEST, and SEARCH_HOT IPC parameters and sender', async () => {
