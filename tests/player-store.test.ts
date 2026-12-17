@@ -377,6 +377,7 @@ describe('player-store & audio-engine', () => {
     usePlayerStore.setState({
       queue: [],
       currentIndex: -1,
+      isFmQueue: false,
       isPlaying: false,
       isLoadingStream: false,
       isTransitioning: false,
@@ -400,6 +401,7 @@ describe('player-store & audio-engine', () => {
     audioEngine.setFadeEnabled(false);
     audioEngine.setSmartTransitionEnabled(false);
     useUiStore.setState({ theme: 'dark', settings: { ...DEFAULT_APP_SETTINGS }, toast: null });
+    useLibraryStore.getState().clearPrivateLibrary('netease');
   });
 
   it('区分恢复队列首次播放与 0s 处暂停恢复，不重复拉流', async () => {
@@ -1365,6 +1367,211 @@ describe('player-store & audio-engine', () => {
       prepareSpy.mockRestore();
       volumeSpy.mockRestore();
       loadSpy.mockRestore();
+    }
+  });
+
+  it('私人 FM 播放离开 FmView 后仍自动续拉并去重追加到队列，不打断当前播放且自然播完衔接新曲', async () => {
+    const t1 = makeTrack('netease:1');
+    const t2 = makeTrack('netease:2');
+    const t3 = makeTrack('netease:3');
+    const t4 = makeTrack('netease:4');
+    const t5 = makeTrack('netease:5');
+    const other = makeTrack('netease:900');
+
+    const getPersonalFm = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, data: [t1, t2, t3] })
+      .mockResolvedValueOnce({ ok: true, data: [t3, t4, t5] })
+      .mockResolvedValueOnce({ ok: true, data: [makeTrack('netease:6')] });
+    const mockApi = createMockQianliAPI({ getPersonalFm });
+    vi.stubGlobal('window', { qianliAPI: mockApi });
+
+    let capturedCallbacks: Parameters<typeof audioEngine.init>[0] | null = null;
+    const initSpy = vi.spyOn(audioEngine, 'init').mockImplementation((cbs) => {
+      capturedCallbacks = cbs;
+    });
+    const prepareSpy = vi.spyOn(audioEngine, 'prepareLoad').mockImplementation(() => {});
+    const volumeSpy = vi.spyOn(audioEngine, 'setVolume').mockImplementation(() => {});
+    const loadSpy = vi.spyOn(audioEngine, 'loadAndPlay').mockImplementation(async () => {});
+
+    try {
+      await usePlayerStore.getState().init();
+      await useLibraryStore.getState().fetchPersonalFm(false);
+      const initialFm = useLibraryStore.getState().fmTracks;
+
+      // 从 FM 开始播放（剩余 2 首 <= 2，自动在后台触发续拉且不中断当前播放）
+      await usePlayerStore.getState().playTrack(initialFm[0], initialFm, { isFmQueue: true });
+      usePlayerStore.setState({ isPlaying: true, currentTimeMs: 12_000 });
+
+      await vi.waitFor(() => {
+        expect(usePlayerStore.getState().queue.map((t) => t.uid)).toEqual([
+          'netease:1',
+          'netease:2',
+          'netease:3',
+          'netease:4',
+          'netease:5'
+        ]);
+      });
+
+      // 续拉追加不得重置当前索引、进度或重新拉取当前曲目音源
+      expect(usePlayerStore.getState().isFmQueue).toBe(true);
+      expect(usePlayerStore.getState().currentIndex).toBe(0);
+      expect(usePlayerStore.getState().currentTimeMs).toBe(12_000);
+      expect(usePlayerStore.getState().isPlaying).toBe(true);
+      expect(mockApi.getTrackStream).toHaveBeenCalledTimes(1);
+
+      // 切到原批次最后一首 t3 并自然播完（onEnded），应无缝衔接到续拉新曲 t4 而非回绕到 t1
+      usePlayerStore.setState({ currentIndex: 2, isPlaying: true });
+      capturedCallbacks!.onEnded();
+
+      await vi.waitFor(() => {
+        expect(usePlayerStore.getState().currentIndex).toBe(3);
+        expect(usePlayerStore.getState().queue[3]?.uid).toBe('netease:4');
+      });
+
+      // 切回普通队列后退出 FM 上下文，后续 FM 续拉不得污染普通队列
+      await usePlayerStore.getState().playTrack(other, [other]);
+      expect(usePlayerStore.getState().isFmQueue).toBe(false);
+      await useLibraryStore.getState().fetchPersonalFm(true);
+      expect(usePlayerStore.getState().queue.map((t) => t.uid)).toEqual(['netease:900']);
+    } finally {
+      initSpy.mockRestore();
+      prepareSpy.mockRestore();
+      volumeSpy.mockRestore();
+      loadSpy.mockRestore();
+    }
+  });
+
+  it('FM 末曲已预载回绕队首后收到续拉新曲时，旧预载自动失效并重新预载新曲', async () => {
+    const t1 = makeTrack('netease:1');
+    const t2 = makeTrack('netease:2');
+    const t3 = makeTrack('netease:3');
+
+    const getTrackStream = vi.fn(async (_provider, id) => ({
+      ok: true as const,
+      data: {
+        streamUrl: `http://127.0.0.1:9999/stream/${id}`,
+        isPreviewOnly: false,
+        expiresAt: Date.now() + 60_000
+      }
+    }));
+    const mockApi = createMockQianliAPI({
+      getTrackStream,
+      getPersonalFm: vi.fn(async () => ({ ok: true as const, data: [] }))
+    });
+    vi.stubGlobal('window', { qianliAPI: mockApi });
+
+    let capturedCallbacks: Parameters<typeof audioEngine.init>[0] | null = null;
+    const initSpy = vi.spyOn(audioEngine, 'init').mockImplementation((cbs) => {
+      capturedCallbacks = cbs;
+    });
+    const prepareSpy = vi.spyOn(audioEngine, 'prepareLoad').mockImplementation(() => {});
+    const volumeSpy = vi.spyOn(audioEngine, 'setVolume').mockImplementation(() => {});
+    const loadSpy = vi.spyOn(audioEngine, 'loadAndPlay').mockImplementation(async () => {});
+    const preloadUrlSpy = vi.spyOn(audioEngine, 'preloadUrl').mockImplementation(() => {});
+    const clearPreloadSpy = vi.spyOn(audioEngine, 'clearPreload').mockImplementation(() => {});
+
+    try {
+      await usePlayerStore.getState().init();
+      useUiStore.getState().updateSettings({ smartTransition: true, smartTransitionDuration: 5 });
+      await usePlayerStore.getState().playTrack(t2, [t1, t2], { isFmQueue: true });
+      usePlayerStore.setState({ isPlaying: true, hasLoadedCurrentTrack: true });
+
+      // 队列末曲 t2 进入预载窗口，此时尚无新曲，先预载了回绕的 t1
+      capturedCallbacks!.onTimeUpdate(169_000, 180_000);
+      await vi.waitFor(() => {
+        expect(preloadUrlSpy).toHaveBeenCalledWith('http://127.0.0.1:9999/stream/1');
+      });
+
+      clearPreloadSpy.mockClear();
+      preloadUrlSpy.mockClear();
+
+      // FM 续拉追加新曲 t3 后，旧的回绕预载应立即失效，下一次 timeupdate 改为预载 t3
+      const added = usePlayerStore.getState().appendFmTracks([t2, t3]);
+      expect(added).toBe(1);
+      expect(clearPreloadSpy).toHaveBeenCalledTimes(1);
+      expect(usePlayerStore.getState().queue.map((t) => t.uid)).toEqual([
+        'netease:1',
+        'netease:2',
+        'netease:3'
+      ]);
+
+      capturedCallbacks!.onTimeUpdate(170_000, 180_000);
+      await vi.waitFor(() => {
+        expect(preloadUrlSpy).toHaveBeenCalledWith('http://127.0.0.1:9999/stream/3');
+      });
+    } finally {
+      initSpy.mockRestore();
+      prepareSpy.mockRestore();
+      volumeSpy.mockRestore();
+      loadSpy.mockRestore();
+      preloadUrlSpy.mockRestore();
+      clearPreloadSpy.mockRestore();
+    }
+  });
+
+  it('trashFmTrack 跳过正在播放的 FM 曲目时（含队中与队尾两种场景）均能平滑切到下一首新 FM 曲目', async () => {
+    const t1 = makeTrack('netease:1');
+    const t2 = makeTrack('netease:2');
+    const t3 = makeTrack('netease:3');
+    const t4 = makeTrack('netease:4');
+    const t5 = makeTrack('netease:5');
+
+    const getPersonalFm = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, data: [t1, t2] })
+      .mockResolvedValueOnce({ ok: true, data: [t1, t3] }) // 含已跳过 t1，应被过滤
+      .mockResolvedValueOnce({ ok: true, data: [t4, t5] });
+    const trashPersonalFm = vi.fn(async () => ({ ok: true, data: true }));
+    const mockApi = createMockQianliAPI({ getPersonalFm, trashPersonalFm });
+    vi.stubGlobal('window', { qianliAPI: mockApi });
+
+    const prepareSpy = vi.spyOn(audioEngine, 'prepareLoad').mockImplementation(() => {});
+    const loadSpy = vi.spyOn(audioEngine, 'loadAndPlay').mockImplementation(async () => {});
+    const clearSpy = vi.spyOn(audioEngine, 'clearSource').mockImplementation(() => {});
+
+    try {
+      await useLibraryStore.getState().fetchPersonalFm(false);
+      // 先仅载入 2 首并跳过 t1（队中场景）
+      usePlayerStore.setState({
+        queue: [t1, t2],
+        currentIndex: 0,
+        isFmQueue: true,
+        isPlaying: true,
+        hasLoadedCurrentTrack: true
+      });
+
+      await useLibraryStore.getState().trashFmTrack('1');
+      await vi.waitFor(() => {
+        expect(usePlayerStore.getState().queue.map((t) => t.uid)).toEqual([
+          'netease:2',
+          'netease:3'
+        ]);
+      });
+      // 立即平滑切到 t2，且过期响应里的 t1 不会被重新塞回队列
+      expect(usePlayerStore.getState().currentIndex).toBe(0);
+      expect(usePlayerStore.getState().queue[0]?.uid).toBe('netease:2');
+
+      // 队尾场景：切到队列最后一首 t3 并跳过，应等待续拉新曲后自动切到新曲 t4 而非回绕到 t2
+      usePlayerStore.setState({
+        currentIndex: 1,
+        isFmQueue: true,
+        isPlaying: true,
+        hasLoadedCurrentTrack: true
+      });
+      await useLibraryStore.getState().trashFmTrack('3');
+
+      await vi.waitFor(() => {
+        const s = usePlayerStore.getState();
+        expect(s.isFmQueue).toBe(true);
+        expect(s.queue.map((t) => t.uid)).toEqual(['netease:2', 'netease:4', 'netease:5']);
+        expect(s.currentIndex).toBe(1);
+        expect(s.queue[s.currentIndex]?.uid).toBe('netease:4');
+      });
+    } finally {
+      prepareSpy.mockRestore();
+      loadSpy.mockRestore();
+      clearSpy.mockRestore();
     }
   });
 });

@@ -166,6 +166,14 @@ describe('library-store', () => {
       authModalProvider: null,
       toast: null
     });
+    usePlayerStore.setState({
+      queue: [],
+      currentIndex: -1,
+      isFmQueue: false,
+      isPlaying: false,
+      isLoadingStream: false,
+      hasLoadedCurrentTrack: false
+    });
   });
 
   it('clearPrivateLibrary 清空私密歌单与红心状态，并丢弃退出前在途的过期响应', async () => {

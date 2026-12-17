@@ -31,6 +31,7 @@ export function FmView() {
 
   const queue = usePlayerStore((s) => s.queue);
   const currentIndex = usePlayerStore((s) => s.currentIndex);
+  const isFmQueue = usePlayerStore((s) => s.isFmQueue);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const playTrack = usePlayerStore((s) => s.playTrack);
   const togglePlay = usePlayerStore((s) => s.togglePlay);
@@ -56,9 +57,11 @@ export function FmView() {
 
   const displayTrack = fmTracks[activeFmIndex] ?? null;
   const isCurrentFmPlaying = Boolean(
-    displayTrack && currentTrack?.uid === displayTrack.uid && isPlaying
+    displayTrack && isFmQueue && currentTrack?.uid === displayTrack.uid && isPlaying
   );
-  const isCurrentFmSelected = Boolean(displayTrack && currentTrack?.uid === displayTrack.uid);
+  const isCurrentFmSelected = Boolean(
+    displayTrack && isFmQueue && currentTrack?.uid === displayTrack.uid
+  );
   const isLiked = Boolean(displayTrack && likedIds.includes(displayTrack.id));
 
   // 当 FM 列表剩余 <= 2 首时自动静默续拉
@@ -112,31 +115,36 @@ export function FmView() {
     if (isCurrentFmSelected) {
       togglePlay();
     } else {
-      void playTrack(displayTrack, fmTracks);
+      void playTrack(displayTrack, fmTracks, { isFmQueue: true });
     }
   };
 
-  const handleNextFm = () => {
+  const handleNextFm = async () => {
     if (fmTracks.length === 0) {
-      void fetchPersonalFm(false);
+      await fetchPersonalFm(false);
+      const refreshed = useLibraryStore.getState().fmTracks;
+      if (refreshed[0]) {
+        void playTrack(refreshed[0], refreshed, { isFmQueue: true });
+      }
       return;
     }
     const nextTrack = fmTracks[activeFmIndex + 1];
     if (nextTrack) {
-      void playTrack(nextTrack, fmTracks);
+      void playTrack(nextTrack, fmTracks, { isFmQueue: true });
     } else {
-      void fetchPersonalFm(false);
+      const prevLen = fmTracks.length;
+      await fetchPersonalFm(true);
+      const latestFm = useLibraryStore.getState().fmTracks;
+      const fetchedNext = latestFm[prevLen] ?? latestFm[activeFmIndex + 1] ?? latestFm[0];
+      if (fetchedNext) {
+        void playTrack(fetchedNext, latestFm, { isFmQueue: true });
+      }
     }
   };
 
   const handleTrashFm = () => {
     if (!displayTrack) return;
-    const rest = fmTracks.filter((t) => t.id !== displayTrack.id);
-    const nextTrack = rest[activeFmIndex] ?? rest[0] ?? null;
     void trashFmTrack(displayTrack.id);
-    if (nextTrack && isCurrentFmSelected) {
-      void playTrack(nextTrack, rest);
-    }
   };
 
   const upcomingTracks = fmTracks.slice(activeFmIndex + 1, activeFmIndex + 3);
@@ -233,7 +241,7 @@ export function FmView() {
                 track: displayTrack,
                 x: e.clientX,
                 y: e.clientY,
-                onPlay: (t) => void playTrack(t, fmTracks)
+                onPlay: (t) => void playTrack(t, fmTracks, { isFmQueue: true })
               });
             }}
             className="rounded-3xl p-6 xl:p-8 backdrop-blur-2xl flex flex-col sm:flex-row items-center gap-7"
@@ -247,7 +255,7 @@ export function FmView() {
             <button
               type="button"
               onClick={() => {
-                if (!isCurrentFmSelected) void playTrack(displayTrack, fmTracks);
+                if (!isCurrentFmSelected) void playTrack(displayTrack, fmTracks, { isFmQueue: true });
                 setLyricsOpen(true);
               }}
               title="点击展开沉浸歌词"
@@ -371,7 +379,7 @@ export function FmView() {
 
                 <button
                   type="button"
-                  onClick={handleNextFm}
+                  onClick={() => void handleNextFm()}
                   title="下一首"
                   aria-label="下一首 FM"
                   className="qianli-press qianli-ripple h-11 px-4 rounded-full text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover cursor-pointer"
@@ -400,7 +408,7 @@ export function FmView() {
                 <button
                   key={t.uid}
                   type="button"
-                  onClick={() => void playTrack(t, fmTracks)}
+                  onClick={() => void playTrack(t, fmTracks, { isFmQueue: true })}
                   className="qianli-press-row qianli-ripple p-2.5 rounded-2xl flex items-center gap-3 text-left acrylic-hover cursor-pointer min-w-0"
                   style={{
                     background: 'var(--surface-1)',

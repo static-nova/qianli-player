@@ -121,6 +121,9 @@ let artistReqSeq = 0;
 let albumReqSeq = 0;
 let toplistsReqSeq = 0;
 let fmReqSeq = 0;
+let fmAppendSeq = 0;
+let fmAppendPromise: Promise<void> | null = null;
+const trashedFmIds = new Set<string>();
 let cloudReqSeq = 0;
 let recentReqSeq = 0;
 let activeSearchKeyword = '';
@@ -369,8 +372,12 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     likedReqSeq++;
     playlistReqSeq++;
     fmReqSeq++;
+    fmAppendSeq = 0;
+    fmAppendPromise = null;
+    trashedFmIds.clear();
     cloudReqSeq++;
     recentReqSeq++;
+    usePlayerStore.getState().setFmQueueMode(false);
     set((s) => {
       const shouldClearActive = !s.activePlaylist || s.activePlaylist.provider === provider;
       return {
@@ -973,35 +980,96 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   },
 
   async fetchPersonalFm(append = false) {
+    if (append && fmAppendPromise) {
+      return fmAppendPromise;
+    }
     const mySeq = ++fmReqSeq;
+    if (!append) {
+      fmAppendSeq = 0;
+      fmAppendPromise = null;
+      trashedFmIds.clear();
+    }
     if (!append || get().fmTracks.length === 0) {
       set({ loadingFm: true });
     }
-    try {
-      const res = await window.qianliAPI.getPersonalFm();
-      if (mySeq !== fmReqSeq) return;
-      if (res.ok && Array.isArray(res.data)) {
-        const nextFm = append ? mergeUniqueTracks(get().fmTracks, res.data).merged : res.data;
-        set({ fmTracks: nextFm, loadingFm: false });
-      } else {
+    const task = (async () => {
+      try {
+        const res = await window.qianliAPI.getPersonalFm();
+        if (mySeq !== fmReqSeq) return;
+        if (res.ok && Array.isArray(res.data)) {
+          const incoming = append
+            ? res.data.filter((track) => !trashedFmIds.has(track.id))
+            : res.data;
+          const nextFm = append ? mergeUniqueTracks(get().fmTracks, incoming).merged : incoming;
+          set({ fmTracks: nextFm, loadingFm: false });
+          if (append && incoming.length > 0 && usePlayerStore.getState().isFmQueue) {
+            usePlayerStore.getState().appendFmTracks(incoming);
+          }
+        } else {
+          set({ loadingFm: false });
+          if (!append && res.error?.code !== 'AUTH_REQUIRED') {
+            useUiStore.getState().showToast(res.error?.message ?? '加载私人 FM 失败');
+          }
+        }
+      } catch {
+        if (mySeq !== fmReqSeq) return;
         set({ loadingFm: false });
-        if (!append && res.error?.code !== 'AUTH_REQUIRED') {
-          useUiStore.getState().showToast(res.error?.message ?? '加载私人 FM 失败');
+        if (!append) {
+          useUiStore.getState().showToast('加载私人 FM 失败');
+        }
+      } finally {
+        if (append && fmAppendSeq === mySeq) {
+          fmAppendSeq = 0;
+          fmAppendPromise = null;
         }
       }
-    } catch {
-      if (mySeq !== fmReqSeq) return;
-      set({ loadingFm: false });
-      if (!append) {
-        useUiStore.getState().showToast('加载私人 FM 失败');
-      }
+    })();
+
+    if (append) {
+      fmAppendSeq = mySeq;
+      fmAppendPromise = task;
     }
+    return task;
   },
 
   async trashFmTrack(trackId) {
+    trashedFmIds.add(trackId);
     const prevTracks = get().fmTracks;
+    const trashedTrack = prevTracks.find((t) => t.id === trackId) ?? null;
     const remaining = prevTracks.filter((t) => t.id !== trackId);
     set({ fmTracks: remaining });
+
+    const player = usePlayerStore.getState();
+    const currentTrack = player.currentIndex >= 0 ? player.queue[player.currentIndex] : null;
+    const trashedUid = trashedTrack?.uid ?? (currentTrack?.id === trackId ? currentTrack.uid : null);
+    const isPlayingTrashedFm = Boolean(
+      player.isFmQueue &&
+        currentTrack &&
+        (currentTrack.id === trackId || (trashedUid && currentTrack.uid === trashedUid))
+    );
+
+    let needPlayAfterReplenish = false;
+    let expectedQueueLenBeforeFetch = 0;
+
+    if (isPlayingTrashedFm && trashedUid) {
+      const nextQueue = player.queue.filter((t) => t.uid !== trashedUid);
+      const nextTrack = nextQueue[player.currentIndex] ?? null;
+      if (nextTrack) {
+        // 队列后方仍有待播 FM 曲目：立即切到下一首，由下方垃圾桶上报完成后统一单次续拉
+        void usePlayerStore.getState().playTrack(nextTrack, nextQueue, {
+          isFmQueue: true,
+          skipFmReplenish: true
+        });
+      } else {
+        // 被跳过曲目已是当前 FM 队列末尾：先移除并保持 FM 上下文，等待续拉出新曲目后自动衔接播放
+        usePlayerStore.getState().removeFromQueue(trashedUid, { preserveFmQueue: true });
+        needPlayAfterReplenish = true;
+        expectedQueueLenBeforeFetch = nextQueue.length;
+      }
+    } else if (player.isFmQueue && trashedUid) {
+      usePlayerStore.getState().removeFromQueue(trashedUid, { preserveFmQueue: true });
+    }
+
     try {
       const res = await window.qianliAPI.trashPersonalFm(trackId);
       if (!res.ok) {
@@ -1010,8 +1078,37 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     } catch {
       useUiStore.getState().showToast('操作失败');
     }
-    if (get().fmTracks.length <= 2) {
-      void get().fetchPersonalFm(true);
+
+    const latestPlayer = usePlayerStore.getState();
+    const remainingPlayable =
+      latestPlayer.isFmQueue && latestPlayer.currentIndex >= 0
+        ? Math.max(0, latestPlayer.queue.length - 1 - latestPlayer.currentIndex)
+        : get().fmTracks.length;
+
+    if (
+      needPlayAfterReplenish ||
+      get().fmTracks.length <= 2 ||
+      (latestPlayer.isFmQueue && remainingPlayable <= 2)
+    ) {
+      const replenishTask = get().fetchPersonalFm(true);
+      if (needPlayAfterReplenish) {
+        await replenishTask;
+        const afterPlayer = usePlayerStore.getState();
+        if (afterPlayer.isFmQueue && !afterPlayer.isPlaying && !afterPlayer.isLoadingStream) {
+          const targetTrack =
+            afterPlayer.queue[expectedQueueLenBeforeFetch] ??
+            afterPlayer.queue[0] ??
+            get().fmTracks[0] ??
+            null;
+          if (targetTrack) {
+            const targetQueue = afterPlayer.queue.length > 0 ? afterPlayer.queue : get().fmTracks;
+            await usePlayerStore.getState().playTrack(targetTrack, targetQueue, {
+              isFmQueue: true,
+              skipFmReplenish: true
+            });
+          }
+        }
+      }
     }
   },
 
