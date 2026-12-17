@@ -13,7 +13,9 @@ import type {
   HomeDiscoverData,
   HotSearchItem,
   InitialWindowAppearance,
+  LocalLibrarySnapshot,
   LyricLine,
+  OnlineProviderId,
   PersistedPlayerState,
   ProviderId,
   QrLoginPollResult,
@@ -76,6 +78,11 @@ export const IPC_CHANNELS = {
   TRACK_GET_STREAM: 'track:get-stream',
   TRACK_GET_LYRICS: 'track:get-lyrics',
 
+  LOCAL_PICK_FOLDER: 'local:pick-folder',
+  LOCAL_GET_LIBRARY: 'local:get-library',
+  LOCAL_RESCAN: 'local:rescan',
+  LOCAL_REMOVE_FOLDER: 'local:remove-folder',
+
   STATE_LOAD: 'state:load',
   STATE_SAVE: 'state:save',
   STATE_SAVE_SYNC: 'state:save-sync',
@@ -117,24 +124,24 @@ export interface QianliAPI {
   setTheme(theme: ThemeMode): Promise<void>;
   applySystemSettings(payload: SystemSettingsPayload): Promise<AppResult<SystemSettingsResult>>;
 
-  getAllAuthStatus(): Promise<AppResult<Record<ProviderId, AuthStatus>>>;
+  getAllAuthStatus(): Promise<AppResult<Record<OnlineProviderId, AuthStatus>>>;
   startNeteaseQrLogin(): Promise<AppResult<QrLoginSession>>;
   pollNeteaseQrLogin(key: string): Promise<AppResult<QrLoginPollResult>>;
-  setManualCookie(provider: ProviderId, cookie: string): Promise<AppResult<AuthStatus>>;
-  logout(provider: ProviderId): Promise<AppResult<AuthStatus>>;
+  setManualCookie(provider: OnlineProviderId, cookie: string): Promise<AppResult<AuthStatus>>;
+  logout(provider: OnlineProviderId): Promise<AppResult<AuthStatus>>;
 
-  getPlaylists(provider: ProviderId): Promise<AppResult<UnifiedPlaylist[]>>;
-  getPlaylistTracks(provider: ProviderId, playlistId: string, limit?: number, offset?: number): Promise<AppResult<UnifiedTrack[]>>;
-  getLikedTrackIds(provider: ProviderId): Promise<AppResult<string[]>>;
-  toggleLikeTrack(provider: ProviderId, trackId: string, liked: boolean): Promise<AppResult<boolean>>;
-  addTrackToPlaylist(provider: ProviderId, playlistId: string, trackId: string): Promise<AppResult<boolean>>;
+  getPlaylists(provider: OnlineProviderId): Promise<AppResult<UnifiedPlaylist[]>>;
+  getPlaylistTracks(provider: OnlineProviderId, playlistId: string, limit?: number, offset?: number): Promise<AppResult<UnifiedTrack[]>>;
+  getLikedTrackIds(provider: OnlineProviderId): Promise<AppResult<string[]>>;
+  toggleLikeTrack(provider: OnlineProviderId, trackId: string, liked: boolean): Promise<AppResult<boolean>>;
+  addTrackToPlaylist(provider: OnlineProviderId, playlistId: string, trackId: string): Promise<AppResult<boolean>>;
   createPlaylist?(name: string, privacy?: boolean): Promise<AppResult<UnifiedPlaylist>>;
   renamePlaylist?(playlistId: string, name: string): Promise<AppResult<boolean>>;
   deletePlaylist?(playlistId: string): Promise<AppResult<boolean>>;
   removeTrackFromPlaylist?(playlistId: string, trackId: string): Promise<AppResult<boolean>>;
   toggleSubscribePlaylist?(playlistId: string, subscribe: boolean): Promise<AppResult<boolean>>;
   getHomeDiscover(): Promise<AppResult<HomeDiscoverData>>;
-  searchTracks(keyword: string, provider: ProviderId | 'all', limit?: number): Promise<AppResult<UnifiedTrack[]>>;
+  searchTracks(keyword: string, provider: OnlineProviderId | 'all', limit?: number): Promise<AppResult<UnifiedTrack[]>>;
   searchComposite(
     keyword: string,
     type: SearchType,
@@ -178,4 +185,9 @@ export interface QianliAPI {
   getCacheStats?(): Promise<AppResult<AudioCacheStats>>;
   clearAudioCache?(): Promise<AppResult<boolean>>;
   setAudioCacheMaxMb?(maxMb: number): Promise<AppResult<AudioCacheStats>>;
+
+  pickLocalMusicFolder?(): Promise<AppResult<LocalLibrarySnapshot | null>>;
+  getLocalLibrary?(): Promise<AppResult<LocalLibrarySnapshot>>;
+  rescanLocalLibrary?(): Promise<AppResult<LocalLibrarySnapshot>>;
+  removeLocalFolder?(folderPath: string): Promise<AppResult<LocalLibrarySnapshot>>;
 }

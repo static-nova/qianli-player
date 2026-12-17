@@ -39,6 +39,7 @@ export const TrackRow = memo(function TrackRow({
 }: TrackRowProps) {
   const [brokenCoverUrl, setBrokenCoverUrl] = useState<string | null>(null);
   const showCover = Boolean(track.coverUrl) && brokenCoverUrl !== track.coverUrl;
+  const isLocal = track.provider === 'local';
 
   return (
     <div
@@ -125,6 +126,18 @@ export const TrackRow = memo(function TrackRow({
             {track.title}
           </span>
 
+          {isLocal && (
+            <span
+              className="text-[10px] px-1.5 py-[1px] rounded-md font-medium shrink-0"
+              style={{
+                background: 'var(--badge-local-bg)',
+                color: 'var(--badge-local-text)'
+              }}
+            >
+              本地
+            </span>
+          )}
+
           {track.isPreviewOnly && (
             <span
               className="text-[10px] px-1.5 py-[1px] rounded-md font-medium shrink-0"
@@ -156,9 +169,9 @@ export const TrackRow = memo(function TrackRow({
         </div>
       </div>
 
-      {/* 行内操作区：红心喜欢、收藏到歌单、加入播放队列 */}
+      {/* 行内操作区：红心喜欢、收藏到歌单（仅在线曲目）、加入播放队列 */}
       <div className="flex items-center gap-0.5 shrink-0">
-        {onToggleLike && (
+        {!isLocal && onToggleLike && (
           <button
             type="button"
             onClick={(e) => {
@@ -180,7 +193,7 @@ export const TrackRow = memo(function TrackRow({
           </button>
         )}
 
-        {onCollect && (
+        {!isLocal && onCollect && (
           <button
             type="button"
             onClick={(e) => {

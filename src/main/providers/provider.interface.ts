@@ -2,6 +2,7 @@ import type {
   AudioQuality,
   AuthStatus,
   LyricLine,
+  OnlineProviderId,
   ProviderErrorCode,
   ProviderId,
   ShareResolveResult,
@@ -31,7 +32,7 @@ export class ProviderError extends Error {
 }
 
 export interface MusicProvider {
-  readonly id: ProviderId;
+  readonly id: OnlineProviderId;
   getAuthStatus(): Promise<AuthStatus>;
   logout(): Promise<AuthStatus>;
   setManualCookie(cookie: string): Promise<AuthStatus>;

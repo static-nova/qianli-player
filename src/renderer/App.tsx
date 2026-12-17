@@ -10,6 +10,7 @@ import { FloatingDock } from '@renderer/components/FloatingDock';
 import { FmView } from '@renderer/components/FmView';
 import { HomeView } from '@renderer/components/HomeView';
 import { ImmersiveLyrics } from '@renderer/components/ImmersiveLyrics';
+import { LocalMusicView } from '@renderer/components/LocalMusicView';
 import { PlaylistView } from '@renderer/components/PlaylistView';
 import { QueueDrawer } from '@renderer/components/QueueDrawer';
 import { RecentView } from '@renderer/components/RecentView';
@@ -47,7 +48,9 @@ export function App() {
   );
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const isCurrentLiked = useLibraryStore((s) =>
-    currentTrack ? (s.likedIds[currentTrack.provider] ?? []).includes(currentTrack.id) : false
+    currentTrack && currentTrack.provider === 'netease'
+      ? (s.likedIds[currentTrack.provider] ?? []).includes(currentTrack.id)
+      : false
   );
   const trayTrackUid = currentTrack?.uid ?? '';
   const trayTitle = currentTrack?.title ?? '';
@@ -155,7 +158,7 @@ export function App() {
       else if (action === 'prev') void player.prevTrack();
       else if (action === 'toggle-like') {
         const current = player.currentIndex >= 0 ? player.queue[player.currentIndex] : null;
-        if (current) {
+        if (current && current.provider === 'netease') {
           void useLibraryStore.getState().toggleLikeTrack(current);
         }
       }
@@ -539,6 +542,8 @@ export function App() {
                 <CloudView />
               ) : activeView === 'recent' ? (
                 <RecentView />
+              ) : activeView === 'local' ? (
+                <LocalMusicView />
               ) : activeView === 'artist' ? (
                 <ArtistView />
               ) : activeView === 'album' ? (

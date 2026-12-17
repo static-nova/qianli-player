@@ -20,6 +20,11 @@ const PROVIDER_META: Record<
     name: '网易云音乐',
     badgeBg: 'var(--badge-netease-bg)',
     badgeText: 'var(--badge-netease-text)'
+  },
+  local: {
+    name: '本地音乐',
+    badgeBg: 'var(--badge-local-bg)',
+    badgeText: 'var(--badge-local-text)'
   }
 };
 
@@ -338,6 +343,17 @@ export function QueueDrawer() {
             >
               {track.title}
             </span>
+            {track.provider === 'local' && (
+              <span
+                className="text-[9.5px] px-1 py-[1px] rounded font-medium shrink-0"
+                style={{
+                  background: 'var(--badge-local-bg)',
+                  color: 'var(--badge-local-text)'
+                }}
+              >
+                本地
+              </span>
+            )}
             {track.isPreviewOnly && (
               <span
                 className="text-[9.5px] px-1 py-[1px] rounded font-medium shrink-0"
@@ -422,7 +438,7 @@ export function QueueDrawer() {
                 {items.length}
               </span>
             </div>
-            {providerMeta && (
+            {providerMeta ? (
               <div className="flex items-center gap-1.5 mt-1">
                 <span
                   className="text-[10px] px-1.5 py-[1px] rounded-md font-medium"
@@ -439,7 +455,24 @@ export function QueueDrawer() {
                   </span>
                 )}
               </div>
-            )}
+            ) : items.length > 0 ? (
+              <div className="flex items-center gap-1.5 mt-1">
+                <span
+                  className="text-[10px] px-1.5 py-[1px] rounded-md font-medium"
+                  style={{
+                    background: 'var(--pill-bg)',
+                    color: 'var(--text-secondary)'
+                  }}
+                >
+                  混合队列
+                </span>
+                {items.length > 1 && (
+                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                    支持拖拽排序 · 右键更多
+                  </span>
+                )}
+              </div>
+            ) : null}
           </div>
 
           <div className="flex items-center gap-1 shrink-0">

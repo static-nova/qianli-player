@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
-import type { ProviderId } from '@shared/types';
+import type { OnlineProviderId } from '@shared/types';
 import { useAuthStore } from '@renderer/stores/auth-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { usePresence } from '@renderer/utils/use-presence';
@@ -10,7 +10,7 @@ const TOAST_CLOSE_MS = 210;
 export function ExpiredAuthBanner() {
   const statuses = useAuthStore((s) => s.statuses);
   const openAuthModal = useUiStore((s) => s.openAuthModal);
-  const [dismissed, setDismissed] = useState<Partial<Record<ProviderId, boolean>>>({});
+  const [dismissed, setDismissed] = useState<Partial<Record<OnlineProviderId, boolean>>>({});
 
   // 当过期态恢复正常后重置忽略标记，确保后续再次过期可重新提示
   useEffect(() => {
@@ -24,7 +24,7 @@ export function ExpiredAuthBanner() {
     });
   }, [statuses.netease.expired]);
 
-  const expiredProviders = (['netease'] as ProviderId[]).filter(
+  const expiredProviders = (['netease'] as OnlineProviderId[]).filter(
     (p) => statuses[p].expired && !dismissed[p]
   );
 

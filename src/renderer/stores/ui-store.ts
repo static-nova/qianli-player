@@ -3,7 +3,7 @@ import { DEFAULT_APP_SETTINGS, sanitizeAppSettings } from '@shared/settings';
 import type {
   AppSettings,
   DesktopLyricsSettingsPatch,
-  ProviderId,
+  OnlineProviderId,
   ThemeMode,
   WindowMaterial,
   WindowStateSnapshot,
@@ -17,6 +17,7 @@ export type ActiveView =
   | 'toplist'
   | 'cloud'
   | 'recent'
+  | 'local'
   | 'playlist'
   | 'artist'
   | 'album'
@@ -38,7 +39,7 @@ interface UiStore {
   lyricsOpen: boolean;
   lyricsQueueOpen: boolean;
   settingsOpen: boolean;
-  authModalProvider: ProviderId | null;
+  authModalProvider: OnlineProviderId | null;
   toast: ToastState | null;
   ambientColors: [string, string];
   windowMaximized: boolean;
@@ -61,7 +62,7 @@ interface UiStore {
   setLyricsQueueOpen(open: boolean): void;
   setSettingsOpen(open: boolean): void;
   toggleSettingsOpen(): void;
-  openAuthModal(provider: ProviderId): void;
+  openAuthModal(provider: OnlineProviderId): void;
   closeAuthModal(): void;
   showToast(message: string): void;
   setAmbientColors(colors: [string, string]): void;

@@ -4,7 +4,7 @@ import type {
   ArtistDetailData,
   HomeDiscoverData,
   HotSearchItem,
-  ProviderId,
+  OnlineProviderId,
   RecentTrackEntry,
   SearchSuggestResult,
   SearchType,
@@ -28,16 +28,20 @@ export const SEARCH_HISTORY_STORAGE_KEY = 'qianli:search-history';
 export const RECENT_PLAYS_STORAGE_KEY = 'qianli:recent-plays';
 
 interface LibraryStore {
-  playlists: Record<ProviderId, UnifiedPlaylist[]>;
-  likedIds: Record<ProviderId, string[]>;
+  playlists: Record<OnlineProviderId, UnifiedPlaylist[]>;
+  likedIds: Record<OnlineProviderId, string[]>;
   likingTrackUid: string | null;
   collectingTrackUid: string | null;
   activePlaylist: UnifiedPlaylist | null;
   activeTracks: UnifiedTrack[];
   activePlaylistHasMore: boolean;
-  loadingPlaylists: Record<ProviderId, boolean>;
+  loadingPlaylists: Record<OnlineProviderId, boolean>;
   loadingTracks: boolean;
   loadingMoreTracks: boolean;
+
+  localFolders: string[];
+  localTracks: UnifiedTrack[];
+  loadingLocal: boolean;
 
   homeDiscover: HomeDiscoverData | null;
   loadingHome: boolean;
@@ -59,7 +63,7 @@ interface LibraryStore {
 
   searchKeyword: string;
   /** 保留只读字段以兼容 useActiveQueue */
-  readonly searchFilter: ProviderId | 'all';
+  readonly searchFilter: OnlineProviderId | 'all';
   searchType: SearchType;
   searchResults: UnifiedTrack[];
   searchPlaylists: UnifiedPlaylist[];
@@ -75,10 +79,10 @@ interface LibraryStore {
   searching: boolean;
   resolvedShare: ShareResolveResult | null;
 
-  fetchPlaylists(provider: ProviderId): Promise<void>;
-  fetchLikedIds(provider: ProviderId): Promise<void>;
+  fetchPlaylists(provider: OnlineProviderId): Promise<void>;
+  fetchLikedIds(provider: OnlineProviderId): Promise<void>;
   fetchHomeDiscover(force?: boolean): Promise<void>;
-  clearPrivateLibrary(provider?: ProviderId): void;
+  clearPrivateLibrary(provider?: OnlineProviderId): void;
   toggleLikeTrack(track: UnifiedTrack): Promise<boolean>;
   addTrackToPlaylist(playlist: UnifiedPlaylist, track: UnifiedTrack): Promise<boolean>;
   createPlaylist(name: string, privacy?: boolean): Promise<UnifiedPlaylist | null>;
@@ -110,6 +114,11 @@ interface LibraryStore {
   loadMoreCloudTracks(): Promise<void>;
   fetchRecentPlayed(): Promise<void>;
   recordLocalRecent(track: UnifiedTrack): void;
+
+  fetchLocalLibrary(): Promise<void>;
+  pickLocalMusicFolder(): Promise<void>;
+  rescanLocalLibrary(): Promise<void>;
+  removeLocalFolder(folderPath: string): Promise<void>;
 }
 
 let playlistsListReqSeq = 0;
@@ -131,6 +140,7 @@ let fmAppendPromise: Promise<void> | null = null;
 const trashedFmIds = new Set<string>();
 let cloudReqSeq = 0;
 let recentReqSeq = 0;
+let localReqSeq = 0;
 let activeSearchKeyword = '';
 
 const MAX_PLAYLIST_AUTO_PAGES = 50;
@@ -281,6 +291,10 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   loadingTracks: false,
   loadingMoreTracks: false,
 
+  localFolders: [],
+  localTracks: [],
+  loadingLocal: false,
+
   homeDiscover: null,
   loadingHome: false,
 
@@ -413,6 +427,10 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   },
 
   async toggleLikeTrack(track) {
+    if (track.provider !== 'netease') {
+      useUiStore.getState().showToast('本地曲目暂不支持云端红心收藏');
+      return false;
+    }
     const provider = track.provider;
     const wasLiked = (get().likedIds[provider] ?? []).includes(track.id);
     const nextLiked = !wasLiked;
@@ -474,6 +492,10 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   },
 
   async addTrackToPlaylist(playlist, track) {
+    if (track.provider !== 'netease') {
+      useUiStore.getState().showToast('本地曲目暂不支持收藏到网易云歌单');
+      return false;
+    }
     if (playlist.provider !== track.provider) {
       useUiStore.getState().showToast('仅支持收藏到同一平台的歌单');
       return false;
@@ -1456,6 +1478,112 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     } catch {
       if (mySeq !== recentReqSeq) return;
       set({ loadingRecent: false });
+    }
+  },
+
+  async fetchLocalLibrary() {
+    const api = window.qianliAPI?.getLocalLibrary;
+    if (!api) return;
+    const mySeq = ++localReqSeq;
+    set({ loadingLocal: true });
+    try {
+      const res = await api();
+      if (mySeq !== localReqSeq) return;
+      if (res.ok && res.data) {
+        set({
+          localFolders: res.data.folders,
+          localTracks: res.data.tracks,
+          loadingLocal: false
+        });
+      } else {
+        set({ loadingLocal: false });
+      }
+    } catch {
+      if (mySeq !== localReqSeq) return;
+      set({ loadingLocal: false });
+    }
+  },
+
+  async pickLocalMusicFolder() {
+    const api = window.qianliAPI?.pickLocalMusicFolder;
+    if (!api) {
+      useUiStore.getState().showToast('当前版本暂不支持导入本地文件夹');
+      return;
+    }
+    const mySeq = ++localReqSeq;
+    set({ loadingLocal: true });
+    try {
+      const res = await api();
+      if (mySeq !== localReqSeq) return;
+      if (res.ok && res.data) {
+        set({
+          localFolders: res.data.folders,
+          localTracks: res.data.tracks,
+          loadingLocal: false
+        });
+        useUiStore.getState().showToast(`已扫描到本地曲目 · 共 ${res.data.tracks.length} 首`);
+      } else {
+        set({ loadingLocal: false });
+        if (!res.ok) {
+          useUiStore.getState().showToast(res.error?.message ?? '添加本地文件夹失败');
+        }
+      }
+    } catch {
+      if (mySeq !== localReqSeq) return;
+      set({ loadingLocal: false });
+      useUiStore.getState().showToast('添加本地文件夹失败');
+    }
+  },
+
+  async rescanLocalLibrary() {
+    const api = window.qianliAPI?.rescanLocalLibrary;
+    if (!api) return;
+    const mySeq = ++localReqSeq;
+    set({ loadingLocal: true });
+    try {
+      const res = await api();
+      if (mySeq !== localReqSeq) return;
+      if (res.ok && res.data) {
+        set({
+          localFolders: res.data.folders,
+          localTracks: res.data.tracks,
+          loadingLocal: false
+        });
+        useUiStore.getState().showToast(`重新扫描完成 · 共 ${res.data.tracks.length} 首本地曲目`);
+      } else {
+        set({ loadingLocal: false });
+        useUiStore.getState().showToast(res.error?.message ?? '重新扫描本地曲库失败');
+      }
+    } catch {
+      if (mySeq !== localReqSeq) return;
+      set({ loadingLocal: false });
+      useUiStore.getState().showToast('重新扫描本地曲库失败');
+    }
+  },
+
+  async removeLocalFolder(folderPath) {
+    const api = window.qianliAPI?.removeLocalFolder;
+    if (!api) return;
+    const mySeq = ++localReqSeq;
+    set({ loadingLocal: true });
+    try {
+      const res = await api(folderPath);
+      if (mySeq !== localReqSeq) return;
+      if (res.ok && res.data) {
+        set({
+          localFolders: res.data.folders,
+          localTracks: res.data.tracks,
+          loadingLocal: false
+        });
+        useUiStore.getState().showToast('已移除本地文件夹');
+      } else {
+        set({ loadingLocal: false });
+        useUiStore.getState().showToast(res.error?.message ?? '移除本地文件夹失败');
+      }
+    } catch {
+      if (mySeq !== localReqSeq) return;
+      set({ loadingLocal: false });
+      useUiStore.getState().showToast('移除本地文件夹失败');
     }
   }
 }));

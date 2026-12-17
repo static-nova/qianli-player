@@ -8,7 +8,7 @@ export const PROD_META_CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' https: data: blob:",
+  "img-src 'self' https: http://127.0.0.1:* data: blob:",
   'media-src http://127.0.0.1:*',
   "connect-src 'self' https:",
   "object-src 'none'",

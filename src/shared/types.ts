@@ -1,4 +1,5 @@
-export type ProviderId = 'netease';
+export type OnlineProviderId = 'netease';
+export type ProviderId = OnlineProviderId | 'local';
 export type PlayMode = 'list' | 'shuffle' | 'repeat-one';
 export type ThemeMode = 'dark' | 'light';
 export type ThemePreference = 'dark' | 'light' | 'system';
@@ -200,7 +201,7 @@ export interface HotSearchItem {
 export interface UnifiedPlaylist {
   uid: string;
   id: string;
-  provider: ProviderId;
+  provider: OnlineProviderId;
   name: string;
   description: string;
   coverUrl: string;
@@ -209,6 +210,11 @@ export interface UnifiedPlaylist {
   copywriter?: string;
   isLiked?: boolean;
   isMine?: boolean;
+}
+
+export interface LocalLibrarySnapshot {
+  folders: string[];
+  tracks: UnifiedTrack[];
 }
 
 export interface HomeDiscoverData {
@@ -277,7 +283,7 @@ export interface StreamResolution {
 }
 
 export interface AuthStatus {
-  provider: ProviderId;
+  provider: OnlineProviderId;
   loggedIn: boolean;
   expired?: boolean;
   offline?: boolean;
@@ -319,7 +325,7 @@ export interface QrLoginPollResult {
 }
 
 export interface ShareResolveResult {
-  provider: ProviderId;
+  provider: OnlineProviderId;
   track?: UnifiedTrack;
   playlist?: UnifiedPlaylist;
 }

@@ -867,6 +867,68 @@ describe('library-store', () => {
     expect(getPlaylists).toHaveBeenCalledWith('netease');
     expect(useLibraryStore.getState().playlists.netease.some((p) => p.id === '99')).toBe(true);
   });
+
+  it('Task 9: 本地曲库加载/添加/重扫/移除状态同步，且本地曲目绝不调用网易云红心或收藏 IPC', async () => {
+    const localTrack = {
+      uid: 'local:0123456789abcdef01234567',
+      id: '0123456789abcdef01234567',
+      provider: 'local' as const,
+      title: '本地无损',
+      artists: ['测试歌手'],
+      album: '本地专辑',
+      coverUrl: '',
+      durationMs: 210_000,
+      playable: true
+    };
+    const myPl = makePlaylist('20', { name: '自建歌单', isMine: true, isLiked: false });
+    const toggleLikeTrackApi = vi.fn(async () => ({ ok: true as const, data: true }));
+    const addTrackToPlaylistApi = vi.fn(async () => ({ ok: true as const, data: true }));
+    const getLocalLibrary = vi.fn(async () => ({
+      ok: true as const,
+      data: { folders: ['D:\\Music'], tracks: [localTrack] }
+    }));
+    const pickLocalMusicFolder = vi.fn(async () => ({
+      ok: true as const,
+      data: { folders: ['D:\\Music', 'E:\\Lossless'], tracks: [localTrack] }
+    }));
+    const rescanLocalLibrary = vi.fn(async () => ({
+      ok: true as const,
+      data: { folders: ['D:\\Music', 'E:\\Lossless'], tracks: [localTrack] }
+    }));
+    const removeLocalFolder = vi.fn(async () => ({
+      ok: true as const,
+      data: { folders: ['D:\\Music'], tracks: [localTrack] }
+    }));
+
+    vi.stubGlobal('window', {
+      qianliAPI: createMockApi({
+        toggleLikeTrack: toggleLikeTrackApi,
+        addTrackToPlaylist: addTrackToPlaylistApi,
+        getLocalLibrary,
+        pickLocalMusicFolder,
+        rescanLocalLibrary,
+        removeLocalFolder
+      })
+    });
+
+    expect(await useLibraryStore.getState().toggleLikeTrack(localTrack)).toBe(false);
+    expect(await useLibraryStore.getState().addTrackToPlaylist(myPl, localTrack)).toBe(false);
+    expect(toggleLikeTrackApi).not.toHaveBeenCalled();
+    expect(addTrackToPlaylistApi).not.toHaveBeenCalled();
+
+    await useLibraryStore.getState().fetchLocalLibrary();
+    expect(useLibraryStore.getState().localFolders).toEqual(['D:\\Music']);
+    expect(useLibraryStore.getState().localTracks).toHaveLength(1);
+
+    await useLibraryStore.getState().pickLocalMusicFolder();
+    expect(useLibraryStore.getState().localFolders).toEqual(['D:\\Music', 'E:\\Lossless']);
+
+    await useLibraryStore.getState().rescanLocalLibrary();
+    expect(rescanLocalLibrary).toHaveBeenCalledTimes(1);
+
+    await useLibraryStore.getState().removeLocalFolder('E:\\Lossless');
+    expect(useLibraryStore.getState().localFolders).toEqual(['D:\\Music']);
+  });
 });
 
 describe('extractAmbientColors', () => {

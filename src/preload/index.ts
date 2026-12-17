@@ -12,6 +12,7 @@ import type {
   DesktopLyricsPayload,
   DesktopLyricsSettingsPatch,
   InitialWindowAppearance,
+  OnlineProviderId,
   PersistedPlayerState,
   ProviderId,
   SearchType,
@@ -65,18 +66,18 @@ const api: QianliAPI = {
   getAllAuthStatus: () => ipcRenderer.invoke(IPC_CHANNELS.AUTH_GET_ALL),
   startNeteaseQrLogin: () => ipcRenderer.invoke(IPC_CHANNELS.AUTH_NETEASE_QR_START),
   pollNeteaseQrLogin: (key: string) => ipcRenderer.invoke(IPC_CHANNELS.AUTH_NETEASE_QR_POLL, key),
-  setManualCookie: (provider: ProviderId, cookie: string) =>
+  setManualCookie: (provider: OnlineProviderId, cookie: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.AUTH_SET_COOKIE, provider, cookie),
-  logout: (provider: ProviderId) => ipcRenderer.invoke(IPC_CHANNELS.AUTH_LOGOUT, provider),
+  logout: (provider: OnlineProviderId) => ipcRenderer.invoke(IPC_CHANNELS.AUTH_LOGOUT, provider),
 
-  getPlaylists: (provider: ProviderId) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_GET_PLAYLISTS, provider),
-  getPlaylistTracks: (provider: ProviderId, playlistId: string, limit?: number, offset?: number) =>
+  getPlaylists: (provider: OnlineProviderId) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_GET_PLAYLISTS, provider),
+  getPlaylistTracks: (provider: OnlineProviderId, playlistId: string, limit?: number, offset?: number) =>
     ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_GET_PLAYLIST_TRACKS, provider, playlistId, limit, offset),
-  getLikedTrackIds: (provider: ProviderId) =>
+  getLikedTrackIds: (provider: OnlineProviderId) =>
     ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_GET_LIKED_IDS, provider),
-  toggleLikeTrack: (provider: ProviderId, trackId: string, liked: boolean) =>
+  toggleLikeTrack: (provider: OnlineProviderId, trackId: string, liked: boolean) =>
     ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_TOGGLE_LIKE, provider, trackId, liked),
-  addTrackToPlaylist: (provider: ProviderId, playlistId: string, trackId: string) =>
+  addTrackToPlaylist: (provider: OnlineProviderId, playlistId: string, trackId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_ADD_TO_PLAYLIST, provider, playlistId, trackId),
   createPlaylist: (name: string, privacy = false) =>
     ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_CREATE_PLAYLIST, name, privacy),
@@ -89,7 +90,7 @@ const api: QianliAPI = {
   toggleSubscribePlaylist: (playlistId: string, subscribe: boolean) =>
     ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_SUBSCRIBE_PLAYLIST, playlistId, subscribe),
   getHomeDiscover: () => ipcRenderer.invoke(IPC_CHANNELS.DISCOVER_GET_HOME),
-  searchTracks: (keyword: string, provider: ProviderId | 'all', limit?: number) =>
+  searchTracks: (keyword: string, provider: OnlineProviderId | 'all', limit?: number) =>
     ipcRenderer.invoke(IPC_CHANNELS.SEARCH_TRACKS, keyword, provider, limit),
   searchComposite: (keyword: string, type: SearchType, limit?: number, offset?: number) =>
     ipcRenderer.invoke(IPC_CHANNELS.SEARCH_COMPOSITE, keyword, type, limit, offset),
@@ -177,7 +178,13 @@ const api: QianliAPI = {
 
   getCacheStats: () => ipcRenderer.invoke(IPC_CHANNELS.CACHE_GET_STATS),
   clearAudioCache: () => ipcRenderer.invoke(IPC_CHANNELS.CACHE_CLEAR),
-  setAudioCacheMaxMb: (maxMb: number) => ipcRenderer.invoke(IPC_CHANNELS.CACHE_SET_MAX_MB, maxMb)
+  setAudioCacheMaxMb: (maxMb: number) => ipcRenderer.invoke(IPC_CHANNELS.CACHE_SET_MAX_MB, maxMb),
+
+  pickLocalMusicFolder: () => ipcRenderer.invoke(IPC_CHANNELS.LOCAL_PICK_FOLDER),
+  getLocalLibrary: () => ipcRenderer.invoke(IPC_CHANNELS.LOCAL_GET_LIBRARY),
+  rescanLocalLibrary: () => ipcRenderer.invoke(IPC_CHANNELS.LOCAL_RESCAN),
+  removeLocalFolder: (folderPath: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.LOCAL_REMOVE_FOLDER, folderPath)
 };
 
 contextBridge.exposeInMainWorld('qianliAPI', api);

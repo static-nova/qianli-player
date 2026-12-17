@@ -244,7 +244,7 @@ function resetScrobbleCounter(seq: number) {
 }
 
 function reportScrobbleOnce(seq: number, track: UnifiedTrack | null | undefined, timeSec: number) {
-  if (!track || !track.id || scrobbledForSeq === seq) return;
+  if (!track || !track.id || track.provider !== 'netease' || scrobbledForSeq === seq) return;
   if (typeof window === 'undefined' || !window.qianliAPI?.scrobbleTrack) return;
   scrobbledForSeq = seq;
   const activePlaylistId = useLibraryStore.getState().activePlaylist?.id;
@@ -998,7 +998,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           syncAudioEngineSettings(restoredSettings);
 
           const savedQueue = Array.isArray(saved.queue)
-            ? saved.queue.filter((t) => t && t.provider === 'netease')
+            ? saved.queue.filter((t) => t && (t.provider === 'netease' || t.provider === 'local'))
             : [];
           const rawIndex =
             typeof saved.currentIndex === 'number' && Number.isFinite(saved.currentIndex)
@@ -1563,8 +1563,14 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
 
       const { queue, currentIndex, hasLoadedCurrentTrack } = get();
       const currentTrack = currentIndex >= 0 ? queue[currentIndex] : null;
-      if (!currentTrack || !hasLoadedCurrentTrack) {
-        useUiStore.getState().showToast(`默认音质已设为 ${meta.label}`);
+      if (!currentTrack || !hasLoadedCurrentTrack || currentTrack.provider !== 'netease') {
+        useUiStore
+          .getState()
+          .showToast(
+            currentTrack?.provider === 'local'
+              ? `默认在线音质已设为 ${meta.label}（本地曲目按原文件播放）`
+              : `默认音质已设为 ${meta.label}`
+          );
         return;
       }
 

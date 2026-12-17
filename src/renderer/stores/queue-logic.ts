@@ -20,14 +20,22 @@ export interface QueueDisplayItem {
 }
 
 export function resolveActiveQueueProvider(ctx: ActiveProviderContext): ProviderId | null {
+  // 混合队列（同时包含在线与本地曲目）返回 null，避免因切换或播放本地曲目隐藏在线曲目
+  if (ctx.queue.length > 0) {
+    const firstProvider = ctx.queue[0].provider;
+    if (ctx.queue.some((t) => t.provider !== firstProvider)) {
+      return null;
+    }
+    return firstProvider;
+  }
   if (ctx.currentTrack) return ctx.currentTrack.provider;
+  if (ctx.activeView === 'local') return 'local';
   if (ctx.activeView === 'search' && ctx.searchFilter !== 'all') {
     return ctx.searchFilter;
   }
   if (ctx.activePlaylistProvider) return ctx.activePlaylistProvider;
   if (ctx.searchFilter !== 'all') return ctx.searchFilter;
   if (ctx.loggedInProviders.length === 1) return ctx.loggedInProviders[0];
-  if (ctx.queue.length > 0) return ctx.queue[0].provider;
   return null;
 }
 

@@ -329,7 +329,12 @@ const ImmersiveProgressBar = memo(function ImmersiveProgressBar({
       >
         <span className="justify-self-start">{formatTime(effectiveTimeMs)}</span>
         <div className="justify-self-center">
-          <QualityPicker isDark={isDark} align="center" variant="apple-badge" />
+          <QualityPicker
+            isDark={isDark}
+            align="center"
+            variant="apple-badge"
+            isLocal={currentTrack.provider === 'local'}
+          />
         </div>
         <button
           type="button"
@@ -1268,9 +1273,13 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
   if (!currentTrack) return null;
 
   const isDark = theme === 'dark';
+  const isLocalTrack = currentTrack.provider === 'local';
   const showCover = Boolean(currentTrack.coverUrl) && brokenCoverUid !== currentTrack.uid;
 
-  const isLiked = (likedIds[currentTrack.provider] ?? []).includes(currentTrack.id);
+  const isLiked =
+    currentTrack.provider === 'netease'
+      ? (likedIds[currentTrack.provider] ?? []).includes(currentTrack.id)
+      : false;
   const isLiking = likingTrackUid === currentTrack.uid;
 
   const playModeTitle =
@@ -1490,6 +1499,17 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
                 >
                   {currentTrack.title}
                 </h1>
+                {isLocalTrack && (
+                  <span
+                    className="text-[10px] px-1.5 py-[1px] rounded-full font-medium shrink-0"
+                    style={{
+                      background: 'var(--badge-local-bg)',
+                      color: 'var(--badge-local-text)'
+                    }}
+                  >
+                    本地
+                  </span>
+                )}
                 {isPreviewOnly && (
                   <span
                     className="text-[10px] px-1.5 py-[1px] rounded-full font-medium shrink-0"
@@ -1510,26 +1530,28 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
               </p>
             </div>
 
-            <div className="flex items-center shrink-0 pt-0.5">
-              <button
-                type="button"
-                disabled={isLiking}
-                onClick={() => void toggleLikeTrack(currentTrack)}
-                title={isLiked ? '取消喜欢' : '添加到我喜欢的音乐'}
-                aria-label={isLiked ? '取消喜欢' : '添加到我喜欢的音乐'}
-                aria-pressed={isLiked}
-                className="qianli-press-icon qianli-ripple w-8 h-8 rounded-full flex items-center justify-center acrylic-hover disabled:opacity-50 cursor-pointer"
-                style={{
-                  color: isLiked ? (isDark ? '#fb7185' : '#e11d48') : 'var(--text-secondary)'
-                }}
-              >
-                <Heart
-                  className={`w-4 h-4 transition-transform ${
-                    isLiked ? 'fill-current scale-105 qianli-heart-pop' : ''
-                  }`}
-                />
-              </button>
-            </div>
+            {!isLocalTrack && (
+              <div className="flex items-center shrink-0 pt-0.5">
+                <button
+                  type="button"
+                  disabled={isLiking}
+                  onClick={() => void toggleLikeTrack(currentTrack)}
+                  title={isLiked ? '取消喜欢' : '添加到我喜欢的音乐'}
+                  aria-label={isLiked ? '取消喜欢' : '添加到我喜欢的音乐'}
+                  aria-pressed={isLiked}
+                  className="qianli-press-icon qianli-ripple w-8 h-8 rounded-full flex items-center justify-center acrylic-hover disabled:opacity-50 cursor-pointer"
+                  style={{
+                    color: isLiked ? (isDark ? '#fb7185' : '#e11d48') : 'var(--text-secondary)'
+                  }}
+                >
+                  <Heart
+                    className={`w-4 h-4 transition-transform ${
+                      isLiked ? 'fill-current scale-105 qianli-heart-pop' : ''
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
           </div>
 
           {/* 隔离 currentTimeMs 订阅的胶囊进度条 */}

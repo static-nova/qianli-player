@@ -3,7 +3,7 @@ import path from 'node:path';
 import { app } from 'electron';
 import { parseAudioQuality } from '@shared/audio-quality';
 import { sanitizeAppSettings } from '@shared/settings';
-import type { PersistedPlayerState, PlayMode, ThemeMode, UnifiedTrack } from '@shared/types';
+import type { PersistedPlayerState, PlayMode, ProviderId, ThemeMode, UnifiedTrack } from '@shared/types';
 
 const VALID_THEMES = new Set<ThemeMode>(['dark', 'light']);
 const VALID_PLAY_MODES = new Set<PlayMode>(['list', 'shuffle', 'repeat-one']);
@@ -26,12 +26,13 @@ export function sanitizeVolume(raw: unknown): number {
 function sanitizeTrack(raw: unknown): UnifiedTrack | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  if (obj.provider !== 'netease') return null;
+  if (obj.provider !== 'netease' && obj.provider !== 'local') return null;
+  const provider: ProviderId = obj.provider;
 
   const id = typeof obj.id === 'string' ? obj.id.trim() : '';
   if (!id || id.length > 64) return null;
 
-  const uid = typeof obj.uid === 'string' && obj.uid.trim() ? obj.uid.trim().slice(0, 96) : `netease:${id}`;
+  const uid = typeof obj.uid === 'string' && obj.uid.trim() ? obj.uid.trim().slice(0, 96) : `${provider}:${id}`;
   const title = typeof obj.title === 'string' ? obj.title.slice(0, 300) : '未知歌曲';
   const album = typeof obj.album === 'string' ? obj.album.slice(0, 300) : '';
   const artists = Array.isArray(obj.artists)
@@ -75,7 +76,7 @@ function sanitizeTrack(raw: unknown): UnifiedTrack | null {
   return {
     uid,
     id,
-    provider: 'netease',
+    provider,
     title,
     artists,
     ...(artistIds && artistIds.length > 0 ? { artistIds } : {}),

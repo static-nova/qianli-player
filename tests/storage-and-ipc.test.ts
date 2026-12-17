@@ -92,7 +92,8 @@ const electronMock = vi.hoisted(() => {
       openExternal: vi.fn(async () => {})
     },
     dialog: {
-      showErrorBox: vi.fn()
+      showErrorBox: vi.fn(),
+      showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] as string[] }))
     },
     Menu: {
       buildFromTemplate: vi.fn((template: unknown[]) => ({ template }))
@@ -463,6 +464,42 @@ describe('StateStore & Sanitization', () => {
     expect(cleaned?.queue[0].albumId).toBe('18907');
     expect(cleaned?.queue[1].artistIds).toBeUndefined();
     expect(cleaned?.queue[1].albumId).toBeUndefined();
+  });
+
+  it('preserves local tracks alongside netease tracks in persisted queue', () => {
+    const cleaned = sanitizePersistedState({
+      theme: 'dark',
+      volume: 0.7,
+      playMode: 'list',
+      currentIndex: 1,
+      queue: [
+        {
+          uid: 'netease:186016',
+          id: '186016',
+          provider: 'netease',
+          title: '晴天',
+          artists: ['周杰伦'],
+          album: '叶惠美',
+          coverUrl: 'https://p1.music.126.net/a.jpg',
+          durationMs: 269000,
+          playable: true
+        },
+        {
+          uid: 'local:abcdef0123456789abcdef01',
+          id: 'abcdef0123456789abcdef01',
+          provider: 'local',
+          title: '本地无损',
+          artists: ['测试歌手'],
+          album: '本地专辑',
+          coverUrl: 'http://127.0.0.1:45678/cover/deadbeef',
+          durationMs: 180000,
+          playable: true
+        }
+      ]
+    });
+    expect(cleaned?.queue).toHaveLength(2);
+    expect(cleaned?.queue[1].provider).toBe('local');
+    expect(cleaned?.currentIndex).toBe(1);
   });
 });
 
@@ -1309,6 +1346,121 @@ describe('IPC Validation & registerIpcHandlers', () => {
     expect(((await subscribeH(validEvent, '9001', false)) as { ok: boolean }).ok).toBe(true);
     expect(toggleSubscribePlaylist).toHaveBeenCalledWith('9001', false);
   });
+
+  it('validates Task 9 local library IPC channels, routes local stream/lyrics, and blocks local on NetEase-only channels', async () => {
+    const mockWebContents = { send: vi.fn() };
+    const mockWindow = {
+      isDestroyed: () => false,
+      webContents: mockWebContents
+    };
+
+    const sampleSnapshot = {
+      folders: ['C:\\Music'],
+      tracks: [
+        {
+          uid: 'local:0123456789abcdef01234567',
+          id: '0123456789abcdef01234567',
+          provider: 'local' as const,
+          title: '本地晴天',
+          artists: ['周杰伦'],
+          album: '叶惠美',
+          coverUrl: '',
+          durationMs: 269000,
+          playable: true
+        }
+      ]
+    };
+
+    const mockLocalLibrary = {
+      getSnapshot: vi.fn(() => sampleSnapshot),
+      getOrScanSnapshot: vi.fn(async () => sampleSnapshot),
+      addFolder: vi.fn(async () => sampleSnapshot),
+      removeFolder: vi.fn(async () => ({ folders: [], tracks: [] })),
+      rescan: vi.fn(async () => sampleSnapshot),
+      resolveAuthorizedTrackFile: vi.fn((id: string) =>
+        id === '0123456789abcdef01234567'
+          ? { filePath: 'C:\\Music\\song.flac', contentType: 'audio/flac' }
+          : null
+      ),
+      getTrackLyrics: vi.fn(() => [{ timeMs: 1000, text: '本地歌词' }])
+    };
+    const registerLocalFile = vi.fn(() => ({
+      streamUrl: 'http://127.0.0.1:45678/stream/localtok',
+      expiresAt: Date.now() + 60_000
+    }));
+    const toggleLikeTrack = vi.fn(async () => true);
+
+    registerIpcHandlers({
+      getWindow: () => mockWindow as unknown as Electron.BrowserWindow,
+      registry: {
+        toggleLikeTrack,
+        getUserPlaylists: vi.fn(),
+        addTrackToPlaylist: vi.fn(),
+        resolveRawStream: vi.fn(),
+        getLyrics: vi.fn()
+      } as never,
+      audioProxy: { registerStream: vi.fn(), registerLocalFile } as never,
+      localLibrary: mockLocalLibrary as never,
+      stateStore: new StateStore(tmpDir),
+      allowedUrlCheck: (url) => url.startsWith('http://localhost:5173/')
+    });
+
+    const validEvent = {
+      sender: mockWebContents,
+      senderFrame: { url: 'http://localhost:5173/index.html' }
+    };
+    const untrustedEvent = {
+      sender: mockWebContents,
+      senderFrame: { url: 'https://evil.example/' }
+    };
+
+    const getLibH = electronMock.invokeHandlers.get(IPC_CHANNELS.LOCAL_GET_LIBRARY)!;
+    const pickH = electronMock.invokeHandlers.get(IPC_CHANNELS.LOCAL_PICK_FOLDER)!;
+    const rescanH = electronMock.invokeHandlers.get(IPC_CHANNELS.LOCAL_RESCAN)!;
+    const removeH = electronMock.invokeHandlers.get(IPC_CHANNELS.LOCAL_REMOVE_FOLDER)!;
+    const streamH = electronMock.invokeHandlers.get(IPC_CHANNELS.TRACK_GET_STREAM)!;
+    const lyricsH = electronMock.invokeHandlers.get(IPC_CHANNELS.TRACK_GET_LYRICS)!;
+    const likeH = electronMock.invokeHandlers.get(IPC_CHANNELS.LIBRARY_TOGGLE_LIKE)!;
+
+    expect(getLibH).toBeTypeOf('function');
+    expect(pickH).toBeTypeOf('function');
+    expect(rescanH).toBeTypeOf('function');
+    expect(removeH).toBeTypeOf('function');
+
+    // 未授权来源全部拦截
+    expect(((await getLibH(untrustedEvent)) as { ok: boolean }).ok).toBe(false);
+    expect(((await pickH(untrustedEvent)) as { ok: boolean }).ok).toBe(false);
+    expect(((await rescanH(untrustedEvent)) as { ok: boolean }).ok).toBe(false);
+    expect(((await removeH(untrustedEvent, 'C:\\Music')) as { ok: boolean }).ok).toBe(false);
+
+    // 网易云专属 IPC 拒绝 'local'
+    expect(((await likeH(validEvent, 'local', '0123456789abcdef01234567', true)) as { ok: boolean }).ok).toBe(false);
+    expect(toggleLikeTrack).not.toHaveBeenCalled();
+
+    // 本地流与本地歌词路由至 LocalLibrary，且拒绝路径穿越 trackId
+    expect(((await streamH(validEvent, 'local', '../secret.mp3')) as { ok: boolean }).ok).toBe(false);
+    const localStreamRes = (await streamH(validEvent, 'local', '0123456789abcdef01234567')) as {
+      ok: boolean;
+      data?: { streamUrl: string; isPreviewOnly: boolean };
+    };
+    expect(localStreamRes.ok).toBe(true);
+    expect(localStreamRes.data?.streamUrl).toBe('http://127.0.0.1:45678/stream/localtok');
+    expect(localStreamRes.data?.isPreviewOnly).toBe(false);
+    expect(registerLocalFile).toHaveBeenCalledWith('C:\\Music\\song.flac', 'audio/flac');
+
+    const localLyricsRes = (await lyricsH(validEvent, 'local', '0123456789abcdef01234567')) as {
+      ok: boolean;
+      data?: Array<{ timeMs: number; text: string }>;
+    };
+    expect(localLyricsRes.ok).toBe(true);
+    expect(localLyricsRes.data).toEqual([{ timeMs: 1000, text: '本地歌词' }]);
+
+    // 合法本地曲库操作
+    expect(((await getLibH(validEvent)) as { ok: boolean }).ok).toBe(true);
+    expect(((await rescanH(validEvent)) as { ok: boolean }).ok).toBe(true);
+    expect(((await removeH(validEvent, 'C:\\Music')) as { ok: boolean }).ok).toBe(true);
+    expect(mockLocalLibrary.removeFolder).toHaveBeenCalledWith('C:\\Music');
+  });
 });
 
 describe('Production Build CSP Meta Injection', () => {
@@ -1328,6 +1480,7 @@ describe('Production Build CSP Meta Injection', () => {
     });
     expect(PROD_META_CSP).toContain("default-src 'self'");
     expect(PROD_META_CSP).toContain("script-src 'self'");
+    expect(PROD_META_CSP).toContain("img-src 'self' https: http://127.0.0.1:* data: blob:");
     expect(PROD_META_CSP).toContain('media-src http://127.0.0.1:*');
     expect(PROD_META_CSP).toContain("object-src 'none'");
     expect(PROD_META_CSP).toContain("base-uri 'none'");

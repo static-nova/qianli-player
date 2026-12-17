@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { app, ipcMain, type BrowserWindow } from 'electron';
+import { app, dialog, ipcMain, type BrowserWindow } from 'electron';
 import { parseAudioQuality } from '@shared/audio-quality';
 import { IPC_CHANNELS, type TrayPlaybackState } from '@shared/ipc-channels';
 import {
@@ -13,6 +13,7 @@ import type {
   DesktopLyricsCommand,
   DesktopLyricsPayload,
   LyricWord,
+  OnlineProviderId,
   PersistedPlayerState,
   ProviderId,
   SearchType,
@@ -21,6 +22,7 @@ import type {
   ThemePreference,
   WindowMaterial
 } from '@shared/types';
+import type { LocalLibrary } from '@main/local/local-library';
 import { ProviderError } from '@main/providers/provider.interface';
 import type { ProviderRegistry } from '@main/providers/registry';
 import type { AudioDiskCache } from '@main/proxy/audio-cache';
@@ -36,6 +38,7 @@ import {
 
 const MAX_STATE_BYTES = 512 * 1024;
 const NUMERIC_ID_RE = /^\d{1,24}$/;
+const LOCAL_TRACK_ID_RE = /^[a-f0-9]{16,64}$/;
 
 export interface IpcSenderEventLike {
   sender: unknown;
@@ -70,12 +73,28 @@ export function assertAuthorizedSender(
   assertAuthorizedWindowSender(event, [getWindow], allowedUrlCheck);
 }
 
-export function assertProviderId(value: unknown): ProviderId {
+export function assertOnlineProviderId(value: unknown): OnlineProviderId {
   if (value === 'netease') return value;
+  throw new ProviderError('UNKNOWN_ERROR', '不支持的在线音乐平台');
+}
+
+export function assertProviderId(value: unknown): ProviderId {
+  if (value === 'netease' || value === 'local') return value;
   throw new ProviderError('UNKNOWN_ERROR', '不支持的音乐平台');
 }
 
-export function assertSearchScope(value: unknown): ProviderId | 'all' {
+export function assertLocalTrackId(value: unknown, fieldName: string): string {
+  if (typeof value !== 'string') {
+    throw new ProviderError('UNKNOWN_ERROR', `${fieldName} 参数格式非法`);
+  }
+  const trimmed = value.trim();
+  if (!LOCAL_TRACK_ID_RE.test(trimmed)) {
+    throw new ProviderError('UNKNOWN_ERROR', `${fieldName} 必须为有效的本地曲目 ID`);
+  }
+  return trimmed;
+}
+
+export function assertSearchScope(value: unknown): OnlineProviderId | 'all' {
   if (value === 'netease' || value === 'all') return value;
   throw new ProviderError('UNKNOWN_ERROR', '不支持的搜索范围');
 }
@@ -376,6 +395,7 @@ export function registerIpcHandlers(deps: {
   registry: ProviderRegistry;
   audioProxy: AudioProxyServer;
   audioCache?: AudioDiskCache;
+  localLibrary?: LocalLibrary;
   stateStore: StateStore;
   allowedUrlCheck?: (url: string) => boolean;
   onSystemSettingsChanged?: (payload: SystemSettingsPayload) => void;
@@ -392,6 +412,7 @@ export function registerIpcHandlers(deps: {
     registry,
     audioProxy,
     audioCache,
+    localLibrary,
     stateStore,
     allowedUrlCheck,
     onSystemSettingsChanged,
@@ -510,7 +531,7 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC_CHANNELS.AUTH_SET_COOKIE, (e, provider: unknown, cookie: unknown) =>
     wrapResult(async () => {
       checkSender(e);
-      const validProvider = assertProviderId(provider);
+      const validProvider = assertOnlineProviderId(provider);
       const validCookie = assertNonEmptyString(cookie, 'cookie', 16_384);
       const status = await registry.get(validProvider).setManualCookie(validCookie);
       if (status.loggedIn) {
@@ -522,7 +543,7 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC_CHANNELS.AUTH_LOGOUT, (e, provider: unknown) =>
     wrapResult(async () => {
       checkSender(e);
-      const validProvider = assertProviderId(provider);
+      const validProvider = assertOnlineProviderId(provider);
       const status = await registry.get(validProvider).logout();
       sendToWindow(IPC_CHANNELS.EVENT_AUTH_UPDATED, status);
       return status;
@@ -532,7 +553,7 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC_CHANNELS.LIBRARY_GET_PLAYLISTS, (e, provider: unknown) =>
     wrapResult(async () => {
       checkSender(e);
-      const validProvider = assertProviderId(provider);
+      const validProvider = assertOnlineProviderId(provider);
       return registry.getUserPlaylists(validProvider);
     })
   );
@@ -541,7 +562,7 @@ export function registerIpcHandlers(deps: {
     (e, provider: unknown, playlistId: unknown, limit?: unknown, offset?: unknown) =>
       wrapResult(async () => {
         checkSender(e);
-        const validProvider = assertProviderId(provider);
+        const validProvider = assertOnlineProviderId(provider);
         const validPlaylistId = assertNumericId(playlistId, 'playlistId');
         const validLimit = assertBoundedInt(limit, 100, 1, 1000, 'limit');
         const validOffset = assertBoundedInt(offset, 0, 0, 100_000, 'offset');
@@ -551,7 +572,7 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC_CHANNELS.LIBRARY_GET_LIKED_IDS, (e, provider: unknown) =>
     wrapResult(async () => {
       checkSender(e);
-      const validProvider = assertProviderId(provider);
+      const validProvider = assertOnlineProviderId(provider);
       return registry.getLikedTrackIds(validProvider);
     })
   );
@@ -560,7 +581,7 @@ export function registerIpcHandlers(deps: {
     (e, provider: unknown, trackId: unknown, liked: unknown) =>
       wrapResult(async () => {
         checkSender(e);
-        const validProvider = assertProviderId(provider);
+        const validProvider = assertOnlineProviderId(provider);
         const validTrackId = assertNumericId(trackId, 'trackId');
         const validLiked = assertBoolean(liked, 'liked');
         return registry.toggleLikeTrack(validProvider, validTrackId, validLiked);
@@ -571,7 +592,7 @@ export function registerIpcHandlers(deps: {
     (e, provider: unknown, playlistId: unknown, trackId: unknown) =>
       wrapResult(async () => {
         checkSender(e);
-        const validProvider = assertProviderId(provider);
+        const validProvider = assertOnlineProviderId(provider);
         const validPlaylistId = assertNumericId(playlistId, 'playlistId');
         const validTrackId = assertNumericId(trackId, 'trackId');
         return registry.addTrackToPlaylist(validProvider, validPlaylistId, validTrackId);
@@ -741,6 +762,31 @@ export function registerIpcHandlers(deps: {
       wrapResult(async () => {
         checkSender(e);
         const validProvider = assertProviderId(provider);
+        if (validProvider === 'local') {
+          const validTrackId = assertLocalTrackId(trackId, 'trackId');
+          if (!localLibrary) {
+            throw new ProviderError('UNAVAILABLE_TRACK', '本地曲库服务不可用', 'local');
+          }
+          await localLibrary.ensureScanned?.();
+          const resolved = localLibrary.resolveAuthorizedTrackFile(validTrackId);
+          if (!resolved) {
+            throw new ProviderError(
+              'UNAVAILABLE_TRACK',
+              '本地音频文件不存在或不在已授权目录中',
+              'local'
+            );
+          }
+          const { streamUrl, expiresAt } = audioProxy.registerLocalFile(
+            resolved.filePath,
+            resolved.contentType
+          );
+          return {
+            streamUrl,
+            isPreviewOnly: false,
+            expiresAt
+          };
+        }
+
         const validTrackId = assertNumericId(trackId, 'trackId');
         const validQuality = assertOptionalAudioQuality(quality);
         const raw = await registry.resolveRawStream(validProvider, validTrackId, validQuality);
@@ -803,8 +849,61 @@ export function registerIpcHandlers(deps: {
     wrapResult(async () => {
       checkSender(e);
       const validProvider = assertProviderId(provider);
+      if (validProvider === 'local') {
+        const validTrackId = assertLocalTrackId(trackId, 'trackId');
+        if (!localLibrary) return [];
+        await localLibrary.ensureScanned?.();
+        return localLibrary.getTrackLyrics(validTrackId);
+      }
       const validTrackId = assertNumericId(trackId, 'trackId');
       return registry.getLyrics(validProvider, validTrackId);
+    })
+  );
+
+  ipcMain.handle(IPC_CHANNELS.LOCAL_PICK_FOLDER, (e) =>
+    wrapResult(async () => {
+      checkSender(e);
+      if (!localLibrary) {
+        throw new ProviderError('UNKNOWN_ERROR', '本地曲库服务不可用', 'local');
+      }
+      const win = getWindow();
+      const dialogOptions: Electron.OpenDialogOptions = {
+        title: '选择本地音乐文件夹',
+        properties: ['openDirectory']
+      };
+      const picked =
+        win && !win.isDestroyed()
+          ? await dialog.showOpenDialog(win, dialogOptions)
+          : await dialog.showOpenDialog(dialogOptions);
+      if (picked.canceled || !picked.filePaths?.[0]) {
+        return null;
+      }
+      return localLibrary.addFolder(picked.filePaths[0]);
+    })
+  );
+
+  ipcMain.handle(IPC_CHANNELS.LOCAL_GET_LIBRARY, (e) =>
+    wrapResult(async () => {
+      checkSender(e);
+      if (!localLibrary) return { folders: [], tracks: [] };
+      return localLibrary.getOrScanSnapshot();
+    })
+  );
+
+  ipcMain.handle(IPC_CHANNELS.LOCAL_RESCAN, (e) =>
+    wrapResult(async () => {
+      checkSender(e);
+      if (!localLibrary) return { folders: [], tracks: [] };
+      return localLibrary.rescan();
+    })
+  );
+
+  ipcMain.handle(IPC_CHANNELS.LOCAL_REMOVE_FOLDER, (e, folderPath: unknown) =>
+    wrapResult(async () => {
+      checkSender(e);
+      const validPath = assertNonEmptyString(folderPath, 'folderPath', 4096);
+      if (!localLibrary) return { folders: [], tracks: [] };
+      return localLibrary.removeFolder(validPath);
     })
   );
 

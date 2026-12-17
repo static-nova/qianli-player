@@ -62,6 +62,8 @@ body,
   --focus-ring: rgba(255, 255, 255, 0.35);
   --badge-netease-bg: rgba(244, 63, 94, 0.16);
   --badge-netease-text: rgba(253, 164, 175, 0.95);
+  --badge-local-bg: rgba(56, 189, 248, 0.16);
+  --badge-local-text: rgba(125, 211, 252, 0.95);
   --badge-preview-bg: rgba(245, 158, 11, 0.16);
   --badge-preview-text: rgba(252, 211, 77, 0.95);
   --orb-opacity: 0.20;
@@ -115,6 +117,8 @@ body,
   --focus-ring: rgba(15, 23, 42, 0.30);
   --badge-netease-bg: rgba(225, 29, 72, 0.11);
   --badge-netease-text: rgba(190, 18, 60, 0.92);
+  --badge-local-bg: rgba(2, 132, 199, 0.12);
+  --badge-local-text: rgba(3, 105, 161, 0.95);
   --badge-preview-bg: rgba(217, 119, 6, 0.12);
   --badge-preview-text: rgba(180, 83, 9, 0.95);
   --orb-opacity: 0.18;

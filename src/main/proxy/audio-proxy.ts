@@ -5,12 +5,28 @@ import net from 'node:net';
 import { Readable, Transform } from 'node:stream';
 import type { AudioDiskCache, CacheRecord, CacheWriteSession } from './audio-cache';
 
-interface StreamEntry {
-  targetUrl: string;
-  headers: Record<string, string>;
-  expiresAt: number;
-  cacheKey?: string;
+type StreamEntry =
+  | {
+      kind: 'remote';
+      targetUrl: string;
+      headers: Record<string, string>;
+      expiresAt: number;
+      cacheKey?: string;
+    }
+  | {
+      kind: 'local';
+      filePath: string;
+      contentType: string;
+      expiresAt: number;
+    };
+
+interface LocalCoverEntry {
+  data: Buffer;
+  mimeType: string;
 }
+
+const MAX_LOCAL_COVER_BYTES = 4 * 1024 * 1024;
+const MAX_LOCAL_COVERS = 500;
 
 export interface AudioProxyOptions {
   /** 仅用于本地单测放行回环上游，生产默认 false。 */
@@ -174,6 +190,7 @@ export class AudioProxyServer {
   private server: http.Server | null = null;
   private port = 0;
   private readonly tokens = new Map<string, StreamEntry>();
+  private readonly covers = new Map<string, LocalCoverEntry>();
   private readonly allowLoopbackUpstream: boolean;
   private readonly connectTimeoutMs: number;
   private readonly idleTimeoutMs: number;
@@ -213,6 +230,7 @@ export class AudioProxyServer {
 
   async stop(): Promise<void> {
     this.tokens.clear();
+    this.covers.clear();
     if (!this.server) return;
     const s = this.server;
     this.server = null;
@@ -266,6 +284,7 @@ export class AudioProxyServer {
     const expiresAt = Date.now() + ttlMs;
     const cacheKey = options?.cacheKey?.trim() || undefined;
     this.tokens.set(token, {
+      kind: 'remote',
       targetUrl: parsedUrl.toString(),
       headers,
       expiresAt,
@@ -275,6 +294,67 @@ export class AudioProxyServer {
       streamUrl: `http://127.0.0.1:${this.port}/stream/${token}`,
       expiresAt
     };
+  }
+
+  /** 注册本地音频文件限时直出令牌（完全绕过 AudioDiskCache，原生支持 Range/206/416/HEAD）。 */
+  registerLocalFile(
+    filePath: string,
+    contentType: string,
+    ttlMs: number = DEFAULT_TTL_MS
+  ): { streamUrl: string; expiresAt: number } {
+    if (!this.port) throw new Error('AudioProxyServer is not started');
+    if (!Number.isFinite(ttlMs)) {
+      throw new Error('Invalid stream TTL');
+    }
+    if (typeof filePath !== 'string' || !filePath.trim()) {
+      throw new Error('Invalid local audio filePath');
+    }
+
+    this.pruneExpired();
+    while (this.tokens.size >= this.maxTokens) {
+      const oldest = this.tokens.keys().next().value;
+      if (oldest === undefined) break;
+      this.tokens.delete(oldest);
+    }
+
+    const token = crypto.randomBytes(24).toString('base64url');
+    const expiresAt = Date.now() + ttlMs;
+    this.tokens.set(token, {
+      kind: 'local',
+      filePath,
+      contentType: contentType?.trim() || 'application/octet-stream',
+      expiresAt
+    });
+    return {
+      streamUrl: `http://127.0.0.1:${this.port}/stream/${token}`,
+      expiresAt
+    };
+  }
+
+  /** 注册本地内嵌封面图片（校验 image/*、单张 <= 4MB、按 SHA-256 去重、上限 500 淘汰最旧项）。 */
+  registerLocalCover(data: Buffer, mimeType: string): string {
+    if (!this.port) throw new Error('AudioProxyServer is not started');
+    if (!Buffer.isBuffer(data) || data.length === 0 || data.length > MAX_LOCAL_COVER_BYTES) {
+      throw new Error('Invalid local cover data or size exceeds 4MB');
+    }
+    const cleanMime = typeof mimeType === 'string' ? mimeType.trim().toLowerCase() : '';
+    if (!/^image\/[a-z0-9.+-]+$/i.test(cleanMime) || cleanMime.includes('svg')) {
+      throw new Error(`Unsupported local cover mimeType: ${cleanMime}`);
+    }
+
+    const id = crypto.createHash('sha256').update(data).digest('hex').slice(0, 32);
+    if (this.covers.has(id)) {
+      return `http://127.0.0.1:${this.port}/cover/${id}`;
+    }
+
+    while (this.covers.size >= MAX_LOCAL_COVERS) {
+      const oldest = this.covers.keys().next().value;
+      if (oldest === undefined) break;
+      this.covers.delete(oldest);
+    }
+
+    this.covers.set(id, { data: Buffer.from(data), mimeType: cleanMime });
+    return `http://127.0.0.1:${this.port}/cover/${id}`;
   }
 
   private pruneExpired(): void {
@@ -326,10 +406,10 @@ export class AudioProxyServer {
     throw new Error('Too many upstream redirects');
   }
 
-  private serveCachedFile(
+  private serveDiskFile(
     req: http.IncomingMessage,
     res: http.ServerResponse,
-    record: CacheRecord
+    record: Pick<CacheRecord, 'filePath' | 'size' | 'contentType'>
   ): void {
     const isHead = req.method === 'HEAD';
     const rangeResult = parseSingleByteRange(
@@ -348,7 +428,7 @@ export class AudioProxyServer {
     }
 
     let start = 0;
-    let end = record.size - 1;
+    let end = Math.max(0, record.size - 1);
     let status = 200;
     const headers: Record<string, string> = {
       'Cache-Control': 'no-store',
@@ -367,7 +447,7 @@ export class AudioProxyServer {
     }
 
     res.writeHead(status, headers);
-    if (isHead) {
+    if (isHead || record.size === 0) {
       res.end();
       return;
     }
@@ -400,6 +480,29 @@ export class AudioProxyServer {
     }
 
     const urlPath = req.url ?? '';
+
+    const coverMatch = /^\/cover\/([a-f0-9]{16,64})$/.exec(urlPath);
+    if (coverMatch) {
+      const cover = this.covers.get(coverMatch[1]);
+      if (!cover) {
+        res.writeHead(404, { 'Cache-Control': 'no-store' });
+        res.end('Cover not found');
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': cover.mimeType,
+        'Content-Length': String(cover.data.length),
+        'Cache-Control': 'private, max-age=3600',
+        'X-Content-Type-Options': 'nosniff'
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+      } else {
+        res.end(cover.data);
+      }
+      return;
+    }
+
     const match = /^\/stream\/([A-Za-z0-9_-]+)$/.exec(urlPath);
     if (!match) {
       res.writeHead(404, { 'Cache-Control': 'no-store' });
@@ -416,11 +519,34 @@ export class AudioProxyServer {
       return;
     }
 
+    // 本地音频文件：完全绕过 AudioDiskCache，直接切片流式响应
+    if (entry.kind === 'local') {
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(entry.filePath);
+        if (!stat.isFile()) {
+          res.writeHead(404, { 'Cache-Control': 'no-store' });
+          res.end('Local file unavailable');
+          return;
+        }
+      } catch {
+        res.writeHead(404, { 'Cache-Control': 'no-store' });
+        res.end('Local file not found');
+        return;
+      }
+      this.serveDiskFile(req, res, {
+        filePath: entry.filePath,
+        size: stat.size,
+        contentType: entry.contentType
+      });
+      return;
+    }
+
     // 磁盘缓存命中：直接本地文件切片响应，零上游请求
     if (this.diskCache && entry.cacheKey) {
       const cached = this.diskCache.get(entry.cacheKey);
       if (cached) {
-        this.serveCachedFile(req, res, cached);
+        this.serveDiskFile(req, res, cached);
         return;
       }
     }

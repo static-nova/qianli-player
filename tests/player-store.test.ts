@@ -24,9 +24,9 @@ import {
 } from '@shared/audio-eq';
 import { DEFAULT_APP_SETTINGS } from '@shared/settings';
 import type { QianliAPI } from '@shared/ipc-channels';
-import type { PersistedPlayerState, UnifiedTrack } from '@shared/types';
+import type { PersistedPlayerState, ProviderId, UnifiedTrack } from '@shared/types';
 
-const makeTrack = (uid: string, provider: 'netease' = 'netease'): UnifiedTrack => ({
+const makeTrack = (uid: string, provider: ProviderId = 'netease'): UnifiedTrack => ({
   uid,
   id: uid.split(':')[1],
   provider,
@@ -274,6 +274,24 @@ describe('queue-logic', () => {
     expect(filterQueueByProvider(queue, 'netease')).toEqual([
       { track: n1, queueIndex: 0 },
       { track: n2, queueIndex: 1 }
+    ]);
+
+    // 混合队列（网易云 + 本地）返回 null 以便无缝展示全部曲目，不隐藏在线或本地曲目
+    const l1 = makeTrack('local:abcdef0123456789abcdef01', 'local');
+    const mixedQueue = [n1, l1, n2];
+    const mixedProvider = resolveActiveQueueProvider({
+      currentTrack: l1,
+      activePlaylistProvider: null,
+      activeView: 'local',
+      searchFilter: 'all',
+      loggedInProviders: ['netease'],
+      queue: mixedQueue
+    });
+    expect(mixedProvider).toBeNull();
+    expect(filterQueueByProvider(mixedQueue, mixedProvider)).toEqual([
+      { track: n1, queueIndex: 0 },
+      { track: l1, queueIndex: 1 },
+      { track: n2, queueIndex: 2 }
     ]);
   });
 
@@ -1899,5 +1917,39 @@ describe('player-store & audio-engine', () => {
 
     engine.setLoudnessNormalization(false);
     expect(loudnessGain.gain.value).toBe(1);
+  });
+
+  it('Task 9: 播放本地曲目不触发网易云打卡，切换在线音质不重拉本地流', async () => {
+    const { MockAudio, instances } = createMockAudioClass();
+    vi.stubGlobal('Audio', MockAudio);
+    const scrobbleTrack = vi.fn(async () => ({ ok: true as const, data: true }));
+    const getTrackStream = vi.fn(async () => ({
+      ok: true as const,
+      data: {
+        streamUrl: 'http://127.0.0.1:9999/stream/local1',
+        isPreviewOnly: false,
+        expiresAt: Date.now() + 60_000
+      }
+    }));
+    const api = createMockQianliAPI({ scrobbleTrack, getTrackStream });
+    vi.stubGlobal('window', { qianliAPI: api });
+
+    await usePlayerStore.getState().init();
+    const localTrack = makeTrack('local:0123456789abcdef01234567', 'local');
+    await usePlayerStore.getState().playTrack(localTrack, [localTrack]);
+
+    expect(getTrackStream).toHaveBeenCalledTimes(1);
+    expect(getTrackStream).toHaveBeenCalledWith('local', '0123456789abcdef01234567', 'exhigh');
+
+    // 模拟播放结束也不向网易云打卡
+    const activeAudio = instances[0];
+    await activeAudio.trigger('ended');
+    expect(scrobbleTrack).not.toHaveBeenCalled();
+
+    // 切换在线默认音质仅更新偏好，不对本地曲目重新请求音源
+    getTrackStream.mockClear();
+    await usePlayerStore.getState().setAudioQuality('lossless');
+    expect(usePlayerStore.getState().audioQuality).toBe('lossless');
+    expect(getTrackStream).not.toHaveBeenCalled();
   });
 });

@@ -1,7 +1,7 @@
-import type { ProviderId } from './types';
+import type { OnlineProviderId } from './types';
 
 export interface ShareTarget {
-  provider: ProviderId;
+  provider: OnlineProviderId;
   kind: 'track' | 'playlist' | 'shortlink';
   id?: string;
   url: string;

@@ -1,23 +1,23 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app, safeStorage } from 'electron';
-import type { ProviderId } from '@shared/types';
+import type { OnlineProviderId } from '@shared/types';
 
 interface EncryptedVault {
   encrypted: boolean;
-  data: Partial<Record<ProviderId, string>>;
+  data: Partial<Record<OnlineProviderId, string>>;
 }
 
-const PROVIDERS: readonly ProviderId[] = ['netease'];
+const PROVIDERS: readonly OnlineProviderId[] = ['netease'];
 
-function isValidProvider(provider: unknown): provider is ProviderId {
-  return typeof provider === 'string' && PROVIDERS.includes(provider as ProviderId);
+function isValidProvider(provider: unknown): provider is OnlineProviderId {
+  return typeof provider === 'string' && PROVIDERS.includes(provider as OnlineProviderId);
 }
 
 /** 基于 Electron safeStorage 的本地凭证加密存储（拒绝明文降级落盘，原子写入）。 */
 export class CredentialStore {
   private readonly filePath: string;
-  private readonly cache = new Map<ProviderId, string>();
+  private readonly cache = new Map<OnlineProviderId, string>();
   private vaultLocked = false;
 
   constructor(baseDir?: string) {
@@ -31,12 +31,12 @@ export class CredentialStore {
     return this.vaultLocked;
   }
 
-  getCookie(provider: ProviderId): string {
+  getCookie(provider: OnlineProviderId): string {
     if (!isValidProvider(provider)) return '';
     return this.cache.get(provider) ?? '';
   }
 
-  setCookie(provider: ProviderId, cookie: string): void {
+  setCookie(provider: OnlineProviderId, cookie: string): void {
     if (!isValidProvider(provider)) return;
     const trimmed = typeof cookie === 'string' ? cookie.trim() : '';
     if (!trimmed) {
@@ -47,7 +47,7 @@ export class CredentialStore {
     this.saveToDisk();
   }
 
-  clearCookie(provider: ProviderId): void {
+  clearCookie(provider: OnlineProviderId): void {
     if (!isValidProvider(provider)) return;
     this.cache.delete(provider);
     this.saveToDisk();

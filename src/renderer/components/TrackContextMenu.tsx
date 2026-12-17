@@ -177,12 +177,14 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
   if (!activeMenu) return null;
 
   const { track } = activeMenu;
-  const isLiked = (likedIds[track.provider] ?? []).includes(track.id);
-  const providerStatus = authStatuses[track.provider];
+  const isLocal = track.provider === 'local';
+  const onlineProvider = track.provider === 'netease' ? track.provider : null;
+  const isLiked = onlineProvider ? (likedIds[onlineProvider] ?? []).includes(track.id) : false;
+  const providerStatus = onlineProvider ? authStatuses[onlineProvider] : null;
   const providerLoggedIn = Boolean(providerStatus?.loggedIn && !providerStatus?.expired);
-  const writablePlaylists: UnifiedPlaylist[] = (playlists[track.provider] ?? []).filter(
-    (pl) => pl.isMine !== false && !pl.isLiked
-  );
+  const writablePlaylists: UnifiedPlaylist[] = onlineProvider
+    ? (playlists[onlineProvider] ?? []).filter((pl) => pl.isMine !== false && !pl.isLiked)
+    : [];
   const primaryArtist = track.artists.find((a) => a.trim().length > 0)?.trim() ?? '';
   const albumName = track.album?.trim() ?? '';
 
@@ -286,7 +288,7 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
             type="button"
             onClick={() => {
               handleClose();
-              openAuthModal(track.provider);
+              if (onlineProvider) openAuthModal(onlineProvider);
             }}
             data-ripple="accent"
             className="qianli-press qianli-ripple h-7 px-3.5 rounded-lg text-[11.5px] font-medium cursor-pointer"
@@ -351,6 +353,7 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
   };
 
   if (activeMenu.mode === 'collect') {
+    if (isLocal) return null;
     return (
       <div
         ref={menuRef}
@@ -453,128 +456,140 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
         </button>
       </div>
 
-      <div className="my-1" style={{ borderTop: '1px solid var(--divider)' }} />
+      {(!isLocal || activeMenu.onRemoveFromPlaylist || activeMenu.onRemoveFromQueue) && (
+        <>
+          <div className="my-1" style={{ borderTop: '1px solid var(--divider)' }} />
 
-      {/* 喜欢与歌单收藏分组 */}
-      <div className="space-y-0.5">
-        <button
-          type="button"
-          role="menuitem"
-          onClick={handleToggleLike}
-          className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12px] cursor-pointer"
-          style={{ color: 'var(--text-primary)' }}
-        >
-          <Heart
-            className={`w-3.5 h-3.5 shrink-0 ${isLiked ? 'fill-current' : ''}`}
-            style={{ color: isLiked ? 'var(--badge-netease-text)' : 'var(--text-secondary)' }}
-          />
-          <span>{isLiked ? '取消喜欢' : '喜欢'}</span>
-        </button>
+          {/* 喜欢与歌单收藏分组（本地曲目隐藏在线专属能力） */}
+          <div className="space-y-0.5">
+            {!isLocal && (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleToggleLike}
+                  className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12px] cursor-pointer"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  <Heart
+                    className={`w-3.5 h-3.5 shrink-0 ${isLiked ? 'fill-current' : ''}`}
+                    style={{ color: isLiked ? 'var(--badge-netease-text)' : 'var(--text-secondary)' }}
+                  />
+                  <span>{isLiked ? '取消喜欢' : '喜欢'}</span>
+                </button>
 
-        <div
-          className="relative"
-          onMouseEnter={openSubmenu}
-          onMouseLeave={scheduleCloseSubmenu}
-        >
-          <button
-            type="button"
-            role="menuitem"
-            aria-haspopup="menu"
-            aria-expanded={submenuOpen}
-            onClick={() => setSubmenuOpen((v) => !v)}
-            className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center justify-between gap-2 text-[12px] cursor-pointer"
-            style={{ color: 'var(--text-primary)' }}
-          >
-            <span className="flex items-center gap-2.5 min-w-0">
-              <FolderPlus className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
-              <span className="truncate">收藏到歌单</span>
-            </span>
-            <ChevronRight className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
-          </button>
+                <div
+                  className="relative"
+                  onMouseEnter={openSubmenu}
+                  onMouseLeave={scheduleCloseSubmenu}
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    aria-haspopup="menu"
+                    aria-expanded={submenuOpen}
+                    onClick={() => setSubmenuOpen((v) => !v)}
+                    className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center justify-between gap-2 text-[12px] cursor-pointer"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <FolderPlus className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
+                      <span className="truncate">收藏到歌单</span>
+                    </span>
+                    <ChevronRight className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                  </button>
 
-          {submenuOpen && (
-            <div
-              role="menu"
-              aria-label="选择目标歌单"
-              onMouseEnter={openSubmenu}
-              onMouseLeave={scheduleCloseSubmenu}
-              className={`absolute w-[228px] rounded-2xl overflow-hidden backdrop-blur-2xl animate-fade-soft ${
-                submenuFlipUp ? 'bottom-0' : 'top-0'
-              } ${submenuFlipLeft ? 'right-full mr-1.5' : 'left-full ml-1.5'}`}
-              style={{
-                background: 'var(--modal-bg)',
-                border: '1px solid var(--dock-border)',
-                boxShadow: 'var(--shadow-dock)'
-              }}
+                  {submenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label="选择目标歌单"
+                      onMouseEnter={openSubmenu}
+                      onMouseLeave={scheduleCloseSubmenu}
+                      className={`absolute w-[228px] rounded-2xl overflow-hidden backdrop-blur-2xl animate-fade-soft ${
+                        submenuFlipUp ? 'bottom-0' : 'top-0'
+                      } ${submenuFlipLeft ? 'right-full mr-1.5' : 'left-full ml-1.5'}`}
+                      style={{
+                        background: 'var(--modal-bg)',
+                        border: '1px solid var(--dock-border)',
+                        boxShadow: 'var(--shadow-dock)'
+                      }}
+                    >
+                      {renderPlaylistList()}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
+            {activeMenu.onRemoveFromPlaylist && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const fn = activeMenu.onRemoveFromPlaylist;
+                  handleClose();
+                  fn?.(track);
+                }}
+                className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12px] cursor-pointer"
+                style={{ color: 'var(--badge-netease-text)' }}
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                <span>从歌单移除</span>
+              </button>
+            )}
+
+            {activeMenu.onRemoveFromQueue && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const fn = activeMenu.onRemoveFromQueue;
+                  handleClose();
+                  fn?.(track);
+                }}
+                className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12px] cursor-pointer"
+                style={{ color: 'var(--badge-netease-text)' }}
+              >
+                <X className="w-3.5 h-3.5 shrink-0" />
+                <span>从播放列表移除</span>
+              </button>
+            )}
+          </div>
+        </>
+      )}
+
+      {!isLocal && (
+        <>
+          <div className="my-1" style={{ borderTop: '1px solid var(--divider)' }} />
+
+          {/* 歌手 / 专辑跳转分组 */}
+          <div className="space-y-0.5">
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!primaryArtist && !track.artistIds?.[0]}
+              onClick={handleViewArtist}
+              className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12px] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+              style={{ color: 'var(--text-primary)' }}
             >
-              {renderPlaylistList()}
-            </div>
-          )}
-        </div>
+              <UserRound className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
+              <span className="truncate">查看歌手</span>
+            </button>
 
-        {activeMenu.onRemoveFromPlaylist && (
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              const fn = activeMenu.onRemoveFromPlaylist;
-              handleClose();
-              fn?.(track);
-            }}
-            className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12px] cursor-pointer"
-            style={{ color: 'var(--badge-netease-text)' }}
-          >
-            <Trash2 className="w-3.5 h-3.5 shrink-0" />
-            <span>从歌单移除</span>
-          </button>
-        )}
-
-        {activeMenu.onRemoveFromQueue && (
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              const fn = activeMenu.onRemoveFromQueue;
-              handleClose();
-              fn?.(track);
-            }}
-            className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12px] cursor-pointer"
-            style={{ color: 'var(--badge-netease-text)' }}
-          >
-            <X className="w-3.5 h-3.5 shrink-0" />
-            <span>从播放列表移除</span>
-          </button>
-        )}
-      </div>
-
-      <div className="my-1" style={{ borderTop: '1px solid var(--divider)' }} />
-
-      {/* 歌手 / 专辑跳转分组 */}
-      <div className="space-y-0.5">
-        <button
-          type="button"
-          role="menuitem"
-          disabled={!primaryArtist && !track.artistIds?.[0]}
-          onClick={handleViewArtist}
-          className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12px] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
-          style={{ color: 'var(--text-primary)' }}
-        >
-          <UserRound className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
-          <span className="truncate">查看歌手</span>
-        </button>
-
-        <button
-          type="button"
-          role="menuitem"
-          disabled={!albumName && !track.albumId}
-          onClick={handleViewAlbum}
-          className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12px] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
-          style={{ color: 'var(--text-primary)' }}
-        >
-          <Disc3 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
-          <span className="truncate">查看专辑</span>
-        </button>
-      </div>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!albumName && !track.albumId}
+              onClick={handleViewAlbum}
+              className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12px] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              <Disc3 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
+              <span className="truncate">查看专辑</span>
+            </button>
+          </div>
+        </>
+      )}
 
       <div className="my-1" style={{ borderTop: '1px solid var(--divider)' }} />
 
@@ -591,16 +606,18 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
           <span>复制歌名</span>
         </button>
 
-        <button
-          type="button"
-          role="menuitem"
-          onClick={() => void handleCopyNeteaseLink()}
-          className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12px] cursor-pointer"
-          style={{ color: 'var(--text-primary)' }}
-        >
-          <Link2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
-          <span>复制网易云链接</span>
-        </button>
+        {!isLocal && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => void handleCopyNeteaseLink()}
+            className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12px] cursor-pointer"
+            style={{ color: 'var(--text-primary)' }}
+          >
+            <Link2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
+            <span>复制网易云链接</span>
+          </button>
+        )}
       </div>
     </div>
   );

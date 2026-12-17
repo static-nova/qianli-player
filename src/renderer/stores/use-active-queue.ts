@@ -1,12 +1,12 @@
 import { useMemo } from 'react';
-import type { ProviderId } from '@shared/types';
+import type { OnlineProviderId } from '@shared/types';
 import { useAuthStore } from './auth-store';
 import { useLibraryStore } from './library-store';
 import { usePlayerStore } from './player-store';
 import { filterQueueByProvider, resolveActiveQueueProvider } from './queue-logic';
 import { useUiStore } from './ui-store';
 
-const PROVIDERS: ProviderId[] = ['netease'];
+const ONLINE_PROVIDERS: OnlineProviderId[] = ['netease'];
 
 export function useActiveQueue() {
   const queue = usePlayerStore((s) => s.queue);
@@ -19,7 +19,7 @@ export function useActiveQueue() {
   const currentTrack = currentIndex >= 0 ? queue[currentIndex] ?? null : null;
 
   const activeProvider = useMemo(() => {
-    const loggedInProviders = PROVIDERS.filter((p) => statuses[p].loggedIn);
+    const loggedInProviders = ONLINE_PROVIDERS.filter((p) => statuses[p].loggedIn);
     return resolveActiveQueueProvider({
       currentTrack,
       activePlaylistProvider: activePlaylist?.provider ?? null,

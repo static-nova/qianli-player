@@ -12,13 +12,15 @@ interface QualityPickerProps {
   variant?: 'apple-badge';
   compact?: boolean;
   disabled?: boolean;
+  isLocal?: boolean;
 }
 
 export function QualityPicker({
   isDark,
   align = 'right',
   compact = false,
-  disabled = false
+  disabled = false,
+  isLocal = false
 }: QualityPickerProps) {
   const audioQuality = usePlayerStore((s) => s.audioQuality);
   const resolvedQuality = usePlayerStore((s) => s.resolvedQuality);
@@ -97,6 +99,27 @@ export function QualityPicker({
       : align === 'center'
         ? 'left-1/2 -translate-x-1/2'
         : 'right-0';
+
+  if (isLocal) {
+    return (
+      <div className="relative shrink-0">
+        <button
+          type="button"
+          disabled
+          title="本地音频按原文件播放，无需切换在线音质"
+          aria-label="本地音频原声"
+          className={`${compact ? 'h-7 px-2' : 'h-[22px] px-2'} rounded-full text-[11px] font-medium tracking-[0.02em] inline-flex items-center gap-1 opacity-75 cursor-default whitespace-nowrap`}
+          style={{
+            background: 'var(--badge-local-bg)',
+            color: 'var(--badge-local-text)'
+          }}
+        >
+          <AudioLines className="w-3 h-3 shrink-0" />
+          <span>{compact ? '本地' : '本地原声'}</span>
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div ref={wrapRef} className="relative shrink-0">

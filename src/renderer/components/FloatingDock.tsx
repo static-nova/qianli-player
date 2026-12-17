@@ -274,7 +274,12 @@ export function FloatingDock() {
 
   const [brokenCoverUid, setBrokenCoverUid] = useState<string | null>(null);
 
-  const queueButtonTitle = activeProvider ? '网易云音乐播放列表' : '播放列表';
+  const queueButtonTitle =
+    activeProvider === 'netease'
+      ? '网易云音乐播放列表'
+      : activeProvider === 'local'
+        ? '本地音乐播放列表'
+        : '播放列表';
 
   const playModeTitle =
     playMode === 'list'
@@ -284,10 +289,12 @@ export function FloatingDock() {
         : '单曲循环';
 
   const isDark = theme === 'dark';
+  const isLocalTrack = currentTrack?.provider === 'local';
   const showCover = Boolean(currentTrack?.coverUrl) && brokenCoverUid !== currentTrack?.uid;
-  const isLiked = currentTrack
-    ? (likedIds[currentTrack.provider] ?? []).includes(currentTrack.id)
-    : false;
+  const isLiked =
+    currentTrack && currentTrack.provider === 'netease'
+      ? (likedIds[currentTrack.provider] ?? []).includes(currentTrack.id)
+      : false;
   const isLiking = Boolean(currentTrack && likingTrackUid === currentTrack.uid);
   const isSpecialPlayMode = playMode !== 'list';
   const desktopLyricsTitle = desktopLyricsEnabled
@@ -408,6 +415,17 @@ export function FloatingDock() {
                     >
                       {currentTrack.title}
                     </span>
+                    {isLocalTrack && (
+                      <span
+                        className="text-[9.5px] px-1.5 py-[1px] rounded-full font-medium shrink-0"
+                        style={{
+                          background: 'var(--badge-local-bg)',
+                          color: 'var(--badge-local-text)'
+                        }}
+                      >
+                        本地
+                      </span>
+                    )}
                     {isPreviewOnly && (
                       <span
                         className="text-[9.5px] px-1.5 py-[1px] rounded-full font-medium shrink-0"
@@ -429,32 +447,34 @@ export function FloatingDock() {
                   </div>
                 </div>
 
-                {/* 紧贴曲目信息右侧的红心与收藏按钮 */}
-                <div
-                  data-dock-control="true"
-                  className="flex items-center gap-0.5 pl-0.5 shrink-0 cursor-default"
-                >
-                  <button
-                    type="button"
-                    disabled={isLiking}
-                    onClick={() => void toggleLikeTrack(currentTrack)}
-                    title={isLiked ? '取消喜欢' : '添加到我喜欢的音乐'}
-                    aria-label={isLiked ? '取消喜欢' : '添加到我喜欢的音乐'}
-                    aria-pressed={isLiked}
-                    className="qianli-press-icon qianli-ripple w-8 h-8 rounded-full flex items-center justify-center acrylic-hover disabled:opacity-50 cursor-pointer"
-                    style={{
-                      color: isLiked ? (isDark ? '#fb7185' : '#e11d48') : 'var(--text-secondary)'
-                    }}
+                {/* 紧贴曲目信息右侧的红心与收藏按钮（仅在线曲目展示） */}
+                {!isLocalTrack && (
+                  <div
+                    data-dock-control="true"
+                    className="flex items-center gap-0.5 pl-0.5 shrink-0 cursor-default"
                   >
-                    <Heart
-                      className={`w-[15px] h-[15px] transition-transform ${
-                        isLiked ? 'fill-current scale-105 qianli-heart-pop' : ''
-                      }`}
-                      strokeWidth={1.85}
-                    />
-                  </button>
-                  <CollectPlaylistButton track={currentTrack} align="left" />
-                </div>
+                    <button
+                      type="button"
+                      disabled={isLiking}
+                      onClick={() => void toggleLikeTrack(currentTrack)}
+                      title={isLiked ? '取消喜欢' : '添加到我喜欢的音乐'}
+                      aria-label={isLiked ? '取消喜欢' : '添加到我喜欢的音乐'}
+                      aria-pressed={isLiked}
+                      className="qianli-press-icon qianli-ripple w-8 h-8 rounded-full flex items-center justify-center acrylic-hover disabled:opacity-50 cursor-pointer"
+                      style={{
+                        color: isLiked ? (isDark ? '#fb7185' : '#e11d48') : 'var(--text-secondary)'
+                      }}
+                    >
+                      <Heart
+                        className={`w-[15px] h-[15px] transition-transform ${
+                          isLiked ? 'fill-current scale-105 qianli-heart-pop' : ''
+                        }`}
+                        strokeWidth={1.85}
+                      />
+                    </button>
+                    <CollectPlaylistButton track={currentTrack} align="left" />
+                  </div>
+                )}
               </>
             ) : (
               <div className="min-w-0">
@@ -528,7 +548,13 @@ export function FloatingDock() {
             data-dock-control="true"
             className="shrink-0 lg:flex-1 min-w-0 flex items-center justify-end gap-1 lg:gap-1.5 cursor-default"
           >
-            <QualityPicker isDark={isDark} align="right" variant="apple-badge" compact />
+            <QualityPicker
+              isDark={isDark}
+              align="right"
+              variant="apple-badge"
+              compact
+              isLocal={isLocalTrack}
+            />
 
             <span
               className="w-[1px] h-3.5 mx-0.5 shrink-0 opacity-70"

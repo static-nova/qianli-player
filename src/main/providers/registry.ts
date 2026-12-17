@@ -8,7 +8,7 @@ import type {
   HomeDiscoverData,
   HotSearchItem,
   LyricLine,
-  ProviderId,
+  OnlineProviderId,
   RecentTrackEntry,
   SearchPageResult,
   SearchSuggestResult,
@@ -22,13 +22,13 @@ import { ProviderError, type MusicProvider, type RawStreamResult } from './provi
 import type { NeteaseProvider } from './netease/netease-provider';
 
 export class ProviderRegistry {
-  private readonly map: Map<ProviderId, MusicProvider>;
+  private readonly map: Map<OnlineProviderId, MusicProvider>;
 
   constructor(public readonly netease: NeteaseProvider) {
-    this.map = new Map<ProviderId, MusicProvider>([['netease', netease]]);
+    this.map = new Map<OnlineProviderId, MusicProvider>([['netease', netease]]);
   }
 
-  get(id: ProviderId): MusicProvider {
+  get(id: OnlineProviderId): MusicProvider {
     const provider = this.map.get(id);
     if (!provider) {
       throw new ProviderError('UNKNOWN_ERROR', `不支持的音乐平台：${String(id)}`);
@@ -36,12 +36,12 @@ export class ProviderRegistry {
     return provider;
   }
 
-  async getAllAuthStatus(): Promise<Record<ProviderId, AuthStatus>> {
+  async getAllAuthStatus(): Promise<Record<OnlineProviderId, AuthStatus>> {
     const netease = await this.netease.getAuthStatus();
     return { netease };
   }
 
-  async search(keyword: string, scope: ProviderId | 'all', limit = 25): Promise<UnifiedTrack[]> {
+  async search(keyword: string, scope: OnlineProviderId | 'all', limit = 25): Promise<UnifiedTrack[]> {
     const q = keyword.trim();
     if (!q) return [];
     const provider = scope === 'all' ? this.netease : this.get(scope);
@@ -74,23 +74,23 @@ export class ProviderRegistry {
     return provider.resolveShare(target.kind, target.id ?? target.url);
   }
 
-  getUserPlaylists(provider: ProviderId): Promise<UnifiedPlaylist[]> {
+  getUserPlaylists(provider: OnlineProviderId): Promise<UnifiedPlaylist[]> {
     return this.get(provider).getUserPlaylists();
   }
 
-  getPlaylistTracks(provider: ProviderId, playlistId: string, limit?: number, offset?: number): Promise<UnifiedTrack[]> {
+  getPlaylistTracks(provider: OnlineProviderId, playlistId: string, limit?: number, offset?: number): Promise<UnifiedTrack[]> {
     return this.get(provider).getPlaylistTracks(playlistId, limit, offset);
   }
 
-  getLikedTrackIds(provider: ProviderId): Promise<string[]> {
+  getLikedTrackIds(provider: OnlineProviderId): Promise<string[]> {
     return this.get(provider).getLikedTrackIds();
   }
 
-  toggleLikeTrack(provider: ProviderId, trackId: string, liked: boolean): Promise<boolean> {
+  toggleLikeTrack(provider: OnlineProviderId, trackId: string, liked: boolean): Promise<boolean> {
     return this.get(provider).toggleLikeTrack(trackId, liked);
   }
 
-  addTrackToPlaylist(provider: ProviderId, playlistId: string, trackId: string): Promise<boolean> {
+  addTrackToPlaylist(provider: OnlineProviderId, playlistId: string, trackId: string): Promise<boolean> {
     return this.get(provider).addTrackToPlaylist(playlistId, trackId);
   }
 
@@ -114,11 +114,11 @@ export class ProviderRegistry {
     return this.netease.toggleSubscribePlaylist(playlistId, subscribe);
   }
 
-  resolveRawStream(provider: ProviderId, trackId: string, quality?: AudioQuality): Promise<RawStreamResult> {
+  resolveRawStream(provider: OnlineProviderId, trackId: string, quality?: AudioQuality): Promise<RawStreamResult> {
     return this.get(provider).resolveRawStream(trackId, quality);
   }
 
-  getLyrics(provider: ProviderId, trackId: string): Promise<LyricLine[]> {
+  getLyrics(provider: OnlineProviderId, trackId: string): Promise<LyricLine[]> {
     return this.get(provider).getLyrics(trackId);
   }
 

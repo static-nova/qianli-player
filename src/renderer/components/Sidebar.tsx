@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Cloud,
   Disc3,
+  HardDrive,
   Heart,
   History,
   Home,
@@ -181,6 +182,13 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
       icon: Cloud,
       active: activeView === 'cloud',
       onClick: () => setActiveView('cloud')
+    },
+    {
+      id: 'local' as const,
+      label: '本地音乐',
+      icon: HardDrive,
+      active: activeView === 'local',
+      onClick: () => setActiveView('local')
     }
   ];
 

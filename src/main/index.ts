@@ -11,6 +11,7 @@ import type {
   WindowMaterial
 } from '@shared/types';
 import { registerIpcHandlers } from './ipc/register-handlers';
+import { LocalLibrary } from './local/local-library';
 import { NeteaseProvider } from './providers/netease/netease-provider';
 import { ProviderRegistry } from './providers/registry';
 import { AudioDiskCache } from './proxy/audio-cache';
@@ -98,11 +99,12 @@ function configureSessionSecurity(audioProxyPort: number): void {
     }
   }
   const audioProxyPrefix = audioProxyPort > 0 ? `http://127.0.0.1:${audioProxyPort}/stream/` : '';
+  const coverProxyPrefix = audioProxyPort > 0 ? `http://127.0.0.1:${audioProxyPort}/cover/` : '';
   const csp = [
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' https: data: blob:",
+    "img-src 'self' https: http://127.0.0.1:* data: blob:",
     'media-src http://127.0.0.1:*',
     "connect-src 'self' https:",
     "object-src 'none'",
@@ -117,6 +119,15 @@ function configureSessionSecurity(audioProxyPort: number): void {
           ...details.responseHeaders,
           'Access-Control-Allow-Origin': [allowedAudioCorsOrigin],
           'Access-Control-Expose-Headers': ['Content-Length, Content-Range, Accept-Ranges']
+        }
+      });
+      return;
+    }
+    if (coverProxyPrefix && details.url.startsWith(coverProxyPrefix)) {
+      callback({
+        responseHeaders: {
+          ...details.responseHeaders,
+          'Access-Control-Allow-Origin': [allowedAudioCorsOrigin]
         }
       });
       return;
@@ -227,6 +238,7 @@ if (!gotLock) {
 
       const netease = new NeteaseProvider(credentialStore);
       const registry = new ProviderRegistry(netease);
+      const localLibrary = new LocalLibrary(app.getPath('userData'), audioProxy);
 
       registerIpcHandlers({
         getWindow: () => mainWindow,
@@ -234,6 +246,7 @@ if (!gotLock) {
         registry,
         audioProxy,
         audioCache,
+        localLibrary,
         stateStore: store,
         onSystemSettingsChanged: (payload) => {
           runtimeCloseAction = payload.closeAction;
@@ -310,6 +323,11 @@ if (!gotLock) {
       );
       createAndBindMainWindow(startHidden);
       windowsReady = true;
+
+      // 后台预热已授权本地目录扫描，保证恢复含本地曲目的队列可直接播放
+      void localLibrary.rescan().catch((err) => {
+        console.warn('[qianli] localLibrary initial rescan failed:', err);
+      });
 
       if (initialSettings.desktopLyricsEnabled && !isQuitting) {
         desktopLyrics.open(runtimeDesktopLyricsBounds, runtimeDesktopLyricsLocked);

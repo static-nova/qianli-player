@@ -411,4 +411,65 @@ describe('AudioProxyServer', () => {
       fs.rmSync(cacheDir, { recursive: true, force: true });
     }
   });
+
+  it('registerLocalFile 绕过 AudioDiskCache 原生响应 200/206 Range/416/HEAD，registerLocalCover 支持图片去重与校验', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qianli-proxy-local-'));
+    const cacheDir = path.join(tmpDir, 'cache');
+    const localAudio = path.join(tmpDir, 'sample.flac');
+    fs.writeFileSync(localAudio, payload);
+
+    const diskCache = new AudioDiskCache(cacheDir, 1024 * 1024);
+    const localProxy = new AudioProxyServer({ diskCache });
+    await localProxy.start();
+
+    try {
+      const { streamUrl } = localProxy.registerLocalFile(localAudio, 'audio/flac');
+
+      const r200 = await fetch(streamUrl);
+      expect(r200.status).toBe(200);
+      expect(r200.headers.get('content-type')).toBe('audio/flac');
+      expect(r200.headers.get('content-length')).toBe(String(payload.length));
+      expect(r200.headers.get('accept-ranges')).toBe('bytes');
+      expect(r200.headers.get('cache-control')).toBe('no-store');
+      expect(await r200.text()).toBe(payload.toString());
+
+      const r206 = await fetch(streamUrl, { headers: { Range: 'bytes=6-15' } });
+      expect(r206.status).toBe(206);
+      expect(r206.headers.get('content-range')).toBe(`bytes 6-15/${payload.length}`);
+      expect(r206.headers.get('content-length')).toBe('10');
+      expect(await r206.text()).toBe(payload.subarray(6, 16).toString());
+
+      const r416 = await fetch(streamUrl, { headers: { Range: 'bytes=999-1024' } });
+      expect(r416.status).toBe(416);
+      expect(r416.headers.get('content-range')).toBe(`bytes */${payload.length}`);
+
+      const rHead = await fetch(streamUrl, { method: 'HEAD' });
+      expect(rHead.status).toBe(200);
+      expect(rHead.headers.get('content-length')).toBe(String(payload.length));
+      expect(await rHead.text()).toBe('');
+
+      // 本地文件流绝不写入 AudioDiskCache
+      const stats = await diskCache.getStats();
+      expect(stats.files).toBe(0);
+      expect(stats.bytes).toBe(0);
+
+      // registerLocalCover 校验、去重与响应
+      const imgBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xaa, 0xbb]);
+      const coverUrl1 = localProxy.registerLocalCover(imgBytes, 'image/png');
+      const coverUrl2 = localProxy.registerLocalCover(Buffer.from(imgBytes), 'image/png');
+      expect(coverUrl1).toBe(coverUrl2);
+      expect(coverUrl1).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/cover\/[a-f0-9]+$/);
+
+      const coverRes = await fetch(coverUrl1);
+      expect(coverRes.status).toBe(200);
+      expect(coverRes.headers.get('content-type')).toBe('image/png');
+      expect(Buffer.from(await coverRes.arrayBuffer()).equals(imgBytes)).toBe(true);
+
+      expect(() => localProxy.registerLocalCover(imgBytes, 'text/html')).toThrow();
+      expect(() => localProxy.registerLocalCover(Buffer.alloc(4 * 1024 * 1024 + 1), 'image/jpeg')).toThrow();
+    } finally {
+      await localProxy.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

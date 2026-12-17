@@ -54,10 +54,15 @@ export function CollectPlaylistButton({
     };
   }, [open]);
 
+  if (track.provider !== 'netease') {
+    return null;
+  }
+
+  const onlineProvider = track.provider;
   const isCollecting = collectingTrackUid === track.uid;
-  const providerStatus = authStatuses[track.provider];
+  const providerStatus = authStatuses[onlineProvider];
   const providerLoggedIn = Boolean(providerStatus?.loggedIn && !providerStatus?.expired);
-  const providerPlaylists = playlists[track.provider] ?? [];
+  const providerPlaylists = playlists[onlineProvider] ?? [];
   const list = providerPlaylists.filter((pl) => pl.isMine !== false && !pl.isLiked);
 
   return (
@@ -122,7 +127,7 @@ export function CollectPlaylistButton({
                 type="button"
                 onClick={() => {
                   setOpen(false);
-                  openAuthModal(track.provider);
+                  openAuthModal(onlineProvider);
                 }}
                 data-ripple="accent"
                 className="qianli-press qianli-ripple h-8 px-4 rounded-xl text-[12px] font-medium cursor-pointer"

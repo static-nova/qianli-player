@@ -1,12 +1,12 @@
 import { create } from 'zustand';
-import type { AuthStatus, ProviderId } from '@shared/types';
+import type { AuthStatus, OnlineProviderId } from '@shared/types';
 
 interface AuthStore {
-  statuses: Record<ProviderId, AuthStatus>;
+  statuses: Record<OnlineProviderId, AuthStatus>;
   loading: boolean;
   refreshAll(): Promise<void>;
   updateStatus(status: AuthStatus): void;
-  logout(provider: ProviderId): Promise<boolean>;
+  logout(provider: OnlineProviderId): Promise<boolean>;
 }
 
 export const useAuthStore = create<AuthStore>((set) => ({
