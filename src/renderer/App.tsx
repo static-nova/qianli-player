@@ -11,11 +11,17 @@ import { SettingsModal } from '@renderer/components/SettingsModal';
 import { Sidebar } from '@renderer/components/Sidebar';
 import { TitleBar } from '@renderer/components/TitleBar';
 import { ExpiredAuthBanner, ToastBanner } from '@renderer/components/ToastBanner';
+import {
+  closeTrackContextMenu,
+  TrackContextMenu,
+  useTrackContextMenuStore
+} from '@renderer/components/TrackContextMenu';
 import { useAuthStore } from '@renderer/stores/auth-store';
 import { useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { installClickFeedback } from '@renderer/utils/click-feedback';
+import { resolveAppShortcutAction } from '@renderer/utils/keyboard-shortcuts';
 
 export function App() {
   const theme = useUiStore((s) => s.theme);
@@ -214,16 +220,26 @@ export function App() {
     };
   }, []);
 
-  // 全局快捷键：Ctrl+K 聚焦聚合搜索，Escape 关闭浮层
+  // 应用内快捷键：Ctrl/Meta+K 聚焦搜索、Escape 关闭浮层、Space/方向键/M/L 播控与歌词切换
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if (e.isComposing || e.defaultPrevented) return;
+      const action = resolveAppShortcutAction(e);
+      if (!action) return;
+
+      if (action === 'open-search') {
         e.preventDefault();
+        closeTrackContextMenu();
         openSearchAndFocus();
         return;
       }
 
-      if (e.key === 'Escape') {
+      if (action === 'close-overlay') {
+        if (useTrackContextMenuStore.getState().menu) {
+          e.preventDefault();
+          closeTrackContextMenu();
+          return;
+        }
         const ui = useUiStore.getState();
         if (ui.settingsOpen) {
           ui.setSettingsOpen(false);
@@ -235,6 +251,63 @@ export function App() {
           ui.setQueueOpen(false);
         } else if (ui.lyricsOpen) {
           ui.setLyricsOpen(false);
+        }
+        return;
+      }
+
+      if (action === 'toggle-play') {
+        e.preventDefault();
+        usePlayerStore.getState().togglePlay();
+        return;
+      }
+
+      if (action === 'seek-forward' || action === 'seek-backward') {
+        const player = usePlayerStore.getState();
+        if (player.currentIndex < 0) return;
+        e.preventDefault();
+        const delta = action === 'seek-forward' ? 5000 : -5000;
+        const maxMs =
+          player.durationMs > 0
+            ? player.durationMs
+            : (player.queue[player.currentIndex]?.durationMs ?? 0);
+        const rawTarget = player.currentTimeMs + delta;
+        const target = maxMs > 0 ? Math.min(maxMs, Math.max(0, rawTarget)) : Math.max(0, rawTarget);
+        player.seek(target);
+        return;
+      }
+
+      if (action === 'volume-up' || action === 'volume-down') {
+        e.preventDefault();
+        const player = usePlayerStore.getState();
+        const delta = action === 'volume-up' ? 0.05 : -0.05;
+        const nextVol = Math.min(1, Math.max(0, Math.round((player.volume + delta) * 100) / 100));
+        player.setVolume(nextVol);
+        return;
+      }
+
+      if (action === 'toggle-mute') {
+        e.preventDefault();
+        const player = usePlayerStore.getState();
+        if (player.volume > 0) {
+          player.setVolume(0);
+        } else {
+          player.setVolume(player.lastNonZeroVolume > 0 ? player.lastNonZeroVolume : 0.72);
+        }
+        return;
+      }
+
+      if (action === 'toggle-lyrics') {
+        const ui = useUiStore.getState();
+        if (ui.settingsOpen || ui.authModalProvider) return;
+        if (ui.lyricsOpen) {
+          e.preventDefault();
+          ui.setLyricsOpen(false);
+          return;
+        }
+        const player = usePlayerStore.getState();
+        if (player.currentIndex >= 0 && player.queue[player.currentIndex]) {
+          e.preventDefault();
+          ui.setLyricsOpen(true);
         }
       }
     };
@@ -312,12 +385,13 @@ export function App() {
         </div>
       </div>
 
-      {/* 居中悬浮播控胶囊、队列抽屉、全屏沉浸歌词、设置弹窗、登录弹窗与非阻塞 Toast */}
+      {/* 居中悬浮播控胶囊、队列抽屉、全屏沉浸歌词、设置弹窗、登录弹窗、右键菜单与非阻塞 Toast */}
       <FloatingDock />
       <QueueDrawer />
       <ImmersiveLyrics />
       <SettingsModal />
       <AuthModal />
+      <TrackContextMenu />
       <ToastBanner />
     </div>
   );

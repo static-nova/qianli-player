@@ -1,9 +1,15 @@
-import { app, BrowserWindow, Menu, Tray, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, globalShortcut, Menu, Tray, type MenuItemConstructorOptions } from 'electron';
 import { IPC_CHANNELS, type MediaAction, type TrayPlaybackState } from '@shared/ipc-channels';
 import { getFallbackTrayIcon, getTrayIcon } from './app-icon';
 
 const DEFAULT_TRAY_TOOLTIP = '浅璃 · Glaze';
 const MAX_MENU_TITLE_LENGTH = 64;
+
+const GLOBAL_MEDIA_SHORTCUTS: ReadonlyArray<readonly [string, MediaAction]> = [
+  ['MediaPlayPause', 'play-pause'],
+  ['MediaNextTrack', 'next'],
+  ['MediaPreviousTrack', 'prev']
+];
 
 interface TrayCallbacks {
   sendAction: (action: MediaAction) => void;
@@ -124,4 +130,39 @@ export function setupTrayAndShortcuts(
   tray.on('double-click', showWindow);
 
   return tray;
+}
+
+/**
+ * 按需注册或注销后台全局媒体快捷键（MediaPlayPause / MediaNextTrack / MediaPreviousTrack）。
+ * 单键异常或系统冲突均捕获降级，确保不中断其余快捷键注册或导致主进程崩溃。
+ */
+export function syncGlobalMediaShortcuts(
+  enabled: boolean,
+  getWindow: () => BrowserWindow | null
+): void {
+  for (const [accelerator] of GLOBAL_MEDIA_SHORTCUTS) {
+    try {
+      globalShortcut.unregister(accelerator);
+    } catch (err) {
+      console.warn(`[qianli] Failed to unregister global shortcut ${accelerator}:`, err);
+    }
+  }
+
+  if (!enabled) return;
+
+  for (const [accelerator, action] of GLOBAL_MEDIA_SHORTCUTS) {
+    try {
+      const ok = globalShortcut.register(accelerator, () => {
+        const win = getWindow();
+        if (win && !win.isDestroyed()) {
+          win.webContents.send(IPC_CHANNELS.EVENT_MEDIA_ACTION, action);
+        }
+      });
+      if (!ok) {
+        console.warn(`[qianli] Global media shortcut registration rejected: ${accelerator}`);
+      }
+    } catch (err) {
+      console.warn(`[qianli] Failed to register global shortcut ${accelerator}:`, err);
+    }
+  }
 }

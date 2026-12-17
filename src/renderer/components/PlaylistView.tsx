@@ -1,11 +1,54 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Disc3, Heart, Loader2, Play, Search, Shuffle, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Disc3,
+  Heart,
+  Loader2,
+  Play,
+  Search,
+  Shuffle,
+  X
+} from 'lucide-react';
 import type { UnifiedTrack } from '@shared/types';
 import { useAuthStore } from '@renderer/stores/auth-store';
 import { filterPlaylistTracks, useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
+import { openTrackContextMenu } from './TrackContextMenu';
 import { VirtualTrackList } from './VirtualTrackList';
+
+type PlaylistSortKey = 'default' | 'title' | 'artist' | 'duration';
+type SortDirection = 'asc' | 'desc';
+
+const SORT_OPTIONS: ReadonlyArray<{ key: PlaylistSortKey; label: string }> = [
+  { key: 'default', label: '默认' },
+  { key: 'title', label: '歌名' },
+  { key: 'artist', label: '歌手' },
+  { key: 'duration', label: '时长' }
+];
+
+const zhCollator = new Intl.Collator('zh-Hans-CN', { numeric: true, sensitivity: 'base' });
+
+function sortPlaylistTracks(
+  tracks: UnifiedTrack[],
+  sortKey: PlaylistSortKey,
+  direction: SortDirection
+): UnifiedTrack[] {
+  if (sortKey === 'default') return tracks;
+  const factor = direction === 'desc' ? -1 : 1;
+  return [...tracks].sort((a, b) => {
+    let cmp = 0;
+    if (sortKey === 'title') {
+      cmp = zhCollator.compare(a.title, b.title);
+    } else if (sortKey === 'artist') {
+      cmp = zhCollator.compare(a.artists.join(' / '), b.artists.join(' / '));
+    } else {
+      cmp = (a.durationMs || 0) - (b.durationMs || 0);
+    }
+    return cmp * factor;
+  });
+}
 
 function shuffleCopy(tracks: UnifiedTrack[]): UnifiedTrack[] {
   const copy = [...tracks];
@@ -24,6 +67,8 @@ export function PlaylistView() {
   const activePlaylistHasMore = useLibraryStore((s) => s.activePlaylistHasMore);
   const loadingTracks = useLibraryStore((s) => s.loadingTracks);
   const loadingMoreTracks = useLibraryStore((s) => s.loadingMoreTracks);
+  const likedIds = useLibraryStore((s) => s.likedIds.netease);
+  const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
   const loadMorePlaylistTracks = useLibraryStore((s) => s.loadMorePlaylistTracks);
   const loadAllActivePlaylistTracks = useLibraryStore((s) => s.loadAllActivePlaylistTracks);
 
@@ -40,38 +85,58 @@ export function PlaylistView() {
 
   const [coverBrokenUid, setCoverBrokenUid] = useState<string | null>(null);
   const [filterQuery, setFilterQuery] = useState('');
+  const [sortKey, setSortKey] = useState<PlaylistSortKey>('default');
+  const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
 
-  // 切换歌单时清空歌单内搜索词
+  // 切换歌单时重置歌单内搜索词与排序状态
   useEffect(() => {
     setFilterQuery('');
+    setSortKey('default');
+    setSortDirection('asc');
   }, [activePlaylist?.uid]);
 
-  const isLikedPlaylist = Boolean(activePlaylist?.isLiked);
-  const normalizedQuery = isLikedPlaylist ? filterQuery.trim() : '';
+  const likedIdSet = useMemo(() => new Set(likedIds), [likedIds]);
+  const normalizedQuery = filterQuery.trim();
   const isFiltering = normalizedQuery.length > 0;
+  const isSorting = sortKey !== 'default';
+  const needsAllTracks = isFiltering || isSorting;
 
-  // 在「我喜欢的音乐」内输入搜索词时，若仍有未加载分页，自动在后台补齐全部曲目以免漏搜
+  // 在任意歌单内搜索或按字段排序时，若仍有未加载分页，自动在后台补齐全部曲目以免漏搜或排序不全
   useEffect(() => {
-    if (isFiltering && activePlaylistHasMore && !loadingTracks) {
+    if (needsAllTracks && activePlaylistHasMore && !loadingTracks) {
       void loadAllActivePlaylistTracks();
     }
-  }, [isFiltering, activePlaylistHasMore, loadingTracks, loadAllActivePlaylistTracks]);
+  }, [needsAllTracks, activePlaylistHasMore, loadingTracks, loadAllActivePlaylistTracks]);
 
-  const displayedTracks = useMemo(
-    () => (isFiltering ? filterPlaylistTracks(activeTracks, normalizedQuery) : activeTracks),
-    [activeTracks, isFiltering, normalizedQuery]
-  );
+  const displayedTracks = useMemo(() => {
+    const filtered = isFiltering ? filterPlaylistTracks(activeTracks, normalizedQuery) : activeTracks;
+    return isSorting ? sortPlaylistTracks(filtered, sortKey, sortDirection) : filtered;
+  }, [activeTracks, isFiltering, normalizedQuery, isSorting, sortKey, sortDirection]);
 
   const playableTracks = useMemo(
     () => displayedTracks.filter((t) => t.playable),
     [displayedTracks]
   );
 
+  const handleSelectSort = (key: PlaylistSortKey) => {
+    if (key === 'default') {
+      setSortKey('default');
+      setSortDirection('asc');
+      return;
+    }
+    if (sortKey === key) {
+      setSortDirection((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(key);
+      setSortDirection('asc');
+    }
+  };
+
   const handlePlayRow = useCallback(
     (track: UnifiedTrack) => {
-      void playTrack(track, activeTracks);
+      void playTrack(track, displayedTracks);
     },
-    [playTrack, activeTracks]
+    [playTrack, displayedTracks]
   );
 
   const handleEnqueueRow = useCallback(
@@ -79,6 +144,25 @@ export function PlaylistView() {
       addToQueue(track);
     },
     [addToQueue]
+  );
+
+  const handleToggleLike = useCallback(
+    (track: UnifiedTrack) => {
+      void toggleLikeTrack(track);
+    },
+    [toggleLikeTrack]
+  );
+
+  const handleTrackContextMenu = useCallback(
+    (track: UnifiedTrack, e: MouseEvent<HTMLDivElement>) => {
+      openTrackContextMenu({
+        track,
+        x: e.clientX,
+        y: e.clientY,
+        onPlay: handlePlayRow
+      });
+    },
+    [handlePlayRow]
   );
 
   const handleEndReached = useCallback(() => {
@@ -292,16 +376,59 @@ export function PlaylistView() {
                 </button>
               </div>
 
-              {/* 我喜欢的音乐：歌单内快捷搜索框 */}
-              {isLikedPlaylist && (
+              {/* 全歌单通用：排序分段控件 + 歌单内快捷搜索框 */}
+              <div className="flex flex-wrap items-center gap-2">
                 <div
-                  className="h-9 w-full sm:w-[260px] lg:w-[290px] px-3 rounded-xl flex items-center gap-2 transition-colors"
+                  role="group"
+                  aria-label="歌单曲目排序"
+                  className="inline-flex items-center p-0.5 rounded-xl shrink-0"
                   style={{
                     background: 'var(--surface-1)',
                     border: '1px solid var(--divider)'
                   }}
                 >
-                  {loadingMoreTracks && isFiltering ? (
+                  {SORT_OPTIONS.map((opt) => {
+                    const active = sortKey === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => handleSelectSort(opt.key)}
+                        aria-pressed={active}
+                        title={
+                          opt.key === 'default'
+                            ? '恢复歌单默认顺序'
+                            : active
+                              ? `按${opt.label}${sortDirection === 'asc' ? '升序' : '降序'}（点击切换方向）`
+                              : `按${opt.label}排序`
+                        }
+                        className="qianli-press qianli-ripple h-7 px-2.5 rounded-[9px] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                        style={{
+                          background: active ? 'var(--pill-active-bg)' : 'transparent',
+                          color: active ? 'var(--pill-active-text)' : 'var(--text-secondary)'
+                        }}
+                      >
+                        <span>{opt.label}</span>
+                        {active &&
+                          opt.key !== 'default' &&
+                          (sortDirection === 'asc' ? (
+                            <ArrowUp className="w-3 h-3" />
+                          ) : (
+                            <ArrowDown className="w-3 h-3" />
+                          ))}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div
+                  className="h-9 w-full sm:w-[220px] lg:w-[256px] max-w-full px-3 rounded-xl flex items-center gap-2 transition-colors"
+                  style={{
+                    background: 'var(--surface-1)',
+                    border: '1px solid var(--divider)'
+                  }}
+                >
+                  {loadingMoreTracks && needsAllTracks ? (
                     <Loader2
                       className="w-3.5 h-3.5 animate-spin shrink-0"
                       style={{ color: 'var(--text-secondary)' }}
@@ -320,7 +447,7 @@ export function PlaylistView() {
                       }
                     }}
                     placeholder="搜索歌单内歌曲、歌手或专辑…"
-                    aria-label="搜索我喜欢的音乐"
+                    aria-label={`搜索歌单 ${activePlaylist.name}`}
                     className="flex-1 min-w-0 bg-transparent border-none outline-none text-[12.5px]"
                     style={{ color: 'var(--text-primary)' }}
                   />
@@ -345,7 +472,7 @@ export function PlaylistView() {
                     </button>
                   )}
                 </div>
-              )}
+              </div>
             </div>
           </div>
         </div>
@@ -398,14 +525,14 @@ export function PlaylistView() {
             )
           ) : (
             <>
-              {isFiltering && (loadingMoreTracks || activePlaylistHasMore) && (
+              {needsAllTracks && (loadingMoreTracks || activePlaylistHasMore) && (
                 <div
                   className="px-3 pb-2 flex items-center gap-2 text-[11.5px]"
                   style={{ color: 'var(--text-muted)' }}
                 >
                   <Loader2 className="w-3 h-3 animate-spin shrink-0" />
                   <span className="tabular-nums">
-                    正在补齐全部曲目以完整匹配（已加载 {activeTracks.length}
+                    正在补齐全部曲目以完整{isFiltering ? '匹配' : '排序'}（已加载 {activeTracks.length}
                     {activePlaylist.trackCount > 0 ? ` / ${activePlaylist.trackCount}` : ''} 首）…
                   </span>
                 </div>
@@ -416,12 +543,15 @@ export function PlaylistView() {
                 scrollContainerRef={scrollRef}
                 currentTrackUid={currentTrackUid}
                 isPlaying={isPlaying}
+                likedIdSet={likedIdSet}
                 onPlayTrack={handlePlayRow}
                 onEnqueueTrack={handleEnqueueRow}
-                onEndReached={isFiltering ? undefined : handleEndReached}
+                onToggleLike={handleToggleLike}
+                onTrackContextMenu={handleTrackContextMenu}
+                onEndReached={needsAllTracks ? undefined : handleEndReached}
               />
 
-              {!isFiltering && activePlaylistHasMore && (
+              {!needsAllTracks && activePlaylistHasMore && (
                 <div className="py-5 flex justify-center">
                   <button
                     type="button"

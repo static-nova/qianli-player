@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, type MouseEvent } from 'react';
 import { ArrowUpRight, Link2, Loader2, Music2, Play, Plus, Search, X } from 'lucide-react';
 import type { UnifiedTrack } from '@shared/types';
 import { detectShareTarget } from '@shared/share-url';
 import { useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
+import { openTrackContextMenu } from './TrackContextMenu';
 import { VirtualTrackList } from './VirtualTrackList';
 
 interface SearchViewProps {
@@ -18,6 +19,8 @@ export function SearchView({ focusSeq }: SearchViewProps) {
   const searchResults = useLibraryStore((s) => s.searchResults);
   const searching = useLibraryStore((s) => s.searching);
   const resolvedShare = useLibraryStore((s) => s.resolvedShare);
+  const likedIds = useLibraryStore((s) => s.likedIds.netease);
+  const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
   const setSearchKeyword = useLibraryStore((s) => s.setSearchKeyword);
   const executeSearch = useLibraryStore((s) => s.executeSearch);
   const clearResolvedShare = useLibraryStore((s) => s.clearResolvedShare);
@@ -31,6 +34,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
   const addToQueue = usePlayerStore((s) => s.addToQueue);
 
   const detectedShare = useMemo(() => detectShareTarget(searchKeyword), [searchKeyword]);
+  const likedIdSet = useMemo(() => new Set(likedIds), [likedIds]);
   const shareTrack = resolvedShare?.track ?? null;
   const sharePlaylist = resolvedShare?.playlist ?? null;
 
@@ -56,6 +60,25 @@ export function SearchView({ focusSeq }: SearchViewProps) {
       addToQueue(track);
     },
     [addToQueue]
+  );
+
+  const handleToggleLike = useCallback(
+    (track: UnifiedTrack) => {
+      void toggleLikeTrack(track);
+    },
+    [toggleLikeTrack]
+  );
+
+  const handleTrackContextMenu = useCallback(
+    (track: UnifiedTrack, e: MouseEvent<HTMLDivElement>) => {
+      openTrackContextMenu({
+        track,
+        x: e.clientX,
+        y: e.clientY,
+        onPlay: handlePlayRow
+      });
+    },
+    [handlePlayRow]
   );
 
   return (
@@ -165,6 +188,16 @@ export function SearchView({ focusSeq }: SearchViewProps) {
           {/* 已解析的分享直达卡片 */}
           {(shareTrack || sharePlaylist) && (
             <div
+              onContextMenu={(e) => {
+                if (!shareTrack) return;
+                e.preventDefault();
+                openTrackContextMenu({
+                  track: shareTrack,
+                  x: e.clientX,
+                  y: e.clientY,
+                  onPlay: handlePlayRow
+                });
+              }}
               className="p-4 rounded-2xl flex items-center justify-between gap-4 animate-fade-soft"
               style={{
                 background: 'var(--surface-2)',
@@ -311,8 +344,11 @@ export function SearchView({ focusSeq }: SearchViewProps) {
               scrollContainerRef={scrollRef}
               currentTrackUid={currentTrackUid}
               isPlaying={isPlaying}
+              likedIdSet={likedIdSet}
               onPlayTrack={handlePlayRow}
               onEnqueueTrack={handleEnqueueRow}
+              onToggleLike={handleToggleLike}
+              onTrackContextMenu={handleTrackContextMenu}
             />
           ) : !searchKeyword.trim() ? (
             <div className="py-16 text-center space-y-2">

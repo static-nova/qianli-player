@@ -41,6 +41,7 @@ export interface AppSettings {
   closeAction: CloseAction;
   launchAtLogin: boolean;
   startMinimizedToTray: boolean;
+  globalMediaShortcuts: boolean;
   audioFade: boolean;
   smartTransition: boolean;
   smartTransitionDuration: SmartTransitionDuration;
@@ -60,6 +61,7 @@ export interface SystemSettingsPayload {
   closeAction: CloseAction;
   launchAtLogin: boolean;
   startMinimizedToTray: boolean;
+  globalMediaShortcuts: boolean;
 }
 
 export interface SystemSettingsResult {

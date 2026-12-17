@@ -16,6 +16,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   closeAction: 'tray',
   launchAtLogin: false,
   startMinimizedToTray: false,
+  globalMediaShortcuts: false,
   audioFade: true,
   smartTransition: true,
   smartTransitionDuration: 0,
@@ -88,6 +89,10 @@ export function sanitizeAppSettings(raw: unknown, fallbackTheme: ThemeMode = 'da
       typeof obj.startMinimizedToTray === 'boolean'
         ? obj.startMinimizedToTray
         : DEFAULT_APP_SETTINGS.startMinimizedToTray,
+    globalMediaShortcuts:
+      typeof obj.globalMediaShortcuts === 'boolean'
+        ? obj.globalMediaShortcuts
+        : DEFAULT_APP_SETTINGS.globalMediaShortcuts,
     audioFade: typeof obj.audioFade === 'boolean' ? obj.audioFade : DEFAULT_APP_SETTINGS.audioFade,
     smartTransition:
       typeof obj.smartTransition === 'boolean'

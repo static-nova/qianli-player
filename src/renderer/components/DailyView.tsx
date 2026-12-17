@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { CalendarDays, Loader2, Play, RefreshCw, Shuffle } from 'lucide-react';
 import type { UnifiedTrack } from '@shared/types';
 import { useAuthStore } from '@renderer/stores/auth-store';
 import { useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
+import { openTrackContextMenu } from './TrackContextMenu';
 import { VirtualTrackList } from './VirtualTrackList';
 
 function shuffleCopy(tracks: UnifiedTrack[]): UnifiedTrack[] {
@@ -26,6 +27,8 @@ export function DailyView() {
   const neteaseLoggedIn = useAuthStore((s) => s.statuses.netease.loggedIn);
   const homeDiscover = useLibraryStore((s) => s.homeDiscover);
   const loadingHome = useLibraryStore((s) => s.loadingHome);
+  const likedIds = useLibraryStore((s) => s.likedIds.netease);
+  const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
   const fetchHomeDiscover = useLibraryStore((s) => s.fetchHomeDiscover);
 
   const currentTrackUid = usePlayerStore((s) =>
@@ -40,6 +43,7 @@ export function DailyView() {
 
   const tracks = homeDiscover?.dailyTracks ?? [];
   const playableTracks = useMemo(() => tracks.filter((t) => t.playable), [tracks]);
+  const likedIdSet = useMemo(() => new Set(likedIds), [likedIds]);
 
   const [todayLabel, setTodayLabel] = useState(getTodayLabel);
   useEffect(() => {
@@ -78,6 +82,25 @@ export function DailyView() {
       addToQueue(track);
     },
     [addToQueue]
+  );
+
+  const handleToggleLike = useCallback(
+    (track: UnifiedTrack) => {
+      void toggleLikeTrack(track);
+    },
+    [toggleLikeTrack]
+  );
+
+  const handleTrackContextMenu = useCallback(
+    (track: UnifiedTrack, e: MouseEvent<HTMLDivElement>) => {
+      openTrackContextMenu({
+        track,
+        x: e.clientX,
+        y: e.clientY,
+        onPlay: handlePlayRow
+      });
+    },
+    [handlePlayRow]
   );
 
   return (
@@ -215,8 +238,11 @@ export function DailyView() {
               scrollContainerRef={scrollRef}
               currentTrackUid={currentTrackUid}
               isPlaying={isPlaying}
+              likedIdSet={likedIdSet}
               onPlayTrack={handlePlayRow}
               onEnqueueTrack={handleEnqueueRow}
+              onToggleLike={handleToggleLike}
+              onTrackContextMenu={handleTrackContextMenu}
             />
           )}
         </div>

@@ -144,13 +144,15 @@ export function assertSystemSettingsPayload(value: unknown): SystemSettingsPaylo
   }
   const launchAtLogin = assertBoolean(obj.launchAtLogin, 'launchAtLogin');
   const startMinimizedToTray = assertBoolean(obj.startMinimizedToTray, 'startMinimizedToTray');
+  const globalMediaShortcuts = assertBoolean(obj.globalMediaShortcuts, 'globalMediaShortcuts');
 
   return {
     themePreference: themePreference as ThemePreference,
     windowMaterial: windowMaterial as WindowMaterial,
     closeAction: closeAction as CloseAction,
     launchAtLogin,
-    startMinimizedToTray
+    startMinimizedToTray,
+    globalMediaShortcuts
   };
 }
 

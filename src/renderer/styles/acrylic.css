@@ -71,6 +71,15 @@ body,
   --ripple-color-accent: rgba(16, 19, 27, 0.18);
   --shadow-dock: 0 18px 48px rgba(0, 0, 0, 0.38);
   --queue-scrim-bg: rgba(6, 8, 14, 0.24);
+  --settings-modal-bg: linear-gradient(155deg, rgba(24, 29, 43, 0.88) 0%, rgba(16, 20, 31, 0.92) 100%);
+  --settings-rail-bg: rgba(255, 255, 255, 0.032);
+  --settings-card-bg: rgba(255, 255, 255, 0.048);
+  --settings-card-hover: rgba(255, 255, 255, 0.082);
+  --settings-border-strong: rgba(255, 255, 255, 0.22);
+  --settings-accent: #38bdf8;
+  --settings-accent-soft: rgba(56, 189, 248, 0.15);
+  --settings-accent-border: rgba(56, 189, 248, 0.32);
+  --settings-stage-bg: radial-gradient(circle at 25% 30%, rgba(56, 189, 248, 0.22), rgba(99, 102, 241, 0.18) 55%, rgba(12, 16, 26, 0.82) 100%);
 }
 
 [data-theme="light"] {
@@ -115,6 +124,15 @@ body,
   --ripple-color-accent: rgba(255, 255, 255, 0.32);
   --shadow-dock: 0 14px 40px rgba(15, 23, 42, 0.10);
   --queue-scrim-bg: rgba(15, 23, 42, 0.08);
+  --settings-modal-bg: linear-gradient(155deg, rgba(255, 255, 255, 0.90) 0%, rgba(246, 249, 254, 0.93) 100%);
+  --settings-rail-bg: rgba(15, 23, 42, 0.028);
+  --settings-card-bg: rgba(255, 255, 255, 0.62);
+  --settings-card-hover: rgba(255, 255, 255, 0.86);
+  --settings-border-strong: rgba(15, 23, 42, 0.22);
+  --settings-accent: #0284c7;
+  --settings-accent-soft: rgba(14, 165, 233, 0.12);
+  --settings-accent-border: rgba(14, 165, 233, 0.30);
+  --settings-stage-bg: radial-gradient(circle at 25% 30%, rgba(56, 189, 248, 0.18), rgba(129, 140, 248, 0.14) 55%, rgba(240, 246, 254, 0.90) 100%);
 }
 
 /* 窗口材质差异化叠色：Mica / Tabbed 更通透以透出系统桌面采样，Solid 使用高质感不透明底色 */
@@ -131,11 +149,13 @@ body,
 [data-theme="dark"][data-material="solid"] {
   --win-bg: #10131b;
   --modal-bg: #181c27;
+  --settings-modal-bg: #151924;
 }
 
 [data-theme="light"][data-material="solid"] {
   --win-bg: #f4f7fb;
   --modal-bg: #ffffff;
+  --settings-modal-bg: #f8fafd;
 }
 
 .app-drag {
@@ -407,6 +427,220 @@ body,
   transition:
     transform 340ms var(--ease-apple-sheet),
     opacity 260ms var(--ease-apple-sheet);
+}
+
+/* 设置工作台：随主窗口从最小窗 (960×640) 至全屏 (1920×1080+) 同步自适应放大 */
+.qianli-settings-panel {
+  width: clamp(680px, 76vw, 1340px);
+  max-width: calc(100vw - 32px);
+  height: clamp(510px, 84vh, 900px);
+  max-height: calc(100vh - 32px);
+  border-radius: clamp(22px, 1.8vw, 30px);
+  background: var(--settings-modal-bg);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-dock), inset 0 1px 0 var(--dock-specular);
+  container-type: inline-size;
+  container-name: settingspanel;
+}
+
+.qianli-settings-rail {
+  width: 176px;
+  padding: 16px 12px;
+  background: var(--settings-rail-bg);
+  border-right: 1px solid var(--divider);
+  transition: width 240ms var(--ease-apple-sheet), padding 240ms ease;
+}
+
+.qianli-settings-rail-desc {
+  display: none;
+}
+
+.qianli-settings-header {
+  padding: 18px 24px 14px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.qianli-settings-title {
+  font-size: 18px;
+}
+
+.qianli-settings-subtitle {
+  font-size: 12px;
+}
+
+.qianli-settings-body {
+  padding: 18px 24px 28px;
+  gap: 16px;
+}
+
+.qianli-settings-card {
+  background: var(--settings-card-bg);
+  border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 1px 0 var(--dock-specular);
+  border-radius: 18px;
+  padding: 16px 18px;
+}
+
+.qianli-settings-row-title {
+  font-size: 13px;
+}
+
+.qianli-settings-row-desc {
+  font-size: 11.5px;
+}
+
+.qianli-settings-section-label {
+  font-size: 12px;
+}
+
+.qianli-settings-theme-preview {
+  height: 58px;
+}
+
+.qianli-settings-material-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.qianli-settings-quality-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.qianli-settings-quality-desc {
+  display: none;
+}
+
+.qianli-settings-two-col {
+  grid-template-columns: 1fr;
+}
+
+.qianli-settings-switch {
+  width: 42px;
+  height: 24px;
+}
+
+.qianli-settings-switch .qianli-switch-thumb {
+  width: 18px;
+  height: 18px;
+  transform: translateX(2px);
+}
+
+.qianli-settings-switch[aria-checked="true"] .qianli-switch-thumb {
+  transform: translateX(20px);
+}
+
+/* 标准窗口放大态（面板宽 >= 820px） */
+@container settingspanel (min-width: 820px) {
+  .qianli-settings-rail {
+    width: 204px;
+    padding: 20px 14px;
+  }
+
+  .qianli-settings-header {
+    padding: 22px 28px 16px;
+  }
+
+  .qianli-settings-title {
+    font-size: 20px;
+  }
+
+  .qianli-settings-body {
+    padding: 20px 28px 32px;
+    gap: 18px;
+  }
+
+  .qianli-settings-card {
+    border-radius: 20px;
+    padding: 18px 22px;
+  }
+
+  .qianli-settings-theme-preview {
+    height: 70px;
+  }
+
+  .qianli-settings-row-title {
+    font-size: 13.5px;
+  }
+
+  .qianli-settings-row-desc {
+    font-size: 12px;
+  }
+}
+
+/* 全屏 / 大屏展开态（面板宽 >= 1060px） */
+@container settingspanel (min-width: 1060px) {
+  .qianli-settings-rail {
+    width: 256px;
+    padding: 26px 18px;
+  }
+
+  .qianli-settings-rail-desc {
+    display: block;
+  }
+
+  .qianli-settings-header {
+    padding: 28px 36px 20px;
+  }
+
+  .qianli-settings-title {
+    font-size: 24px;
+  }
+
+  .qianli-settings-subtitle {
+    font-size: 13px;
+  }
+
+  .qianli-settings-body {
+    padding: 24px 36px 40px;
+    gap: 22px;
+  }
+
+  .qianli-settings-card {
+    border-radius: 22px;
+    padding: 22px 26px;
+  }
+
+  .qianli-settings-row-title {
+    font-size: 14.5px;
+  }
+
+  .qianli-settings-row-desc {
+    font-size: 12.5px;
+  }
+
+  .qianli-settings-section-label {
+    font-size: 13px;
+  }
+
+  .qianli-settings-theme-preview {
+    height: 92px;
+  }
+
+  .qianli-settings-material-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .qianli-settings-quality-desc {
+    display: block;
+  }
+
+  .qianli-settings-two-col {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .qianli-settings-switch {
+    width: 48px;
+    height: 26px;
+  }
+
+  .qianli-settings-switch .qianli-switch-thumb {
+    width: 20px;
+    height: 20px;
+    transform: translateX(2px);
+  }
+
+  .qianli-settings-switch[aria-checked="true"] .qianli-switch-thumb {
+    transform: translateX(24px);
+  }
 }
 
 /* 悬浮底栏：与侧边栏同频滑移，展开沉浸歌词时顺滑下沉退让，收起时微错峰轻盈回弹 */
@@ -1127,6 +1361,7 @@ body,
   .qianli-modal-backdrop[data-state="open"],
   .qianli-modal-panel,
   .qianli-modal-panel[data-state="open"],
+  .qianli-settings-rail,
   .qianli-window-shell {
     transition-duration: 0.01ms !important;
     transition-delay: 0ms !important;

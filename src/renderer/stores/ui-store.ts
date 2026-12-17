@@ -149,7 +149,8 @@ export const useUiStore = create<UiStore>((set, get) => ({
       prev.windowMaterial !== next.windowMaterial ||
       prev.closeAction !== next.closeAction ||
       prev.launchAtLogin !== next.launchAtLogin ||
-      prev.startMinimizedToTray !== next.startMinimizedToTray;
+      prev.startMinimizedToTray !== next.startMinimizedToTray ||
+      prev.globalMediaShortcuts !== next.globalMediaShortcuts;
 
     if (systemChanged && typeof window !== 'undefined' && window.qianliAPI?.applySystemSettings) {
       void window.qianliAPI
@@ -158,7 +159,8 @@ export const useUiStore = create<UiStore>((set, get) => ({
           windowMaterial: next.windowMaterial,
           closeAction: next.closeAction,
           launchAtLogin: next.launchAtLogin,
-          startMinimizedToTray: next.startMinimizedToTray
+          startMinimizedToTray: next.startMinimizedToTray,
+          globalMediaShortcuts: next.globalMediaShortcuts
         })
         .then((res) => {
           if (res?.ok && res.data && get().settings.themePreference === next.themePreference) {
@@ -184,7 +186,8 @@ export const useUiStore = create<UiStore>((set, get) => ({
           windowMaterial: clean.windowMaterial,
           closeAction: clean.closeAction,
           launchAtLogin: clean.launchAtLogin,
-          startMinimizedToTray: clean.startMinimizedToTray
+          startMinimizedToTray: clean.startMinimizedToTray,
+          globalMediaShortcuts: clean.globalMediaShortcuts
         })
         .then((res) => {
           if (res?.ok && res.data && get().settings.themePreference === clean.themePreference) {

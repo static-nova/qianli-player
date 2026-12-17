@@ -16,7 +16,11 @@ import {
   prepareAnimatedWindowClose,
   revealWindow
 } from './window/main-window';
-import { setupTrayAndShortcuts, updateTrayState } from './window/tray-and-shortcuts';
+import {
+  setupTrayAndShortcuts,
+  syncGlobalMediaShortcuts,
+  updateTrayState
+} from './window/tray-and-shortcuts';
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -184,6 +188,7 @@ if (!gotLock) {
           runtimeCloseAction = payload.closeAction;
           runtimeThemePreference = payload.themePreference;
           runtimeWindowMaterial = payload.windowMaterial;
+          syncGlobalMediaShortcuts(payload.globalMediaShortcuts, () => mainWindow);
         },
         onTrayStateUpdated: (payload) => {
           updateTrayState(tray, payload);
@@ -197,6 +202,7 @@ if (!gotLock) {
           isQuitting = true;
         }
       );
+      syncGlobalMediaShortcuts(initialSettings.globalMediaShortcuts, () => mainWindow);
 
       const startHidden = Boolean(
         tray &&

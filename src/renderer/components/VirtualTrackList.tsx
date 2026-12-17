@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
 import type { UnifiedTrack } from '@shared/types';
+import { openTrackContextMenu } from './TrackContextMenu';
 import { TrackRow } from './TrackRow';
 
 const DEFAULT_ROW_PITCH = 54; // 52px 行高 + 2px 间距
@@ -11,8 +12,12 @@ interface VirtualTrackListProps {
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
   currentTrackUid: string | null;
   isPlaying: boolean;
+  likedIdSet?: ReadonlySet<string>;
   onPlayTrack: (track: UnifiedTrack) => void;
   onEnqueueTrack: (track: UnifiedTrack) => void;
+  onToggleLike?: (track: UnifiedTrack) => void;
+  onCollectTrack?: (track: UnifiedTrack, e: MouseEvent<HTMLButtonElement>) => void;
+  onTrackContextMenu?: (track: UnifiedTrack, e: MouseEvent<HTMLDivElement>) => void;
   rowPitch?: number;
   overscan?: number;
   onEndReached?: () => void;
@@ -23,8 +28,12 @@ export function VirtualTrackList({
   scrollContainerRef,
   currentTrackUid,
   isPlaying,
+  likedIdSet,
   onPlayTrack,
   onEnqueueTrack,
+  onToggleLike,
+  onCollectTrack,
+  onTrackContextMenu,
   rowPitch = DEFAULT_ROW_PITCH,
   overscan = DEFAULT_OVERSCAN,
   onEndReached
@@ -32,6 +41,24 @@ export function VirtualTrackList({
   const listRef = useRef<HTMLDivElement | null>(null);
   const onEndReachedRef = useRef(onEndReached);
   onEndReachedRef.current = onEndReached;
+
+  const handleDefaultCollect = useCallback(
+    (track: UnifiedTrack, e: MouseEvent<HTMLButtonElement>) => {
+      if (onCollectTrack) {
+        onCollectTrack(track, e);
+        return;
+      }
+      const rect = e.currentTarget.getBoundingClientRect();
+      openTrackContextMenu({
+        track,
+        x: Math.max(8, rect.right - 236),
+        y: rect.bottom + 6,
+        mode: 'collect',
+        onPlay: onPlayTrack
+      });
+    },
+    [onCollectTrack, onPlayTrack]
+  );
 
   const shouldVirtualize = tracks.length > VIRTUALIZE_THRESHOLD;
   const [range, setRange] = useState<{ start: number; end: number }>({
@@ -110,8 +137,12 @@ export function VirtualTrackList({
             index={idx}
             isCurrent={currentTrackUid === track.uid}
             isPlaying={isPlaying}
+            isLiked={likedIdSet?.has(track.id) ?? false}
             onPlay={onPlayTrack}
             onEnqueue={onEnqueueTrack}
+            onToggleLike={onToggleLike}
+            onCollect={handleDefaultCollect}
+            onContextMenu={onTrackContextMenu}
           />
         ))}
       </div>
@@ -141,8 +172,12 @@ export function VirtualTrackList({
               index={idx}
               isCurrent={currentTrackUid === track.uid}
               isPlaying={isPlaying}
+              isLiked={likedIdSet?.has(track.id) ?? false}
               onPlay={onPlayTrack}
               onEnqueue={onEnqueueTrack}
+              onToggleLike={onToggleLike}
+              onCollect={handleDefaultCollect}
+              onContextMenu={onTrackContextMenu}
             />
           );
         })}

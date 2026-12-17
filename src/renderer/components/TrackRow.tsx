@@ -1,5 +1,5 @@
-import { memo, useState } from 'react';
-import { Music2, Play, Plus } from 'lucide-react';
+import { memo, useState, type MouseEvent } from 'react';
+import { FolderPlus, Heart, Music2, Play, Plus } from 'lucide-react';
 import type { UnifiedTrack } from '@shared/types';
 
 interface TrackRowProps {
@@ -7,8 +7,12 @@ interface TrackRowProps {
   index: number;
   isCurrent: boolean;
   isPlaying: boolean;
+  isLiked?: boolean;
   onPlay: (track: UnifiedTrack) => void;
   onEnqueue: (track: UnifiedTrack) => void;
+  onToggleLike?: (track: UnifiedTrack) => void;
+  onCollect?: (track: UnifiedTrack, e: MouseEvent<HTMLButtonElement>) => void;
+  onContextMenu?: (track: UnifiedTrack, e: MouseEvent<HTMLDivElement>) => void;
 }
 
 function formatDuration(ms: number): string {
@@ -24,8 +28,12 @@ export const TrackRow = memo(function TrackRow({
   index,
   isCurrent,
   isPlaying,
+  isLiked = false,
   onPlay,
-  onEnqueue
+  onEnqueue,
+  onToggleLike,
+  onCollect,
+  onContextMenu
 }: TrackRowProps) {
   const [brokenCoverUrl, setBrokenCoverUrl] = useState<string | null>(null);
   const showCover = Boolean(track.coverUrl) && brokenCoverUrl !== track.coverUrl;
@@ -36,6 +44,11 @@ export const TrackRow = memo(function TrackRow({
       tabIndex={0}
       data-current={isCurrent ? 'true' : 'false'}
       onClick={() => onPlay(track)}
+      onContextMenu={(e) => {
+        if (!onContextMenu) return;
+        e.preventDefault();
+        onContextMenu(track, e);
+      }}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') {
@@ -141,20 +154,60 @@ export const TrackRow = memo(function TrackRow({
         </div>
       </div>
 
-      {/* 悬浮加入队列按钮 */}
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          onEnqueue(track);
-        }}
-        title="加入播放队列"
-        aria-label={`将 ${track.title} 加入播放队列`}
-        className="qianli-press-icon qianli-ripple w-7 h-7 rounded-lg flex items-center justify-center opacity-0 group-hover:opacity-100 acrylic-hover shrink-0 cursor-pointer"
-        style={{ color: 'var(--text-secondary)' }}
-      >
-        <Plus className="w-3.5 h-3.5" />
-      </button>
+      {/* 行内操作区：红心喜欢、收藏到歌单、加入播放队列 */}
+      <div className="flex items-center gap-0.5 shrink-0">
+        {onToggleLike && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleLike(track);
+            }}
+            title={isLiked ? '取消喜欢' : '喜欢'}
+            aria-label={isLiked ? `取消喜欢 ${track.title}` : `喜欢 ${track.title}`}
+            aria-pressed={isLiked}
+            className={`qianli-press-icon qianli-ripple w-7 h-7 rounded-lg flex items-center justify-center acrylic-hover shrink-0 cursor-pointer transition-opacity ${
+              isLiked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+            }`}
+            style={{ color: isLiked ? 'var(--badge-netease-text)' : 'var(--text-secondary)' }}
+          >
+            <Heart
+              className={`w-3.5 h-3.5 ${isLiked ? 'fill-current qianli-heart-pop' : ''}`}
+              strokeWidth={1.85}
+            />
+          </button>
+        )}
+
+        {onCollect && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onCollect(track, e);
+            }}
+            title="收藏到歌单"
+            aria-label={`将 ${track.title} 收藏到歌单`}
+            className="qianli-press-icon qianli-ripple w-7 h-7 rounded-lg flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 acrylic-hover shrink-0 cursor-pointer transition-opacity"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            <FolderPlus className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onEnqueue(track);
+          }}
+          title="加入播放队列"
+          aria-label={`将 ${track.title} 加入播放队列`}
+          className="qianli-press-icon qianli-ripple w-7 h-7 rounded-lg flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 acrylic-hover shrink-0 cursor-pointer transition-opacity"
+          style={{ color: 'var(--text-secondary)' }}
+        >
+          <Plus className="w-3.5 h-3.5" />
+        </button>
+      </div>
 
       {/* 时长 */}
       <span

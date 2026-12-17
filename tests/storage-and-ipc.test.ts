@@ -10,6 +10,7 @@ const electronMock = vi.hoisted(() => {
   let encryptionAvailable = true;
   const invokeHandlers = new Map<string, (...args: unknown[]) => unknown>();
   const syncListeners = new Map<string, (...args: unknown[]) => unknown>();
+  const registeredShortcuts = new Map<string, () => void>();
   let themeSource = 'dark';
   let shouldUseDarkColors = true;
 
@@ -22,6 +23,7 @@ const electronMock = vi.hoisted(() => {
     },
     invokeHandlers,
     syncListeners,
+    registeredShortcuts,
     get themeSource() {
       return themeSource;
     },
@@ -32,11 +34,16 @@ const electronMock = vi.hoisted(() => {
       encryptionAvailable = true;
       invokeHandlers.clear();
       syncListeners.clear();
+      registeredShortcuts.clear();
       themeSource = 'dark';
       shouldUseDarkColors = true;
       electronMock.app.setLoginItemSettings.mockClear();
       electronMock.app.quit.mockClear();
       electronMock.Menu.buildFromTemplate.mockClear();
+      electronMock.globalShortcut.register.mockClear();
+      electronMock.globalShortcut.unregister.mockClear();
+      electronMock.globalShortcut.unregisterAll.mockClear();
+      electronMock.globalShortcut.isRegistered.mockClear();
     },
     app: {
       isPackaged: false,
@@ -90,6 +97,19 @@ const electronMock = vi.hoisted(() => {
     Menu: {
       buildFromTemplate: vi.fn((template: unknown[]) => ({ template }))
     },
+    globalShortcut: {
+      register: vi.fn((accelerator: string, cb: () => void) => {
+        registeredShortcuts.set(accelerator, cb);
+        return true;
+      }),
+      unregister: vi.fn((accelerator: string) => {
+        registeredShortcuts.delete(accelerator);
+      }),
+      unregisterAll: vi.fn(() => {
+        registeredShortcuts.clear();
+      }),
+      isRegistered: vi.fn((accelerator: string) => registeredShortcuts.has(accelerator))
+    },
     Tray: vi.fn(),
     BrowserWindow: vi.fn()
   };
@@ -104,6 +124,7 @@ vi.mock('electron', () => ({
   shell: electronMock.shell,
   dialog: electronMock.dialog,
   Menu: electronMock.Menu,
+  globalShortcut: electronMock.globalShortcut,
   Tray: electronMock.Tray,
   BrowserWindow: electronMock.BrowserWindow
 }));
@@ -124,7 +145,11 @@ import {
   assertThemeMode,
   registerIpcHandlers
 } from '@main/ipc/register-handlers';
-import { setupTrayAndShortcuts, updateTrayState } from '@main/window/tray-and-shortcuts';
+import {
+  setupTrayAndShortcuts,
+  syncGlobalMediaShortcuts,
+  updateTrayState
+} from '@main/window/tray-and-shortcuts';
 
 describe('CredentialStore', () => {
   let tmpDir: string;
@@ -312,10 +337,12 @@ describe('StateStore & Sanitization', () => {
         lyricAlign: 'center',
         smartTransition: false,
         smartTransitionDuration: 8,
-        skipPreviewTracks: true
+        skipPreviewTracks: true,
+        globalMediaShortcuts: true
       },
       'light'
     );
+    expect(DEFAULT_APP_SETTINGS.globalMediaShortcuts).toBe(false);
     expect(cleanSettings).toEqual({
       ...DEFAULT_APP_SETTINGS,
       themePreference: 'light',
@@ -325,9 +352,11 @@ describe('StateStore & Sanitization', () => {
       lyricAlign: 'center',
       smartTransition: false,
       smartTransitionDuration: 8,
-      skipPreviewTracks: true
+      skipPreviewTracks: true,
+      globalMediaShortcuts: true
     });
     expect(sanitizeAppSettings({ smartTransitionDuration: 99 }).smartTransitionDuration).toBe(0);
+    expect(sanitizeAppSettings({ globalMediaShortcuts: 'yes' }).globalMediaShortcuts).toBe(false);
 
     const cleaned = sanitizePersistedState({
       theme: 'light',
@@ -520,6 +549,16 @@ describe('IPC Validation & registerIpcHandlers', () => {
 
     // SETTINGS_APPLY_SYSTEM 校验与系统设置应用
     expect(() => assertSystemSettingsPayload({ themePreference: 'bad' })).toThrow(ProviderError);
+    expect(() =>
+      assertSystemSettingsPayload({
+        themePreference: 'dark',
+        windowMaterial: 'acrylic',
+        closeAction: 'tray',
+        launchAtLogin: false,
+        startMinimizedToTray: false,
+        globalMediaShortcuts: 'invalid'
+      })
+    ).toThrow(ProviderError);
     const applySysHandler = electronMock.invokeHandlers.get(IPC_CHANNELS.SETTINGS_APPLY_SYSTEM)!;
     const badSysRes = (await applySysHandler(validEvent, { themePreference: 'bad' })) as { ok: boolean };
     expect(badSysRes.ok).toBe(false);
@@ -530,7 +569,8 @@ describe('IPC Validation & registerIpcHandlers', () => {
       windowMaterial: 'mica',
       closeAction: 'quit',
       launchAtLogin: true,
-      startMinimizedToTray: true
+      startMinimizedToTray: true,
+      globalMediaShortcuts: true
     })) as { ok: boolean; data?: { effectiveTheme: string; launchAtLogin: boolean } };
     expect(goodSysRes.ok).toBe(true);
     expect(goodSysRes.data).toEqual({ effectiveTheme: 'light', launchAtLogin: true });
@@ -541,6 +581,41 @@ describe('IPC Validation & registerIpcHandlers', () => {
         args: expect.arrayContaining(['--hidden'])
       })
     );
+  });
+
+  it('syncs global media shortcuts on demand and guards against registration errors', () => {
+    const mockWebContents = { send: vi.fn() };
+    const mockWindow = {
+      isDestroyed: () => false,
+      webContents: mockWebContents
+    };
+    const getWin = () => mockWindow as unknown as Electron.BrowserWindow;
+
+    syncGlobalMediaShortcuts(true, getWin);
+    expect(electronMock.registeredShortcuts.has('MediaPlayPause')).toBe(true);
+    expect(electronMock.registeredShortcuts.has('MediaNextTrack')).toBe(true);
+    expect(electronMock.registeredShortcuts.has('MediaPreviousTrack')).toBe(true);
+
+    electronMock.registeredShortcuts.get('MediaPlayPause')?.();
+    electronMock.registeredShortcuts.get('MediaNextTrack')?.();
+    electronMock.registeredShortcuts.get('MediaPreviousTrack')?.();
+    expect(mockWebContents.send).toHaveBeenNthCalledWith(1, IPC_CHANNELS.EVENT_MEDIA_ACTION, 'play-pause');
+    expect(mockWebContents.send).toHaveBeenNthCalledWith(2, IPC_CHANNELS.EVENT_MEDIA_ACTION, 'next');
+    expect(mockWebContents.send).toHaveBeenNthCalledWith(3, IPC_CHANNELS.EVENT_MEDIA_ACTION, 'prev');
+
+    // 关闭时仅注销媒体快捷键
+    syncGlobalMediaShortcuts(false, getWin);
+    expect(electronMock.registeredShortcuts.size).toBe(0);
+
+    // 某键注册抛异常时不崩溃且继续尝试注册其他键
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    electronMock.globalShortcut.register.mockImplementationOnce(() => {
+      throw new Error('conflict');
+    });
+    expect(() => syncGlobalMediaShortcuts(true, getWin)).not.toThrow();
+    expect(electronMock.registeredShortcuts.has('MediaNextTrack')).toBe(true);
+    expect(electronMock.registeredShortcuts.has('MediaPreviousTrack')).toBe(true);
+    warnSpy.mockRestore();
   });
 
   it('validates sender & payload for TRAY_UPDATE_STATE and updates dynamic tray tooltip/menu', () => {

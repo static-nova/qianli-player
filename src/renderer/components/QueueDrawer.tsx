@@ -1,12 +1,16 @@
-import { useEffect, useRef } from 'react';
-import { Music2, Trash2, X } from 'lucide-react';
-import type { ProviderId } from '@shared/types';
+import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react';
+import { GripVertical, Music2, Trash2, X } from 'lucide-react';
+import type { ProviderId, UnifiedTrack } from '@shared/types';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useActiveQueue } from '@renderer/stores/use-active-queue';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { usePresence } from '@renderer/utils/use-presence';
+import { closeTrackContextMenu, openTrackContextMenu } from './TrackContextMenu';
 
 const CLOSE_DURATION_MS = 250;
+const QUEUE_ROW_PITCH = 56; // 54px 行高 + 2px 间距
+const QUEUE_OVERSCAN = 8;
+const QUEUE_VIRTUALIZE_THRESHOLD = 40;
 
 const PROVIDER_META: Record<
   ProviderId,
@@ -19,33 +23,363 @@ const PROVIDER_META: Record<
   }
 };
 
+function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '--:--';
+  const totalSec = Math.floor(ms / 1000);
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+}
+
 export function QueueDrawer() {
   const queueOpen = useUiStore((s) => s.queueOpen);
   const setQueueOpen = useUiStore((s) => s.setQueueOpen);
 
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const playIndex = usePlayerStore((s) => s.playIndex);
+  const reorderQueueItem = usePlayerStore((s) => s.reorderQueueItem);
   const removeFromQueue = usePlayerStore((s) => s.removeFromQueue);
   const clearQueue = usePlayerStore((s) => s.clearQueue);
 
-  const { activeProvider, items, currentIndex } = useActiveQueue();
+  const { activeProvider, items, currentTrack, currentIndex } = useActiveQueue();
+  const currentTrackUid = currentTrack?.uid ?? null;
 
   const { rendered, stateAttr } = usePresence(queueOpen, CLOSE_DURATION_MS);
   const listRef = useRef<HTMLDivElement | null>(null);
-  const activeItemRef = useRef<HTMLDivElement | null>(null);
+  const draggingQueueIndexRef = useRef<number | null>(null);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const currentIndexRef = useRef(currentIndex);
+  currentIndexRef.current = currentIndex;
 
+  const [draggingQueueIndex, setDraggingQueueIndex] = useState<number | null>(null);
+  const [dragOver, setDragOver] = useState<{
+    queueIndex: number;
+    position: 'before' | 'after';
+  } | null>(null);
+  const [brokenCovers, setBrokenCovers] = useState<Record<string, boolean>>({});
+
+  const shouldVirtualize = items.length > QUEUE_VIRTUALIZE_THRESHOLD;
+  const [range, setRange] = useState<{ start: number; end: number }>({
+    start: 0,
+    end: Math.min(items.length, 28)
+  });
+
+  const syncVisibleRange = useCallback(() => {
+    const container = listRef.current;
+    if (!container || !shouldVirtualize) return;
+    const vpHeight = container.clientHeight || 480;
+    const scrollTop = Math.max(0, container.scrollTop - 8);
+    const nextStart = Math.max(0, Math.floor(scrollTop / QUEUE_ROW_PITCH) - QUEUE_OVERSCAN);
+    const nextEnd = Math.min(
+      items.length,
+      Math.ceil((scrollTop + vpHeight) / QUEUE_ROW_PITCH) + QUEUE_OVERSCAN
+    );
+    setRange((prev) =>
+      prev.start === nextStart && prev.end === nextEnd ? prev : { start: nextStart, end: nextEnd }
+    );
+  }, [items.length, shouldVirtualize]);
+
+  // 订阅滚动与容器尺寸变化，驱动虚拟化窗口
+  useEffect(() => {
+    if (!rendered) return;
+    const container = listRef.current;
+    if (!container) return;
+
+    let rafId = 0;
+    const schedule = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = 0;
+          syncVisibleRange();
+        });
+      }
+    };
+
+    syncVisibleRange();
+    container.addEventListener('scroll', schedule, { passive: true });
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(schedule);
+      observer.observe(container);
+    }
+
+    return () => {
+      container.removeEventListener('scroll', schedule);
+      observer?.disconnect();
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [rendered, syncVisibleRange]);
+
+  // 仅在抽屉打开或当前播放曲目切换时自动居中定位，避免删除或拖拽排序时跳动滚动条
   useEffect(() => {
     if (!queueOpen || !rendered) return;
     const container = listRef.current;
-    const item = activeItemRef.current;
-    if (!container || !item) return;
-    const targetTop = item.offsetTop - (container.clientHeight - item.clientHeight) / 2;
+    if (!container) return;
+    const targetQueueIndex = currentIndexRef.current;
+    const activeDisplayIdx = itemsRef.current.findIndex((it) => it.queueIndex === targetQueueIndex);
+    if (activeDisplayIdx < 0) return;
+
+    const targetTop =
+      activeDisplayIdx * QUEUE_ROW_PITCH - (container.clientHeight - QUEUE_ROW_PITCH) / 2;
     container.scrollTop = Math.max(0, targetTop);
-  }, [queueOpen, rendered, currentIndex]);
+    syncVisibleRange();
+  }, [queueOpen, rendered, currentTrackUid, syncVisibleRange]);
+
+  const clearDragState = useCallback(() => {
+    draggingQueueIndexRef.current = null;
+    setDraggingQueueIndex(null);
+    setDragOver(null);
+  }, []);
+
+  // 虚拟化列表滚出源节点后兜底监听全局 dragend，防止取消拖拽残留高亮状态
+  useEffect(() => {
+    if (draggingQueueIndex === null) return;
+    window.addEventListener('dragend', clearDragState);
+    return () => window.removeEventListener('dragend', clearDragState);
+  }, [draggingQueueIndex, clearDragState]);
 
   if (!rendered) return null;
 
   const providerMeta = activeProvider ? PROVIDER_META[activeProvider] : null;
+
+  const handleRowDragStart = (queueIndex: number, e: DragEvent<HTMLDivElement>) => {
+    closeTrackContextMenu();
+    draggingQueueIndexRef.current = queueIndex;
+    setDraggingQueueIndex(queueIndex);
+    e.dataTransfer.effectAllowed = 'move';
+    try {
+      e.dataTransfer.setData('text/plain', String(queueIndex));
+    } catch {
+      // 忽略部分环境不支持 setData
+    }
+  };
+
+  const handleRowDragOver = (queueIndex: number, e: DragEvent<HTMLDivElement>) => {
+    const fromIdx = draggingQueueIndexRef.current;
+    if (fromIdx === null) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+
+    // 拖拽贴近抽屉顶部或底部边缘时平滑辅助滚动
+    const container = listRef.current;
+    if (container) {
+      const cRect = container.getBoundingClientRect();
+      if (e.clientY - cRect.top < 36) {
+        container.scrollTop = Math.max(0, container.scrollTop - 10);
+      } else if (cRect.bottom - e.clientY < 36) {
+        container.scrollTop += 10;
+      }
+    }
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const position: 'before' | 'after' = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+    setDragOver((prev) =>
+      prev && prev.queueIndex === queueIndex && prev.position === position
+        ? prev
+        : { queueIndex, position }
+    );
+  };
+
+  const handleRowDrop = (targetQueueIndex: number, e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const rawFrom = draggingQueueIndexRef.current;
+    const fallbackFrom = Number(e.dataTransfer.getData('text/plain'));
+    const fromIdx = rawFrom !== null ? rawFrom : Number.isInteger(fallbackFrom) ? fallbackFrom : null;
+    if (fromIdx === null) {
+      clearDragState();
+      return;
+    }
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const position: 'before' | 'after' = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+    const rawInsert = position === 'after' ? targetQueueIndex + 1 : targetQueueIndex;
+    const toIdx = fromIdx < rawInsert ? rawInsert - 1 : rawInsert;
+    if (toIdx !== fromIdx) {
+      reorderQueueItem(fromIdx, toIdx);
+    }
+    clearDragState();
+  };
+
+  const handleRowContextMenu = (
+    track: UnifiedTrack,
+    queueIndex: number,
+    e: MouseEvent<HTMLDivElement>
+  ) => {
+    e.preventDefault();
+    openTrackContextMenu({
+      track,
+      x: e.clientX,
+      y: e.clientY,
+      onPlay: () => void playIndex(queueIndex),
+      onRemoveFromQueue: (t) => removeFromQueue(t.uid)
+    });
+  };
+
+  const renderRow = (track: UnifiedTrack, queueIndex: number, displayIdx: number) => {
+    const isCurrent = queueIndex === currentIndex;
+    const isDragging = draggingQueueIndex === queueIndex;
+    const showTopIndicator =
+      dragOver !== null &&
+      dragOver.queueIndex === queueIndex &&
+      dragOver.position === 'before' &&
+      draggingQueueIndex !== queueIndex;
+    const showBottomIndicator =
+      dragOver !== null &&
+      dragOver.queueIndex === queueIndex &&
+      dragOver.position === 'after' &&
+      draggingQueueIndex !== queueIndex;
+    const showCover = Boolean(track.coverUrl) && !brokenCovers[track.uid];
+
+    return (
+      <div
+        key={track.uid}
+        role="button"
+        tabIndex={0}
+        draggable
+        data-current={isCurrent ? 'true' : 'false'}
+        onClick={() => void playIndex(queueIndex)}
+        onContextMenu={(e) => handleRowContextMenu(track, queueIndex, e)}
+        onDragStart={(e) => handleRowDragStart(queueIndex, e)}
+        onDragOver={(e) => handleRowDragOver(queueIndex, e)}
+        onDrop={(e) => handleRowDrop(queueIndex, e)}
+        onDragEnd={clearDragState}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            void playIndex(queueIndex);
+          }
+        }}
+        className={`qianli-press-row qianli-ripple group relative h-[54px] px-2 rounded-xl flex items-center gap-2 cursor-pointer transition-opacity ${
+          isDragging ? 'opacity-45' : ''
+        }`}
+      >
+        {showTopIndicator && (
+          <div
+            className="pointer-events-none absolute inset-x-2 top-0 h-[2px] rounded-full z-10"
+            style={{ background: 'var(--text-primary)' }}
+          />
+        )}
+        {showBottomIndicator && (
+          <div
+            className="pointer-events-none absolute inset-x-2 bottom-0 h-[2px] rounded-full z-10"
+            style={{ background: 'var(--text-primary)' }}
+          />
+        )}
+
+        {/* 拖拽手柄 */}
+        <span
+          title="拖拽调整播放顺序"
+          aria-hidden="true"
+          className="w-3.5 shrink-0 flex items-center justify-center opacity-30 group-hover:opacity-80 cursor-grab active:cursor-grabbing transition-opacity"
+          style={{ color: 'var(--text-muted)' }}
+        >
+          <GripVertical className="w-3.5 h-3.5" />
+        </span>
+
+        {/* 序号 / 播放动效 */}
+        <div className="w-5 shrink-0 flex items-center justify-center">
+          {isCurrent && isPlaying ? (
+            <div className="flex items-end gap-[2px] h-3">
+              <span
+                className="w-[2px] h-full rounded-full eq-bar-1"
+                style={{ background: 'var(--badge-netease-text)' }}
+              />
+              <span
+                className="w-[2px] h-full rounded-full eq-bar-2"
+                style={{ background: 'var(--badge-netease-text)' }}
+              />
+              <span
+                className="w-[2px] h-full rounded-full eq-bar-3"
+                style={{ background: 'var(--badge-netease-text)' }}
+              />
+            </div>
+          ) : (
+            <span
+              className="text-[11px] tabular-nums"
+              style={{ color: isCurrent ? 'var(--text-primary)' : 'var(--text-muted)' }}
+            >
+              {displayIdx + 1}
+            </span>
+          )}
+        </div>
+
+        {/* 封面缩略图 */}
+        <div
+          className="w-8 h-8 rounded-lg overflow-hidden shrink-0 flex items-center justify-center"
+          style={{ background: 'var(--surface-1)' }}
+        >
+          {showCover ? (
+            <img
+              src={track.coverUrl}
+              alt=""
+              loading="lazy"
+              draggable={false}
+              onError={() =>
+                setBrokenCovers((prev) => (prev[track.uid] ? prev : { ...prev, [track.uid]: true }))
+              }
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <Music2 className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
+          )}
+        </div>
+
+        {/* 曲名与歌手 */}
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span
+              className="text-[12.5px] font-medium truncate"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              {track.title}
+            </span>
+            {track.isPreviewOnly && (
+              <span
+                className="text-[9.5px] px-1 py-[1px] rounded font-medium shrink-0"
+                style={{
+                  background: 'var(--badge-preview-bg)',
+                  color: 'var(--badge-preview-text)'
+                }}
+              >
+                试听
+              </span>
+            )}
+          </div>
+          <div className="text-[11px] truncate" style={{ color: 'var(--text-secondary)' }}>
+            {track.artists.join(' / ') || '未知歌手'}
+          </div>
+        </div>
+
+        {/* 时长（悬停时切换为移除按钮，避免窄抽屉拥挤） */}
+        <span
+          className="text-[11px] tabular-nums shrink-0 group-hover:hidden"
+          style={{ color: 'var(--text-muted)' }}
+        >
+          {formatDuration(track.durationMs)}
+        </span>
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            removeFromQueue(track.uid);
+          }}
+          title="从列表移除"
+          aria-label={`从列表移除 ${track.title}`}
+          className="qianli-press-icon qianli-ripple w-6 h-6 rounded-md hidden group-hover:flex focus-visible:flex items-center justify-center acrylic-hover shrink-0 cursor-pointer"
+          style={{ color: 'var(--text-muted)' }}
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    );
+  };
+
+  const safeStart = Math.min(range.start, items.length);
+  const safeEnd = Math.min(Math.max(range.end, safeStart), items.length);
+  const visibleSlice = shouldVirtualize ? items.slice(safeStart, safeEnd) : items;
 
   return (
     <>
@@ -96,6 +430,11 @@ export function QueueDrawer() {
                 >
                   {providerMeta.name}
                 </span>
+                {items.length > 1 && (
+                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                    支持拖拽排序 · 右键更多
+                  </span>
+                )}
               </div>
             )}
           </div>
@@ -126,11 +465,11 @@ export function QueueDrawer() {
           </div>
         </div>
 
-        {/* 队列曲目列表 */}
+        {/* 虚拟化队列曲目列表 */}
         <div
           ref={listRef}
           data-state={stateAttr}
-          className="queue-drawer-body relative flex-1 min-h-0 overflow-y-auto thin-scroll p-2 space-y-0.5"
+          className="queue-drawer-body relative flex-1 min-h-0 overflow-y-auto thin-scroll p-2"
         >
           {items.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-6">
@@ -144,93 +483,23 @@ export function QueueDrawer() {
                   : '可在歌单或搜索页选择歌曲加入播放列表'}
               </p>
             </div>
+          ) : !shouldVirtualize ? (
+            <div className="space-y-0.5">
+              {items.map(({ track, queueIndex }, displayIdx) =>
+                renderRow(track, queueIndex, displayIdx)
+              )}
+            </div>
           ) : (
-            items.map(({ track, queueIndex }, displayIdx) => {
-              const isCurrent = queueIndex === currentIndex;
-              return (
-                <div
-                  key={track.uid}
-                  ref={isCurrent ? activeItemRef : null}
-                  role="button"
-                  tabIndex={0}
-                  data-current={isCurrent ? 'true' : 'false'}
-                  onClick={() => void playIndex(queueIndex)}
-                  onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget) return;
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      void playIndex(queueIndex);
-                    }
-                  }}
-                  className="qianli-press-row qianli-ripple group px-2.5 py-2 rounded-xl flex items-center gap-2.5 cursor-pointer"
-                >
-                  <div className="w-5 shrink-0 flex items-center justify-center">
-                    {isCurrent && isPlaying ? (
-                      <div className="flex items-end gap-[2px] h-3">
-                        <span
-                          className="w-[2px] h-full rounded-full eq-bar-1"
-                          style={{ background: 'var(--badge-netease-text)' }}
-                        />
-                        <span
-                          className="w-[2px] h-full rounded-full eq-bar-2"
-                          style={{ background: 'var(--badge-netease-text)' }}
-                        />
-                        <span
-                          className="w-[2px] h-full rounded-full eq-bar-3"
-                          style={{ background: 'var(--badge-netease-text)' }}
-                        />
-                      </div>
-                    ) : (
-                      <span
-                        className="text-[11px] tabular-nums"
-                        style={{ color: isCurrent ? 'var(--text-primary)' : 'var(--text-muted)' }}
-                      >
-                        {displayIdx + 1}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        className="text-[12.5px] font-medium truncate"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        {track.title}
-                      </span>
-                      {track.isPreviewOnly && (
-                        <span
-                          className="text-[9.5px] px-1 py-[1px] rounded font-medium shrink-0"
-                          style={{
-                            background: 'var(--badge-preview-bg)',
-                            color: 'var(--badge-preview-text)'
-                          }}
-                        >
-                          试听
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] truncate" style={{ color: 'var(--text-secondary)' }}>
-                      {track.artists.join(' / ')}
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      removeFromQueue(track.uid);
-                    }}
-                    title="从列表移除"
-                    aria-label={`从列表移除 ${track.title}`}
-                    className="qianli-press-icon qianli-ripple w-6 h-6 rounded-md flex items-center justify-center opacity-0 group-hover:opacity-100 acrylic-hover shrink-0 cursor-pointer"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              );
-            })
+            <div className="relative" style={{ height: items.length * QUEUE_ROW_PITCH }}>
+              <div
+                className="absolute inset-x-0 top-0 space-y-0.5"
+                style={{ transform: `translate3d(0, ${safeStart * QUEUE_ROW_PITCH}px, 0)` }}
+              >
+                {visibleSlice.map(({ track, queueIndex }, offset) =>
+                  renderRow(track, queueIndex, safeStart + offset)
+                )}
+              </div>
+            </div>
           )}
         </div>
       </aside>
