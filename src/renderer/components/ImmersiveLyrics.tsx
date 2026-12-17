@@ -30,6 +30,7 @@ import { useUiStore } from '@renderer/stores/ui-store';
 import { QualityPicker } from './QualityPicker';
 import { VolumeSlider } from './VolumeSlider';
 import { CrossfadeImage } from './CrossfadeImage';
+import { copyTextToClipboard } from '@renderer/utils/clipboard';
 import { usePresence } from '@renderer/utils/use-presence';
 
 const CLOSE_DURATION_MS = 290;
@@ -1065,12 +1066,8 @@ const ImmersiveLyricToolbar = memo(function ImmersiveLyricToolbar({
           : line.text
       )
       .join('\n');
-    try {
-      await navigator.clipboard.writeText(text);
-      showToast('已复制歌词到剪贴板');
-    } catch {
-      showToast('复制歌词失败，请重试');
-    }
+    const ok = await copyTextToClipboard(text);
+    showToast(ok ? '已复制歌词到剪贴板' : '复制歌词失败，请重试');
   };
 
   const handleExportLrc = () => {

@@ -19,6 +19,7 @@ import { useAuthStore } from '@renderer/stores/auth-store';
 import { useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
+import { copyTextToClipboard } from '@renderer/utils/clipboard';
 
 export interface TrackContextMenuPayload {
   track: UnifiedTrack;
@@ -55,31 +56,6 @@ export function openTrackContextMenu(payload: TrackContextMenuPayload): void {
 
 export function closeTrackContextMenu(): void {
   useTrackContextMenuStore.getState().closeMenu();
-}
-
-async function copyTextToClipboard(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // 降级至 execCommand 复制
-  }
-  try {
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.style.position = 'fixed';
-    textarea.style.opacity = '0';
-    textarea.style.pointerEvents = 'none';
-    document.body.appendChild(textarea);
-    textarea.select();
-    const ok = document.execCommand('copy');
-    document.body.removeChild(textarea);
-    return ok;
-  } catch {
-    return false;
-  }
 }
 
 const VIEWPORT_PADDING = 8;
