@@ -1,9 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignLeft,
-  ClipboardCopy,
   Copy,
-  Download,
   Heart,
   Languages,
   ListMusic,
@@ -21,7 +19,7 @@ import {
   Trash2,
   X
 } from 'lucide-react';
-import { exportLinesToLrc, findActiveLyricIndex, getInterludeState } from '@shared/lyrics';
+import { findActiveLyricIndex, getInterludeState } from '@shared/lyrics';
 import type { LyricAlign, LyricFontSize, LyricWord, UnifiedTrack } from '@shared/types';
 import { useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
@@ -30,7 +28,6 @@ import { useUiStore } from '@renderer/stores/ui-store';
 import { QualityPicker } from './QualityPicker';
 import { VolumeSlider } from './VolumeSlider';
 import { CrossfadeImage } from './CrossfadeImage';
-import { copyTextToClipboard } from '@renderer/utils/clipboard';
 import { usePresence } from '@renderer/utils/use-presence';
 
 const CLOSE_DURATION_MS = 290;
@@ -43,16 +40,6 @@ function formatTime(ms: number): string {
   const min = Math.floor(totalSec / 60);
   const sec = totalSec % 60;
   return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
-}
-
-function formatOffsetLabel(offsetMs: number): string {
-  const sec = offsetMs / 1000;
-  if (offsetMs > 0) return `+${sec.toFixed(1)}s`;
-  return `${sec.toFixed(1)}s`;
-}
-
-function sanitizeFilenamePart(raw: string): string {
-  return raw.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim();
 }
 
 interface ActiveKaraokeLineProps {
@@ -115,7 +102,7 @@ const ActiveKaraokeLine = memo(function ActiveKaraokeLine({
 
     const computeEffectiveMs = (audioMs: number, state: ReturnType<typeof usePlayerStore.getState>) => {
       const previewOffset = state.isPreviewOnly && state.previewStartMs > 0 ? state.previewStartMs : 0;
-      return audioMs + previewOffset + state.lyricOffsetMs;
+      return audioMs + previewOffset;
     };
 
     const initialState = usePlayerStore.getState();
@@ -165,7 +152,6 @@ const ActiveKaraokeLine = memo(function ActiveKaraokeLine({
       if (
         state.currentTimeMs === prev.currentTimeMs &&
         state.isPlaying === prev.isPlaying &&
-        state.lyricOffsetMs === prev.lyricOffsetMs &&
         state.previewStartMs === prev.previewStartMs &&
         state.isPreviewOnly === prev.isPreviewOnly
       ) {
@@ -400,13 +386,12 @@ const ImmersiveLyricsStage = memo(function ImmersiveLyricsStage({
   const lyrics = usePlayerStore((s) => s.lyrics);
   const isPreviewOnly = usePlayerStore((s) => s.isPreviewOnly);
   const previewStartMs = usePlayerStore((s) => s.previewStartMs);
-  const lyricOffsetMs = usePlayerStore((s) => s.lyricOffsetMs);
   const seek = usePlayerStore((s) => s.seek);
 
   // 仅订阅折叠后的歌词行索引与间奏状态标量，避免每次 timeupdate 触发全量重渲染
   const playbackSyncKey = usePlayerStore((s) => {
     const previewOffset = s.isPreviewOnly && s.previewStartMs > 0 ? s.previewStartMs : 0;
-    const lyricTimeMs = s.currentTimeMs + previewOffset + s.lyricOffsetMs;
+    const lyricTimeMs = s.currentTimeMs + previewOffset;
     const idx = findActiveLyricIndex(s.lyrics, lyricTimeMs);
     const inter = getInterludeState(s.lyrics, idx, lyricTimeMs);
     return `${idx}:${inter.active ? inter.position : 'none'}`;
@@ -415,7 +400,7 @@ const ImmersiveLyricsStage = memo(function ImmersiveLyricsStage({
   const { activeLyricIndex, interludePosition } = useMemo(() => {
     if (draggingMs !== null) {
       const previewOffset = isPreviewOnly && previewStartMs > 0 ? previewStartMs : 0;
-      const lyricTimeMs = draggingMs + previewOffset + lyricOffsetMs;
+      const lyricTimeMs = draggingMs + previewOffset;
       const idx = findActiveLyricIndex(lyrics, lyricTimeMs);
       const inter = getInterludeState(lyrics, idx, lyricTimeMs);
       return {
@@ -428,7 +413,7 @@ const ImmersiveLyricsStage = memo(function ImmersiveLyricsStage({
       activeLyricIndex: Number(rawIdx),
       interludePosition: (rawPos as 'intro' | 'gap' | 'none') || 'none'
     };
-  }, [draggingMs, isPreviewOnly, previewStartMs, lyricOffsetMs, lyrics, playbackSyncKey]);
+  }, [draggingMs, isPreviewOnly, previewStartMs, lyrics, playbackSyncKey]);
 
   const [isManualScrolling, setIsManualScrolling] = useState(false);
   const [isInstantSnap, setIsInstantSnap] = useState(true);
@@ -571,7 +556,7 @@ const ImmersiveLyricsStage = memo(function ImmersiveLyricsStage({
     isInstantSnapRef.current = false;
     setIsInstantSnap(false);
     const previewOffset = isPreviewOnly && previewStartMs > 0 ? previewStartMs : 0;
-    const targetMs = Math.max(0, timeMs - previewOffset - lyricOffsetMs);
+    const targetMs = Math.max(0, timeMs - previewOffset);
     seek(targetMs);
   };
 
@@ -1036,200 +1021,44 @@ const ImmersiveQueuePane = memo(function ImmersiveQueuePane({
 });
 
 interface ImmersiveLyricToolbarProps {
-  currentTrack: UnifiedTrack;
   isDark: boolean;
 }
 
-/** 独立订阅歌词偏移与开关的右下角紧凑工具条，避免偏移微调触发外层封面流光树重渲染 */
+/** 独立订阅翻译开关的右下角紧凑工具条 */
 const ImmersiveLyricToolbar = memo(function ImmersiveLyricToolbar({
-  currentTrack,
   isDark
 }: ImmersiveLyricToolbarProps) {
   const settings = useUiStore((s) => s.settings);
   const updateSettings = useUiStore((s) => s.updateSettings);
-  const showToast = useUiStore((s) => s.showToast);
 
-  const hasLyrics = usePlayerStore((s) => s.lyrics.length > 0);
   const hasTranslations = usePlayerStore((s) => s.lyrics.some((line) => Boolean(line.translation)));
-  const hasRomanizations = usePlayerStore((s) => s.lyrics.some((line) => Boolean(line.romanization)));
-  const lyricOffsetMs = usePlayerStore((s) => s.lyricOffsetMs);
-  const adjustLyricOffset = usePlayerStore((s) => s.adjustLyricOffset);
-  const resetLyricOffset = usePlayerStore((s) => s.resetLyricOffset);
 
-  if (!hasLyrics && !hasTranslations && !hasRomanizations) return null;
+  if (!hasTranslations) return null;
 
   const pillInactiveBg = isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(255, 255, 255, 0.54)';
   const pillActiveBg = isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(15, 23, 42, 0.10)';
 
-  const handleCopyLyrics = async () => {
-    const lines = usePlayerStore.getState().lyrics;
-    if (lines.length === 0) return;
-    const text = lines
-      .map((line) =>
-        settings.lyricShowTranslation && line.translation
-          ? `${line.text}\n${line.translation}`
-          : line.text
-      )
-      .join('\n');
-    const ok = await copyTextToClipboard(text);
-    showToast(ok ? '已复制歌词到剪贴板' : '复制歌词失败，请重试');
-  };
-
-  const handleExportLrc = () => {
-    const state = usePlayerStore.getState();
-    if (state.lyrics.length === 0) return;
-    const content = exportLinesToLrc(state.lyrics, {
-      includeTranslation: settings.lyricShowTranslation,
-      offsetMs: -state.lyricOffsetMs
-    });
-    if (!content) {
-      showToast('当前曲目无可导出的歌词');
-      return;
-    }
-    const titlePart = sanitizeFilenamePart(currentTrack.title) || 'lyrics';
-    const artistsPart = sanitizeFilenamePart(currentTrack.artists.join('、') || '未知歌手');
-    const fileName = `${titlePart} - ${artistsPart}.lrc`;
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    try {
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      showToast('已导出 .lrc 歌词');
-    } finally {
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
-  };
-
   return (
     <div className="fixed bottom-5 right-6 z-20 flex items-center gap-1.5 max-w-[calc(100vw-340px)] flex-wrap justify-end">
-      {hasLyrics && (
-        <>
-          {/* 歌词时间偏移微调（-0.5s / 点击重置 / +0.5s） */}
-          <div
-            className="h-8 px-1 rounded-full inline-flex items-center gap-0.5 text-[11px] font-medium backdrop-blur-xl"
-            style={{
-              background: lyricOffsetMs !== 0 ? pillActiveBg : pillInactiveBg,
-              border: '1px solid var(--divider)',
-              opacity: lyricOffsetMs !== 0 ? 0.94 : 0.78
-            }}
-          >
-            <button
-              type="button"
-              disabled={lyricOffsetMs <= -5000}
-              onClick={() => adjustLyricOffset(-500)}
-              title="歌词推迟 0.5 秒"
-              aria-label="歌词偏移减 0.5 秒"
-              className="qianli-press h-6 px-1.5 rounded-full tabular-nums acrylic-hover disabled:opacity-40 cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              -0.5s
-            </button>
-            <button
-              type="button"
-              onClick={resetLyricOffset}
-              title="点击重置歌词时间偏移"
-              aria-label={`当前歌词时间偏移 ${formatOffsetLabel(lyricOffsetMs)}，点击重置`}
-              className="qianli-press h-6 min-w-[40px] px-1.5 rounded-full tabular-nums acrylic-hover cursor-pointer"
-              style={{
-                color: lyricOffsetMs !== 0 ? 'var(--text-primary)' : 'var(--text-muted)'
-              }}
-            >
-              {formatOffsetLabel(lyricOffsetMs)}
-            </button>
-            <button
-              type="button"
-              disabled={lyricOffsetMs >= 5000}
-              onClick={() => adjustLyricOffset(500)}
-              title="歌词提前 0.5 秒"
-              aria-label="歌词偏移加 0.5 秒"
-              className="qianli-press h-6 px-1.5 rounded-full tabular-nums acrylic-hover disabled:opacity-40 cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              +0.5s
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => void handleCopyLyrics()}
-            title="复制歌词"
-            aria-label="复制歌词"
-            className="qianli-press qianli-ripple h-8 px-2.5 rounded-full inline-flex items-center gap-1 text-[11.5px] font-medium backdrop-blur-xl cursor-pointer"
-            style={{
-              background: pillInactiveBg,
-              color: 'var(--text-secondary)',
-              border: '1px solid var(--divider)',
-              opacity: 0.78
-            }}
-          >
-            <ClipboardCopy className="w-3.5 h-3.5" />
-            <span>复制</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleExportLrc}
-            title="导出 .lrc 歌词文件"
-            aria-label="导出 .lrc 歌词文件"
-            className="qianli-press qianli-ripple h-8 px-2.5 rounded-full inline-flex items-center gap-1 text-[11.5px] font-medium backdrop-blur-xl cursor-pointer"
-            style={{
-              background: pillInactiveBg,
-              color: 'var(--text-secondary)',
-              border: '1px solid var(--divider)',
-              opacity: 0.78
-            }}
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>.lrc</span>
-          </button>
-        </>
-      )}
-
-      {hasRomanizations && (
-        <button
-          type="button"
-          onClick={() =>
-            updateSettings({ lyricShowRomanization: !settings.lyricShowRomanization })
-          }
-          title={settings.lyricShowRomanization ? '隐藏罗马音' : '显示罗马音'}
-          aria-label={settings.lyricShowRomanization ? '隐藏罗马音' : '显示罗马音'}
-          aria-pressed={settings.lyricShowRomanization}
-          className="qianli-press qianli-ripple h-8 px-3 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium backdrop-blur-xl cursor-pointer"
-          style={{
-            background: settings.lyricShowRomanization ? pillActiveBg : pillInactiveBg,
-            color: settings.lyricShowRomanization ? 'var(--text-primary)' : 'var(--text-muted)',
-            border: '1px solid var(--divider)',
-            opacity: settings.lyricShowRomanization ? 0.88 : 0.68
-          }}
-        >
-          <span>音</span>
-        </button>
-      )}
-      {hasTranslations && (
-        <button
-          type="button"
-          onClick={() =>
-            updateSettings({ lyricShowTranslation: !settings.lyricShowTranslation })
-          }
-          title={settings.lyricShowTranslation ? '隐藏歌词翻译' : '显示歌词翻译'}
-          aria-label={settings.lyricShowTranslation ? '隐藏歌词翻译' : '显示歌词翻译'}
-          aria-pressed={settings.lyricShowTranslation}
-          className="qianli-press qianli-ripple h-8 px-3 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium backdrop-blur-xl cursor-pointer"
-          style={{
-            background: settings.lyricShowTranslation ? pillActiveBg : pillInactiveBg,
-            color: settings.lyricShowTranslation ? 'var(--text-primary)' : 'var(--text-muted)',
-            border: '1px solid var(--divider)',
-            opacity: settings.lyricShowTranslation ? 0.88 : 0.68
-          }}
-        >
-          <Languages className="w-3.5 h-3.5" />
-          <span>译</span>
-        </button>
-      )}
+      <button
+        type="button"
+        onClick={() =>
+          updateSettings({ lyricShowTranslation: !settings.lyricShowTranslation })
+        }
+        title={settings.lyricShowTranslation ? '隐藏歌词翻译' : '显示歌词翻译'}
+        aria-label={settings.lyricShowTranslation ? '隐藏歌词翻译' : '显示歌词翻译'}
+        aria-pressed={settings.lyricShowTranslation}
+        className="qianli-press qianli-ripple h-8 px-3 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium backdrop-blur-xl cursor-pointer"
+        style={{
+          background: settings.lyricShowTranslation ? pillActiveBg : pillInactiveBg,
+          color: settings.lyricShowTranslation ? 'var(--text-primary)' : 'var(--text-muted)',
+          border: '1px solid var(--divider)',
+          opacity: settings.lyricShowTranslation ? 0.88 : 0.68
+        }}
+      >
+        <Languages className="w-3.5 h-3.5" />
+        <span>译</span>
+      </button>
     </div>
   );
 });
@@ -1676,10 +1505,8 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
         </div>
       </div>
 
-      {/* 右下角紧凑歌词工具条：时间偏移、复制、导出 .lrc 与罗马音/翻译开关 */}
-      {!lyricsQueueOpen && (
-        <ImmersiveLyricToolbar currentTrack={currentTrack} isDark={isDark} />
-      )}
+      {/* 右下角紧凑歌词工具条：翻译开关 */}
+      {!lyricsQueueOpen && <ImmersiveLyricToolbar isDark={isDark} />}
     </>
   );
 });

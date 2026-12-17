@@ -419,7 +419,6 @@ describe('player-store & audio-engine', () => {
       previewStartMs: 0,
       previewEndMs: 0,
       lyrics: [],
-      lyricOffsetMs: 0,
       consecutiveFailures: 0,
       shuffleOrder: [],
       playHistory: [],
@@ -1596,56 +1595,6 @@ describe('player-store & audio-engine', () => {
         expect(s.currentIndex).toBe(1);
         expect(s.queue[s.currentIndex]?.uid).toBe('netease:4');
       });
-    } finally {
-      prepareSpy.mockRestore();
-      loadSpy.mockRestore();
-      clearSpy.mockRestore();
-    }
-  });
-
-  it('adjustLyricOffset 钳制在 [-5000, 5000]、resetLyricOffset 归零且切歌/清空队列自动重置 lyricOffsetMs', async () => {
-    const t1 = makeTrack('netease:1');
-    const t2 = makeTrack('netease:2');
-    const mockApi = createMockQianliAPI();
-    vi.stubGlobal('window', { qianliAPI: mockApi });
-    const prepareSpy = vi.spyOn(audioEngine, 'prepareLoad').mockImplementation(() => {});
-    const loadSpy = vi.spyOn(audioEngine, 'loadAndPlay').mockImplementation(async () => {});
-    const clearSpy = vi.spyOn(audioEngine, 'clearSource').mockImplementation(() => {});
-
-    try {
-      expect(usePlayerStore.getState().lyricOffsetMs).toBe(0);
-
-      usePlayerStore.getState().adjustLyricOffset(500);
-      expect(usePlayerStore.getState().lyricOffsetMs).toBe(500);
-
-      usePlayerStore.getState().adjustLyricOffset(10_000);
-      expect(usePlayerStore.getState().lyricOffsetMs).toBe(5000);
-
-      usePlayerStore.getState().adjustLyricOffset(-20_000);
-      expect(usePlayerStore.getState().lyricOffsetMs).toBe(-5000);
-
-      usePlayerStore.getState().adjustLyricOffset(Number.NaN);
-      expect(usePlayerStore.getState().lyricOffsetMs).toBe(-5000);
-
-      usePlayerStore.getState().resetLyricOffset();
-      expect(usePlayerStore.getState().lyricOffsetMs).toBe(0);
-
-      // 切歌自动重置 lyricOffsetMs
-      usePlayerStore.getState().adjustLyricOffset(1500);
-      expect(usePlayerStore.getState().lyricOffsetMs).toBe(1500);
-      await usePlayerStore.getState().playTrack(t1, [t1, t2]);
-      expect(usePlayerStore.getState().lyricOffsetMs).toBe(0);
-
-      usePlayerStore.getState().adjustLyricOffset(-1000);
-      expect(usePlayerStore.getState().lyricOffsetMs).toBe(-1000);
-      await usePlayerStore.getState().playIndex(1);
-      expect(usePlayerStore.getState().lyricOffsetMs).toBe(0);
-
-      // 清空队列自动重置 lyricOffsetMs
-      usePlayerStore.getState().adjustLyricOffset(2000);
-      expect(usePlayerStore.getState().lyricOffsetMs).toBe(2000);
-      usePlayerStore.getState().clearQueue();
-      expect(usePlayerStore.getState().lyricOffsetMs).toBe(0);
     } finally {
       prepareSpy.mockRestore();
       loadSpy.mockRestore();

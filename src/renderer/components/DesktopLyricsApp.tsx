@@ -11,7 +11,6 @@ const DEFAULT_PAYLOAD: DesktopLyricsPayload = {
   currentLine: '',
   nextLine: '',
   currentTimeMs: 0,
-  lyricOffsetMs: 0,
   updatedAt: 0,
   locked: false,
   fontSize: 28,
@@ -22,7 +21,6 @@ const DEFAULT_PAYLOAD: DesktopLyricsPayload = {
 interface DesktopKaraokeLineProps {
   words: LyricWord[];
   currentTimeMs: number;
-  lyricOffsetMs: number;
   updatedAt: number;
   isPlaying: boolean;
 }
@@ -35,14 +33,13 @@ interface DesktopKaraokeLineProps {
 const DesktopKaraokeLine = memo(function DesktopKaraokeLine({
   words,
   currentTimeMs,
-  lyricOffsetMs,
   updatedAt,
   isPlaying
 }: DesktopKaraokeLineProps) {
   const wordRefs = useRef<Array<HTMLSpanElement | null>>([]);
   const lastPaintedRef = useRef<number[]>([]);
   const anchorRef = useRef({
-    effectiveBaseMs: currentTimeMs + lyricOffsetMs,
+    effectiveBaseMs: currentTimeMs,
     anchorPerf: performance.now(),
     isPlaying
   });
@@ -52,7 +49,7 @@ const DesktopKaraokeLine = memo(function DesktopKaraokeLine({
   useLayoutEffect(() => {
     const nowPerf = performance.now();
     const ipcLagMs = updatedAt > 0 ? Math.max(0, Math.min(120, Date.now() - updatedAt)) : 0;
-    const baseMs = currentTimeMs + lyricOffsetMs + (isPlaying ? ipcLagMs : 0);
+    const baseMs = currentTimeMs + (isPlaying ? ipcLagMs : 0);
     anchorRef.current = {
       effectiveBaseMs: baseMs,
       anchorPerf: nowPerf,
@@ -123,7 +120,7 @@ const DesktopKaraokeLine = memo(function DesktopKaraokeLine({
         window.cancelAnimationFrame(rafId);
       }
     };
-  }, [words, currentTimeMs, lyricOffsetMs, updatedAt, isPlaying]);
+  }, [words, currentTimeMs, updatedAt, isPlaying]);
 
   return (
     <span className="desktop-lyrics-karaoke-line">
@@ -228,7 +225,6 @@ export function DesktopLyricsApp() {
     translation,
     words,
     currentTimeMs,
-    lyricOffsetMs,
     updatedAt,
     locked,
     fontSize,
@@ -369,7 +365,6 @@ export function DesktopLyricsApp() {
             <DesktopKaraokeLine
               words={words}
               currentTimeMs={currentTimeMs}
-              lyricOffsetMs={lyricOffsetMs}
               updatedAt={updatedAt}
               isPlaying={isPlaying}
             />

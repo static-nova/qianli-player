@@ -277,7 +277,6 @@ function makeSamplePayload(overrides?: Partial<DesktopLyricsPayload>): DesktopLy
     lineStartMs: 1000,
     lineEndMs: 3500,
     currentTimeMs: 1200,
-    lyricOffsetMs: 0,
     updatedAt: 1_700_000_000_000,
     locked: false,
     fontSize: 28,

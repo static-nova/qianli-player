@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  exportLinesToLrc,
   findActiveLyricIndex,
   getInterludeState,
   parseLrc,
@@ -252,33 +251,5 @@ describe('parseLyricsBundle', () => {
       { timeMs: 5000, text: 'Hello', translation: '你好', romanization: 'he lo' },
       { timeMs: 10000, text: 'World', translation: '世界' }
     ]);
-  });
-});
-
-describe('exportLinesToLrc', () => {
-  it('导出标准 [mm:ss.xx] 格式、支持偏移量钳制 >= 0 与可选译文行', () => {
-    const lines = [
-      { timeMs: 1500, text: 'First line', translation: '第一行' },
-      { timeMs: 65430, text: 'Second line', translation: '第二行' },
-      { timeMs: 70000, text: 'No translation' }
-    ];
-
-    expect(exportLinesToLrc(lines)).toBe(
-      '[00:01.50]First line\n[01:05.43]Second line\n[01:10.00]No translation'
-    );
-
-    expect(exportLinesToLrc(lines, { includeTranslation: true, offsetMs: -2000 })).toBe(
-      [
-        '[00:00.00]First line',
-        '[00:00.00]第一行',
-        '[01:03.43]Second line',
-        '[01:03.43]第二行',
-        '[01:08.00]No translation'
-      ].join('\n')
-    );
-
-    expect(exportLinesToLrc(lines, { offsetMs: 500 })).toBe(
-      '[00:02.00]First line\n[01:05.93]Second line\n[01:10.50]No translation'
-    );
   });
 });

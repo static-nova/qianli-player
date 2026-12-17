@@ -262,41 +262,6 @@ export function parseLyricsBundle(payload: LyricsBundlePayload): LyricLine[] {
   });
 }
 
-function formatLrcTimestamp(timeMs: number): string {
-  const safeMs = Number.isFinite(timeMs) ? Math.max(0, timeMs) : 0;
-  const totalCentis = Math.floor(safeMs / 10);
-  const cs = totalCentis % 100;
-  const totalSec = Math.floor(totalCentis / 100);
-  const sec = totalSec % 60;
-  const min = Math.floor(totalSec / 60);
-  return `[${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${String(cs).padStart(2, '0')}]`;
-}
-
-/**
- * 将歌词行导出为标准 `[mm:ss.xx]` 格式 LRC 文本，支持时间戳偏移（钳制 >= 0）与可选译文行。
- */
-export function exportLinesToLrc(
-  lines: LyricLine[],
-  options?: { includeTranslation?: boolean; offsetMs?: number }
-): string {
-  if (!Array.isArray(lines) || lines.length === 0) return '';
-  const includeTranslation = Boolean(options?.includeTranslation);
-  const offsetMs =
-    typeof options?.offsetMs === 'number' && Number.isFinite(options.offsetMs) ? options.offsetMs : 0;
-
-  const output: string[] = [];
-  for (const line of lines) {
-    const text = line.text?.trim();
-    if (!text) continue;
-    const tag = formatLrcTimestamp(Math.max(0, line.timeMs + offsetMs));
-    output.push(`${tag}${text}`);
-    if (includeTranslation && line.translation?.trim()) {
-      output.push(`${tag}${line.translation.trim()}`);
-    }
-  }
-  return output.join('\n');
-}
-
 /**
  * 二分查找当前播放时间（毫秒）对应的激活歌词行索引；未到首句或空歌词返回 -1。
  * 遇到相同时间戳的并列歌词行时，回溯到该时间戳的首行避免跳行。

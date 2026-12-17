@@ -116,7 +116,6 @@ export interface DesktopLyricsPayload {
   lineStartMs?: number;
   lineEndMs?: number;
   currentTimeMs: number;
-  lyricOffsetMs: number;
   updatedAt: number;
   locked: boolean;
   fontSize: number;

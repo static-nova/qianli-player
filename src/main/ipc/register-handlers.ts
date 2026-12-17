@@ -361,10 +361,6 @@ export function assertDesktopLyricsPayload(value: unknown): DesktopLyricsPayload
     typeof obj.currentTimeMs === 'number' && Number.isFinite(obj.currentTimeMs)
       ? Math.max(0, obj.currentTimeMs)
       : 0;
-  const lyricOffsetMs =
-    typeof obj.lyricOffsetMs === 'number' && Number.isFinite(obj.lyricOffsetMs)
-      ? Math.min(5000, Math.max(-5000, Math.round(obj.lyricOffsetMs)))
-      : 0;
   const updatedAt =
     typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : Date.now();
   const locked = assertBoolean(obj.locked, 'locked');
@@ -383,7 +379,6 @@ export function assertDesktopLyricsPayload(value: unknown): DesktopLyricsPayload
     ...(lineStartMs !== undefined ? { lineStartMs } : {}),
     ...(lineEndMs !== undefined ? { lineEndMs } : {}),
     currentTimeMs,
-    lyricOffsetMs,
     updatedAt,
     locked,
     fontSize,

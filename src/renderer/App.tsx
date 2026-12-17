@@ -250,7 +250,6 @@ export function App() {
     let lastLineIdx = -2;
     let lastIsPlaying = false;
     let lastLyricsRef: unknown = null;
-    let lastOffsetMs = 0;
     let lastStyleKey = '';
     let lastTimeMs = 0;
 
@@ -266,8 +265,7 @@ export function App() {
       const track = player.currentIndex >= 0 ? (player.queue[player.currentIndex] ?? null) : null;
       const previewBase = player.isPreviewOnly && player.previewStartMs > 0 ? player.previewStartMs : 0;
       const syncTimeMs = player.currentTimeMs + previewBase;
-      const effectiveTimeMs = syncTimeMs + player.lyricOffsetMs;
-      const lineIdx = findActiveLyricIndex(player.lyrics, effectiveTimeMs);
+      const lineIdx = findActiveLyricIndex(player.lyrics, syncTimeMs);
       const activeLine = lineIdx >= 0 ? player.lyrics[lineIdx] : null;
       const nextLineObj = lineIdx >= 0 ? player.lyrics[lineIdx + 1] : player.lyrics[0];
 
@@ -284,7 +282,6 @@ export function App() {
         ...(activeLine ? { lineStartMs: activeLine.timeMs } : {}),
         ...(activeLine?.endMs !== undefined ? { lineEndMs: activeLine.endMs } : {}),
         currentTimeMs: syncTimeMs,
-        lyricOffsetMs: player.lyricOffsetMs,
         updatedAt: Date.now(),
         locked: ui.settings.desktopLyricsLocked,
         fontSize: ui.settings.desktopLyricsFontSize,
@@ -313,7 +310,6 @@ export function App() {
       lastLineIdx = snap.lineIdx;
       lastIsPlaying = snap.payload.isPlaying;
       lastLyricsRef = snap.lyricsRef;
-      lastOffsetMs = snap.payload.lyricOffsetMs;
       lastStyleKey = snap.styleKey;
       lastTimeMs = snap.payload.currentTimeMs;
       window.qianliAPI.pushDesktopLyricsState?.(snap.payload);
@@ -328,7 +324,6 @@ export function App() {
         snap.lineIdx !== lastLineIdx ||
         snap.payload.isPlaying !== lastIsPlaying ||
         snap.lyricsRef !== lastLyricsRef ||
-        snap.payload.lyricOffsetMs !== lastOffsetMs ||
         snap.styleKey !== lastStyleKey ||
         jumped;
 
