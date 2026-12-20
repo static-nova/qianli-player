@@ -1,3 +1,4 @@
+import type { Worker, WorkerOptions } from 'node:worker_threads';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -44,8 +45,14 @@ interface StoredLocalLibraryConfig {
 }
 
 interface TrackFileRecord {
+  stamp?: string;
   filePath: string;
   contentType: string;
+  cover?: { offset: number; length: number; mimeType: string; digest: string };
+}
+
+function coverDigest(data: Buffer): string {
+  return crypto.createHash('sha256').update(data).digest('hex').slice(0, 32);
 }
 
 function normalizePathKey(p: string): string {
@@ -152,17 +159,164 @@ function readTagPrefix(filePath: string, ext: string, fileSize: number): Buffer 
   }
 }
 
+export function scanFolders(authorizedRealFolders: string[], coverRegistrar?: LocalLibraryCoverRegistrar, previous?: { files: Map<string, TrackFileRecord>; tracks: UnifiedTrack[] }) {
+  const cachedTracks = new Map(previous?.tracks.map(track => [track.id, track]));
+  const nextTracks: UnifiedTrack[] = [];
+  const nextTrackFiles = new Map<string, TrackFileRecord>();
+  const seenTrackIds = new Set<string>();
+
+  for (const rootFolder of authorizedRealFolders) {
+    if (nextTracks.length >= MAX_TOTAL_TRACKS) break;
+
+    const visitedDirs = new Set<string>();
+    const queue: string[] = [rootFolder];
+    let folderCount = 0;
+
+    for (let head = 0; head < queue.length && folderCount < MAX_TRACKS_PER_FOLDER && nextTracks.length < MAX_TOTAL_TRACKS; head++) {
+      const currentDir = queue[head];
+      let realDir: string;
+      try {
+        realDir = fs.realpathSync(currentDir);
+      } catch {
+        continue;
+      }
+      if (!isPathInsideAuthorizedFolders(realDir, authorizedRealFolders)) {
+        continue;
+      }
+      const dirKey = normalizePathKey(realDir);
+      if (visitedDirs.has(dirKey)) continue;
+      visitedDirs.add(dirKey);
+
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(realDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+
+      for (const entry of entries) {
+        if (folderCount >= MAX_TRACKS_PER_FOLDER || nextTracks.length >= MAX_TOTAL_TRACKS) {
+          break;
+        }
+        const fullPath = path.join(realDir, entry.name);
+
+        // 解析真实路径并严禁逃逸出授权目录（防御符号链接 / junction 逃逸）
+        let realEntry: string;
+        let stat: fs.Stats;
+        try {
+          realEntry = fs.realpathSync(fullPath);
+          if (!isPathInsideAuthorizedFolders(realEntry, authorizedRealFolders)) {
+            continue;
+          }
+          stat = fs.statSync(realEntry);
+        } catch {
+          continue;
+        }
+
+        if (stat.isDirectory()) {
+          const subKey = normalizePathKey(realEntry);
+          if (!visitedDirs.has(subKey)) {
+            queue.push(realEntry);
+          }
+          continue;
+        }
+
+        if (!stat.isFile()) continue;
+
+        const ext = path.extname(realEntry).toLowerCase();
+        const contentType = EXT_TO_CONTENT_TYPE[ext];
+        if (!contentType) continue;
+
+        const trackId = computeStableTrackId(realEntry);
+        if (seenTrackIds.has(trackId)) continue;
+        seenTrackIds.add(trackId);
+        folderCount++;
+
+        const stamp = [stat.size, stat.mtimeMs, stat.ctimeMs].join('/');
+        const old = previous?.files.get(trackId);
+        const cached = cachedTracks.get(trackId);
+        if (!coverRegistrar && cached && old?.stamp === stamp && old.filePath === realEntry) {
+          nextTracks.push(cached);
+          nextTrackFiles.set(trackId, old);
+          continue;
+        }
+        const fallback = parseFilenameFallback(realEntry);
+        let title = fallback.title;
+        let artists = fallback.artists;
+        let album = '';
+        let durationMs = 0;
+        let coverUrl = '';
+        let cover: TrackFileRecord['cover'];
+        let reusable = true;
+
+        try {
+          const prefixBuf = readTagPrefix(realEntry, ext, stat.size);
+          if (prefixBuf.length > 0) {
+            const tags = parseAudioTagsFromBuffer(prefixBuf, ext, stat.size);
+            if (tags.title) title = tags.title;
+            if (tags.artists.length > 0) artists = tags.artists;
+            if (tags.album) album = tags.album;
+            if (tags.durationMs > 0) durationMs = tags.durationMs;
+            if (tags.cover && tags.cover.data.length > 0 && tags.cover.data.length <= 4 * 1024 * 1024) {
+              const { data, mimeType } = tags.cover;
+              const offset = prefixBuf.indexOf(data);
+              if (offset >= 0 && /^image\/[a-z0-9.+-]+$/i.test(mimeType) && !/svg/i.test(mimeType)) {
+                cover = { offset, length: data.length, mimeType, digest: coverDigest(data) };
+              }
+            }
+            if (tags.cover && coverRegistrar) {
+              try {
+                coverUrl = coverRegistrar.registerLocalCover(
+                  tags.cover.data,
+                  tags.cover.mimeType
+                );
+              } catch {
+                coverUrl = '';
+              }
+            }
+          }
+        } catch {
+          reusable = false;
+          // 标签解析异常时回退文件名信息，不阻塞整体扫描
+        }
+
+        nextTrackFiles.set(trackId, { filePath: realEntry, contentType, cover, stamp: reusable ? stamp : undefined });
+        nextTracks.push({
+          uid: `local:${trackId}`,
+          id: trackId,
+          provider: 'local',
+          title,
+          artists,
+          album,
+          coverUrl,
+          durationMs,
+          playable: true
+        });
+      }
+    }
+  }
+
+  return { tracks: nextTracks, files: nextTrackFiles };
+}
+
 /** 本地音乐库服务：管理授权扫描目录、零原生依赖标签/封面解析与安全路径隔离。 */
 export class LocalLibrary {
   private readonly configPath: string;
   private readonly coverRegistrar?: LocalLibraryCoverRegistrar;
   private folders: string[] = [];
   private tracks: UnifiedTrack[] = [];
-  private readonly trackFiles = new Map<string, TrackFileRecord>();
+  private scanGeneration = 0;
+  private trackFiles = new Map<string, TrackFileRecord>();
+  private offlineFolders: string[] = [];
   private hasScanned = false;
   private scanInFlight: Promise<LocalLibrarySnapshot> | null = null;
 
-  constructor(baseDir: string, coverRegistrar?: LocalLibraryCoverRegistrar) {
+  constructor(
+    baseDir: string,
+    coverRegistrar?: LocalLibraryCoverRegistrar,
+    private readonly createWorker?: (options: WorkerOptions) => Worker,
+    private readonly coverBaseUrl?: string
+  ) {
     this.configPath = path.join(baseDir, 'local-library.json');
     this.coverRegistrar = coverRegistrar;
     this.loadFoldersFromDisk();
@@ -188,7 +342,12 @@ export class LocalLibrary {
           seen.add(key);
           valid.push(real);
         } catch {
-          // 忽略已删除或不可访问的历史目录
+          const folder = item.trim();
+          const key = normalizePathKey(folder);
+          if (path.isAbsolute(folder) && !seen.has(key)) {
+            seen.add(key);
+            valid.push(folder);
+          }
         }
       }
       this.folders = valid;
@@ -197,10 +356,10 @@ export class LocalLibrary {
     }
   }
 
-  private saveFoldersToDisk(): void {
+  private saveFoldersToDisk(folders: string[]): void {
     const dir = path.dirname(this.configPath);
     const tmpPath = `${this.configPath}.${process.pid}.${Date.now()}.tmp`;
-    const payload: StoredLocalLibraryConfig = { folders: [...this.folders] };
+    const payload: StoredLocalLibraryConfig = { folders };
     try {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf-8');
@@ -212,6 +371,7 @@ export class LocalLibrary {
       } catch {
         // 忽略清理失败
       }
+      throw new Error("本地音乐目录保存失败，请检查磁盘空间和目录权限");
     }
   }
 
@@ -236,16 +396,17 @@ export class LocalLibrary {
   getSnapshot(): LocalLibrarySnapshot {
     return {
       folders: [...this.folders],
+      ...(this.offlineFolders.length ? { offlineFolders: [...this.offlineFolders] } : {}),
       tracks: [...this.tracks]
     };
   }
 
   async ensureScanned(): Promise<void> {
-    if (this.hasScanned) return;
     if (this.scanInFlight) {
       await this.scanInFlight;
       return;
     }
+    if (this.hasScanned) return;
     if (this.folders.length > 0) {
       await this.rescan();
     } else {
@@ -269,8 +430,9 @@ export class LocalLibrary {
 
     const key = normalizePathKey(real);
     if (!this.folders.some((f) => normalizePathKey(f) === key)) {
-      this.folders = [...this.folders, real];
-      this.saveFoldersToDisk();
+      const next = [...this.folders, real];
+      this.saveFoldersToDisk(next);
+      this.folders = next;
     }
     return this.rescan();
   }
@@ -293,13 +455,17 @@ export class LocalLibrary {
       return fKey !== targetRealKey && fKey !== rawKey;
     });
     if (nextFolders.length !== this.folders.length) {
+      this.saveFoldersToDisk(nextFolders);
       this.folders = nextFolders;
-      this.saveFoldersToDisk();
     }
     return this.rescan();
   }
 
   async rescan(): Promise<LocalLibrarySnapshot> {
+    const wasComplete = this.hasScanned;
+    this.scanGeneration++;
+    this.hasScanned = false;
+    if (this.scanInFlight && !wasComplete) return this.scanInFlight;
     const task = this.performRescan();
     this.scanInFlight = task;
     try {
@@ -311,133 +477,59 @@ export class LocalLibrary {
     }
   }
 
-  private async performRescan(): Promise<LocalLibrarySnapshot> {
-    const authorizedRealFolders = this.getAuthorizedRealFolders();
-    const nextTracks: UnifiedTrack[] = [];
-    const nextTrackFiles = new Map<string, TrackFileRecord>();
-    const seenTrackIds = new Set<string>();
+  private runWorker(folders: string[]): Promise<ReturnType<typeof scanFolders>> {
+    return new Promise((resolve, reject) => {
+      const worker = this.createWorker!({ workerData: { folders, coverBaseUrl: this.coverBaseUrl, previous: { files: this.trackFiles, tracks: this.tracks } } });
+      worker.once('message', resolve);
+      worker.once('error', reject);
+      worker.once('exit', (code) => reject(new Error('扫描线程未返回结果，退出码 ' + code)));
+    });
+  }
 
-    for (const rootFolder of authorizedRealFolders) {
-      if (nextTracks.length >= MAX_TOTAL_TRACKS) break;
-
-      const visitedDirs = new Set<string>();
-      const queue: string[] = [rootFolder];
-      let folderCount = 0;
-
-      while (queue.length > 0 && folderCount < MAX_TRACKS_PER_FOLDER && nextTracks.length < MAX_TOTAL_TRACKS) {
-        const currentDir = queue.shift()!;
-        let realDir: string;
-        try {
-          realDir = fs.realpathSync(currentDir);
-        } catch {
-          continue;
-        }
-        if (!isPathInsideAuthorizedFolders(realDir, authorizedRealFolders)) {
-          continue;
-        }
-        const dirKey = normalizePathKey(realDir);
-        if (visitedDirs.has(dirKey)) continue;
-        visitedDirs.add(dirKey);
-
-        let entries: fs.Dirent[];
-        try {
-          entries = fs.readdirSync(realDir, { withFileTypes: true });
-        } catch {
-          continue;
-        }
-
-        for (const entry of entries) {
-          if (folderCount >= MAX_TRACKS_PER_FOLDER || nextTracks.length >= MAX_TOTAL_TRACKS) {
-            break;
-          }
-          const fullPath = path.join(realDir, entry.name);
-
-          // 解析真实路径并严禁逃逸出授权目录（防御符号链接 / junction 逃逸）
-          let realEntry: string;
-          let stat: fs.Stats;
-          try {
-            realEntry = fs.realpathSync(fullPath);
-            if (!isPathInsideAuthorizedFolders(realEntry, authorizedRealFolders)) {
-              continue;
-            }
-            stat = fs.statSync(realEntry);
-          } catch {
-            continue;
-          }
-
-          if (stat.isDirectory()) {
-            const subKey = normalizePathKey(realEntry);
-            if (!visitedDirs.has(subKey)) {
-              queue.push(realEntry);
-            }
-            continue;
-          }
-
-          if (!stat.isFile()) continue;
-
-          const ext = path.extname(realEntry).toLowerCase();
-          const contentType = EXT_TO_CONTENT_TYPE[ext];
-          if (!contentType) continue;
-
-          const trackId = computeStableTrackId(realEntry);
-          if (seenTrackIds.has(trackId)) continue;
-          seenTrackIds.add(trackId);
-          folderCount++;
-
-          const fallback = parseFilenameFallback(realEntry);
-          let title = fallback.title;
-          let artists = fallback.artists;
-          let album = '';
-          let durationMs = 0;
-          let coverUrl = '';
-
-          try {
-            const prefixBuf = readTagPrefix(realEntry, ext, stat.size);
-            if (prefixBuf.length > 0) {
-              const tags = parseAudioTagsFromBuffer(prefixBuf, ext, stat.size);
-              if (tags.title) title = tags.title;
-              if (tags.artists.length > 0) artists = tags.artists;
-              if (tags.album) album = tags.album;
-              if (tags.durationMs > 0) durationMs = tags.durationMs;
-              if (tags.cover && this.coverRegistrar) {
-                try {
-                  coverUrl = this.coverRegistrar.registerLocalCover(
-                    tags.cover.data,
-                    tags.cover.mimeType
-                  );
-                } catch {
-                  coverUrl = '';
-                }
-              }
-            }
-          } catch {
-            // 标签解析异常时回退文件名信息，不阻塞整体扫描
-          }
-
-          nextTrackFiles.set(trackId, { filePath: realEntry, contentType });
-          nextTracks.push({
-            uid: `local:${trackId}`,
-            id: trackId,
-            provider: 'local',
-            title,
-            artists,
-            album,
-            coverUrl,
-            durationMs,
-            playable: true
-          });
-        }
+  // 仅在展示封面时读取对应字节，避免将整个曲库的图片传回主进程。
+  async readCover(trackId: string, digest?: string) {
+    const record = this.trackFiles.get(trackId);
+    const cover = record?.cover;
+    if (!cover || (digest && digest !== cover.digest)) return null;
+    const resolved = this.resolveAuthorizedTrackFile(trackId);
+    if (!resolved) return null;
+    try {
+      const file = await fs.promises.open(resolved.filePath, 'r');
+      try {
+        const data = Buffer.alloc(cover.length);
+        const { bytesRead } = await file.read(data, 0, data.length, cover.offset);
+        if (bytesRead !== data.length || coverDigest(data) !== cover.digest || this.trackFiles.get(trackId) !== record) return null;
+        return { data, mimeType: cover.mimeType };
+      } finally {
+        await file.close();
       }
+    } catch {
+      return null;
     }
+  }
 
-    this.tracks = nextTracks;
-    this.trackFiles.clear();
-    for (const [k, v] of nextTrackFiles.entries()) {
-      this.trackFiles.set(k, v);
+  private async performRescan(): Promise<LocalLibrarySnapshot> {
+    // 并发刷新只保留最新目录集合，所有等待者共享同一次最终提交。
+    while (true) {
+      const generation = this.scanGeneration;
+      const folders = this.getAuthorizedRealFolders();
+      let result: ReturnType<typeof scanFolders>;
+      try {
+        result = this.createWorker && folders.length
+          ? await this.runWorker(folders)
+          : scanFolders(folders, this.coverRegistrar, { files: this.trackFiles, tracks: this.tracks });
+      } catch (error) {
+        if (generation !== this.scanGeneration) continue;
+        throw error;
+      }
+      if (generation !== this.scanGeneration) continue;
+      const online = new Set(folders.map(normalizePathKey));
+      this.offlineFolders = this.folders.filter(folder => !online.has(normalizePathKey(folder)));
+      this.tracks = result.tracks;
+      this.trackFiles = result.files;
+      this.hasScanned = true;
+      return this.getSnapshot();
     }
-    this.hasScanned = true;
-
-    return this.getSnapshot();
   }
 
   /** 根据不透明哈希 ID 校验并返回仍位于当前授权目录内的本地音频真实路径。 */

@@ -3,7 +3,12 @@ export type ProviderId = OnlineProviderId | 'local';
 export type PlayMode = 'list' | 'shuffle' | 'repeat-one';
 export type ThemeMode = 'dark' | 'light';
 export type ThemePreference = 'dark' | 'light' | 'system';
-export type WindowMaterial = 'acrylic' | 'mica' | 'tabbed' | 'solid';
+export const WINDOW_MATERIALS = ['acrylic', 'aurora', 'sunset', 'satin'] as const;
+export type WindowMaterial = (typeof WINDOW_MATERIALS)[number];
+
+export function isWindowMaterial(value: unknown): value is WindowMaterial {
+  return WINDOW_MATERIALS.some((material) => material === value);
+}
 export type CloseAction = 'tray' | 'quit';
 export type LyricFontSize = 'sm' | 'md' | 'lg';
 export type LyricAlign = 'left' | 'center';
@@ -115,6 +120,7 @@ export interface DesktopLyricsPayload {
   words?: LyricWord[];
   lineStartMs?: number;
   lineEndMs?: number;
+  playbackRate?: number;
   currentTimeMs: number;
   updatedAt: number;
   locked: boolean;
@@ -123,11 +129,22 @@ export interface DesktopLyricsPayload {
   theme: ThemeMode;
 }
 
-export type DesktopLyricsCommand = 'play-pause' | 'prev' | 'next' | 'close' | 'toggle-lock';
+export type DesktopLyricsCommand =
+  | 'drag-start'
+  | 'play-pause'
+  | 'prev'
+  | 'next'
+  | 'close'
+  | 'toggle-lock'
+  | 'font-up'
+  | 'font-down';
+
+export type DesktopLyricsResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 
 export interface DesktopLyricsSettingsPatch {
   enabled?: boolean;
   locked?: boolean;
+  fontSize?: number;
   bounds?: DesktopLyricsBounds;
 }
 
@@ -235,6 +252,7 @@ export interface UnifiedPlaylist {
 }
 
 export interface LocalLibrarySnapshot {
+  offlineFolders?: string[];
   folders: string[];
   tracks: UnifiedTrack[];
 }
@@ -268,6 +286,8 @@ export interface ToplistItem {
 
 export interface CloudTracksPage {
   tracks: UnifiedTrack[];
+  /** 服务端原始记录的下一页偏移，包含未映射或重复的记录。 */
+  nextOffset?: number;
   count: number;
   sizeBytes: number;
   maxSizeBytes: number;
@@ -305,6 +325,7 @@ export interface StreamResolution {
 }
 
 export interface AuthStatus {
+  accountId?: string;
   provider: OnlineProviderId;
   loggedIn: boolean;
   expired?: boolean;
@@ -352,7 +373,10 @@ export interface ShareResolveResult {
   playlist?: UnifiedPlaylist;
 }
 
+export const MAX_PLAYER_STATE_BYTES = 64 * 1024 * 1024;
+
 export interface PersistedPlayerState {
+  shuffleOrder?: number[];
   queue: UnifiedTrack[];
   currentIndex: number;
   playMode: PlayMode;

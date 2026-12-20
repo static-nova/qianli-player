@@ -1,3 +1,5 @@
+import { NavigationPage } from '@renderer/components/NavigationPage';
+import { closeOverlay, installNavigation } from '@renderer/utils/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import { findActiveLyricIndex } from '@shared/lyrics';
 import type { DesktopLyricsPayload } from '@shared/types';
@@ -33,10 +35,12 @@ import { installClickFeedback } from '@renderer/utils/click-feedback';
 import { resolveAppShortcutAction } from '@renderer/utils/keyboard-shortcuts';
 
 export function App() {
+  useEffect(installNavigation, []);
   const theme = useUiStore((s) => s.theme);
   const windowMaterial = useUiStore((s) => s.settings.windowMaterial);
   const ambientGlow = useUiStore((s) => s.settings.ambientGlow);
   const desktopLyricsEnabled = useUiStore((s) => s.settings.desktopLyricsEnabled);
+  const entry = useUiStore((s) => s.navHistory[s.navIndex]);
   const activeView = useUiStore((s) => s.activeView);
   const lyricsOpen = useUiStore((s) => s.lyricsOpen);
   const ambientColors = useUiStore((s) => s.ambientColors);
@@ -52,10 +56,6 @@ export function App() {
       ? (s.likedIds[currentTrack.provider] ?? []).includes(currentTrack.id)
       : false
   );
-  const trayTrackUid = currentTrack?.uid ?? '';
-  const trayTitle = currentTrack?.title ?? '';
-  const trayArtist = currentTrack ? currentTrack.artists.join(' / ') : '';
-
   const [searchFocusSeq, setSearchFocusSeq] = useState(0);
 
   const openSearchAndFocus = useCallback(() => {
@@ -134,29 +134,24 @@ export function App() {
     };
   }, []);
 
-  // 同步当前播放曲目、播放状态与喜欢态到系统托盘
+  // 只为系统提示及原生备用菜单同步所需字段。
+  const title = currentTrack?.title.trim();
+  const artist = currentTrack?.artists.join(' / ') ?? '';
   useEffect(() => {
-    const cleanTitle = trayTitle.trim();
-    const payload =
-      trayTrackUid && cleanTitle
-        ? {
-            title: cleanTitle,
-            artist: trayArtist,
-            isPlaying,
-            isLiked: isCurrentLiked
-          }
-        : null;
-    window.qianliAPI.updateTrayPlaybackState?.(payload);
-  }, [trayTrackUid, trayTitle, trayArtist, isPlaying, isCurrentLiked]);
+    window.qianliAPI.updateTrayPlaybackState?.(title
+      ? { title, artist, isPlaying, isLiked: isCurrentLiked }
+      : null);
+  }, [title, artist, isPlaying, isCurrentLiked]);
 
-  // 订阅主进程媒体快捷键与授权状态推送
   useEffect(() => {
     const offMedia = window.qianliAPI.onMediaAction((action) => {
       const player = usePlayerStore.getState();
       if (action === 'play-pause') player.togglePlay();
-      else if (action === 'next') void player.nextTrack();
-      else if (action === 'prev') void player.prevTrack();
-      else if (action === 'toggle-like') {
+      else if (action === 'next') {
+        void player.nextTrack();
+      } else if (action === 'prev') {
+        void player.prevTrack();
+      } else if (action === 'toggle-like') {
         const current = player.currentIndex >= 0 ? player.queue[player.currentIndex] : null;
         if (current && current.provider === 'netease') {
           void useLibraryStore.getState().toggleLikeTrack(current);
@@ -164,13 +159,20 @@ export function App() {
       }
     });
 
+    const offMediaSeek = window.qianliAPI.onMediaSeek?.((timeMs) => {
+      usePlayerStore.getState().seek(timeMs);
+    });
+
     const offAuth = window.qianliAPI.onAuthUpdated((status) => {
-      useAuthStore.getState().updateStatus(status);
+      const auth = useAuthStore.getState();
+      if (status.expired && auth.statuses[status.provider].expired) return;
+      auth.updateStatus(status);
       const library = useLibraryStore.getState();
       if (status.loggedIn && !status.expired) {
+        library.clearPrivateLibrary(status.provider);
         void library.fetchPlaylists(status.provider);
         void library.fetchLikedIds(status.provider);
-      } else if (!status.loggedIn && !status.offline) {
+      } else if (!status.loggedIn && !status.offline && !status.expired) {
         library.clearPrivateLibrary(status.provider);
       }
       if (status.provider === 'netease') {
@@ -229,6 +231,7 @@ export function App() {
 
     return () => {
       offMedia();
+      offMediaSeek?.();
       offAuth();
       offSystemTheme?.();
       offWindowState?.();
@@ -281,6 +284,7 @@ export function App() {
         ...(activeLine?.words && activeLine.words.length > 0 ? { words: activeLine.words } : {}),
         ...(activeLine ? { lineStartMs: activeLine.timeMs } : {}),
         ...(activeLine?.endMs !== undefined ? { lineEndMs: activeLine.endMs } : {}),
+        playbackRate: ui.settings.playbackRate,
         currentTimeMs: syncTimeMs,
         updatedAt: Date.now(),
         locked: ui.settings.desktopLyricsLocked,
@@ -355,6 +359,7 @@ export function App() {
     const unsubUi = useUiStore.subscribe((state, prev) => {
       if (
         state.theme !== prev.theme ||
+        state.settings.playbackRate !== prev.settings.playbackRate ||
         state.settings.desktopLyricsLocked !== prev.settings.desktopLyricsLocked ||
         state.settings.desktopLyricsFontSize !== prev.settings.desktopLyricsFontSize ||
         state.settings.desktopLyricsOpacity !== prev.settings.desktopLyricsOpacity ||
@@ -394,18 +399,7 @@ export function App() {
           closeTrackContextMenu();
           return;
         }
-        const ui = useUiStore.getState();
-        if (ui.settingsOpen) {
-          ui.setSettingsOpen(false);
-        } else if (ui.authModalProvider) {
-          ui.closeAuthModal();
-        } else if (ui.lyricsOpen && ui.lyricsQueueOpen) {
-          ui.setLyricsQueueOpen(false);
-        } else if (ui.queueOpen) {
-          ui.setQueueOpen(false);
-        } else if (ui.lyricsOpen) {
-          ui.setLyricsOpen(false);
-        }
+        if (closeOverlay()) e.preventDefault();
         return;
       }
 
@@ -524,7 +518,7 @@ export function App() {
           <ExpiredAuthBanner />
 
           <main className="flex-1 min-h-0 overflow-hidden relative">
-            <div key={activeView} className="qianli-view-enter h-full w-full">
+            <NavigationPage key={JSON.stringify([activeView, entry.key, entry.submitted?.keyword])} entry={entry}>
               {activeView === 'home' ? (
                 <HomeView />
               ) : activeView === 'daily' ? (
@@ -548,13 +542,15 @@ export function App() {
               ) : (
                 <PlaylistView />
               )}
-            </div>
+            </NavigationPage>
           </main>
+
+          {/* 悬浮播控栏随右侧内容区居中 */}
+          <FloatingDock />
         </div>
       </div>
 
-      {/* 居中悬浮播控胶囊、队列抽屉、全屏沉浸歌词、设置弹窗、登录弹窗、右键菜单与非阻塞 Toast */}
-      <FloatingDock />
+      {/* 队列抽屉、全屏沉浸歌词、设置弹窗、登录弹窗、右键菜单与非阻塞 Toast */}
       <QueueDrawer />
       <ImmersiveLyrics />
       <SettingsModal />

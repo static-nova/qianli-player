@@ -17,11 +17,15 @@
   "include": [
     "src/renderer/**/*",
     "src/shared/**/*",
+    "tests/navigation.test.ts",
+    "tests/desktop-lyrics-ui.test.ts",
     "tests/player-store.test.ts",
     "tests/library-store.test.ts",
+    "tests/playlist-order.test.ts",
     "tests/click-feedback.test.ts",
     "tests/clipboard.test.ts",
     "tests/smart-transition.test.ts",
-    "tests/keyboard-shortcuts.test.ts"
+    "tests/keyboard-shortcuts.test.ts",
+    "tests/album-navigation.test.ts"
   ]
 }

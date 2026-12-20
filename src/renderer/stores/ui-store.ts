@@ -1,9 +1,14 @@
 import { create } from 'zustand';
-import { DEFAULT_APP_SETTINGS, sanitizeAppSettings } from '@shared/settings';
+import {
+  DEFAULT_APP_SETTINGS,
+  sanitizeAppSettings,
+  sanitizeDesktopLyricsFontSize
+} from '@shared/settings';
 import type {
   AppSettings,
   DesktopLyricsSettingsPatch,
   OnlineProviderId,
+  SearchType,
   ThemeMode,
   WindowMaterial,
   WindowStateSnapshot,
@@ -23,6 +28,17 @@ export type ActiveView =
   | 'album'
   | 'search';
 
+export interface NavigationEntry {
+  scrollTop?: number;
+  submitted?: { keyword: string; type: SearchType };
+  playlistState?: { query: string; sort: 'default' | 'title' | 'artist' | 'duration'; direction: 'asc' | 'desc'; top: number };
+  artistTab?: 'songs' | 'albums';
+  snapshot?: () => boolean;
+  view: ActiveView;
+  key?: string;
+  restore?: () => void;
+}
+
 interface ToastState {
   id: number;
   message: string;
@@ -33,7 +49,7 @@ interface UiStore {
   settings: AppSettings;
   activeView: ActiveView;
   sidebarCollapsed: boolean;
-  navHistory: ActiveView[];
+  navHistory: NavigationEntry[];
   navIndex: number;
   queueOpen: boolean;
   lyricsOpen: boolean;
@@ -52,9 +68,12 @@ interface UiStore {
   syncDesktopLyricsFromMain(patch: DesktopLyricsSettingsPatch): void;
   hydrateSettings(settings: AppSettings, fallbackTheme?: ThemeMode): void;
   applyResolvedSystemTheme(effectiveTheme: ThemeMode): void;
-  setActiveView(view: ActiveView): void;
+  setActiveView(view: ActiveView, key?: string, restore?: () => void): void;
+  pushSearch(): void;
+  forgetPlaylists(id?: string): void;
   goBack(): void;
   goForward(): void;
+  goHome(): void;
   setSidebarCollapsed(collapsed: boolean): void;
   toggleSidebarCollapsed(): void;
   setQueueOpen(open: boolean): void;
@@ -121,7 +140,7 @@ export const useUiStore = create<UiStore>((set, get) => ({
   },
   activeView: 'home',
   sidebarCollapsed: readInitialSidebarCollapsed(),
-  navHistory: ['home'],
+  navHistory: [{ view: 'home' }],
   navIndex: 0,
   queueOpen: false,
   lyricsOpen: false,
@@ -209,6 +228,13 @@ export const useUiStore = create<UiStore>((set, get) => ({
       rawNext.desktopLyricsLocked = patch.locked;
       changed = true;
     }
+    if (typeof patch.fontSize === 'number' && Number.isFinite(patch.fontSize)) {
+      const safeFont = sanitizeDesktopLyricsFontSize(patch.fontSize);
+      if (safeFont !== prev.desktopLyricsFontSize) {
+        rawNext.desktopLyricsFontSize = safeFont;
+        changed = true;
+      }
+    }
     if (patch.bounds) {
       const pb = prev.desktopLyricsBounds;
       if (
@@ -260,14 +286,37 @@ export const useUiStore = create<UiStore>((set, get) => ({
     syncDomAppearance(effectiveTheme, get().settings.windowMaterial);
   },
 
-  setActiveView(activeView) {
+  pushSearch() {
+    const { navHistory, navIndex } = get();
+    const history: NavigationEntry[] = navHistory.slice(0, navIndex + 1);
+    history.push({ view: 'search' });
+    const trimmed = history.slice(-20);
+    set({ activeView: 'search', navHistory: trimmed, navIndex: trimmed.length - 1 });
+  },
+
+  forgetPlaylists(id) {
+    const { navHistory, navIndex } = get();
+    const keep = (entry: NavigationEntry) => entry.view !== 'playlist' || (id !== undefined && entry.key !== id);
+    if (navHistory.every(keep)) return;
+    const previous = navHistory.slice(0, navIndex).filter(keep);
+    const current = navHistory[navIndex];
+    const next: NavigationEntry = keep(current) ? current : { view: 'home' };
+    if (!keep(current) && previous.at(-1)?.view === 'home') previous.pop();
+    set({
+      navHistory: [...previous, next, ...navHistory.slice(navIndex + 1).filter(keep)],
+      navIndex: previous.length,
+      activeView: next.view
+    });
+  },
+
+  setActiveView(activeView, key, restore) {
     const { navHistory, navIndex } = get();
     const current = navHistory[navIndex];
-    if (current === activeView) {
+    if (current?.view === activeView && current.key === key) {
       set({ activeView, lyricsOpen: false, lyricsQueueOpen: false });
       return;
     }
-    const nextHistory = [...navHistory.slice(0, navIndex + 1), activeView].slice(-20);
+    const nextHistory = [...navHistory.slice(0, navIndex + 1), { view: activeView, key, restore }].slice(-20);
     set({
       activeView,
       navHistory: nextHistory,
@@ -282,11 +331,13 @@ export const useUiStore = create<UiStore>((set, get) => ({
     if (navIndex <= 0) return;
     const nextIdx = navIndex - 1;
     set({
-      activeView: navHistory[nextIdx],
+      activeView: navHistory[nextIdx].view,
       navIndex: nextIdx,
       lyricsOpen: false,
       lyricsQueueOpen: false
     });
+    const target = navHistory[nextIdx];
+    if (!target.snapshot?.()) target.restore?.();
   },
 
   goForward() {
@@ -294,8 +345,20 @@ export const useUiStore = create<UiStore>((set, get) => ({
     if (navIndex >= navHistory.length - 1) return;
     const nextIdx = navIndex + 1;
     set({
-      activeView: navHistory[nextIdx],
+      activeView: navHistory[nextIdx].view,
       navIndex: nextIdx,
+      lyricsOpen: false,
+      lyricsQueueOpen: false
+    });
+    const target = navHistory[nextIdx];
+    if (!target.snapshot?.()) target.restore?.();
+  },
+
+  goHome() {
+    set({
+      activeView: 'home',
+      navHistory: [{ view: 'home' }],
+      navIndex: 0,
       lyricsOpen: false,
       lyricsQueueOpen: false
     });

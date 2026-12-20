@@ -1,14 +1,20 @@
 import { memo, useState, type MouseEvent } from 'react';
 import { FolderPlus, Heart, Music2, Play, Plus } from 'lucide-react';
 import type { UnifiedTrack } from '@shared/types';
+import { useLibraryStore } from '@renderer/stores/library-store';
+import { usePlayerStore } from '@renderer/stores/player-store';
 
 interface TrackRowProps {
   track: UnifiedTrack;
   index: number;
+  selected?: boolean;
+  onSelectRow?: (index: number, range: boolean) => void;
   isCurrent: boolean;
   isPlaying: boolean;
   isLiked?: boolean;
   metaLabel?: string;
+  hideAlbumColumn?: boolean;
+  onOpenAlbum?: (track: UnifiedTrack) => void;
   onPlay: (track: UnifiedTrack) => void;
   onEnqueue: (track: UnifiedTrack) => void;
   onToggleLike?: (track: UnifiedTrack) => void;
@@ -27,10 +33,13 @@ function formatDuration(ms: number): string {
 export const TrackRow = memo(function TrackRow({
   track,
   index,
+  selected, onSelectRow,
   isCurrent,
   isPlaying,
   isLiked = false,
   metaLabel,
+  hideAlbumColumn = false,
+  onOpenAlbum,
   onPlay,
   onEnqueue,
   onToggleLike,
@@ -40,13 +49,35 @@ export const TrackRow = memo(function TrackRow({
   const [brokenCoverUrl, setBrokenCoverUrl] = useState<string | null>(null);
   const showCover = Boolean(track.coverUrl) && brokenCoverUrl !== track.coverUrl;
   const isLocal = track.provider === 'local';
+  const albumName = track.album?.trim() ?? '';
+  const albumId = !isLocal ? track.albumId?.trim() ?? '' : '';
+  const canOpenAlbum = Boolean(albumName && albumId && albumId !== '0');
+  const isAlbumClickable = canOpenAlbum && selected === undefined;
+
+  const handleAlbumClick = (e: MouseEvent<HTMLButtonElement>) => {
+    if (onSelectRow && (selected !== undefined || e.ctrlKey || e.metaKey || e.shiftKey)) {
+      return;
+    }
+    e.stopPropagation();
+    if (onOpenAlbum) {
+      onOpenAlbum(track);
+      return;
+    }
+    void useLibraryStore.getState().openAlbum(albumId);
+  };
 
   return (
     <div
       role="button"
       tabIndex={0}
       data-current={isCurrent ? 'true' : 'false'}
-      onClick={() => onPlay(track)}
+      aria-pressed={selected}
+      style={selected ? { boxShadow: 'inset 0 0 0 1px var(--am-accent-text)', background: 'var(--surface-2)' } : undefined}
+      onClick={e => {
+        if (onSelectRow && (selected !== undefined || e.ctrlKey || e.metaKey || e.shiftKey)) {
+          onSelectRow(index, e.shiftKey);
+        } else onPlay(track);
+      }}
       onContextMenu={(e) => {
         if (!onContextMenu) return;
         e.preventDefault();
@@ -56,52 +87,80 @@ export const TrackRow = memo(function TrackRow({
         if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          onPlay(track);
+          if (onSelectRow && selected !== undefined) onSelectRow(index, e.shiftKey);
+          else onPlay(track);
         }
       }}
-      className={`qianli-press-row qianli-ripple group h-[52px] flex items-center gap-3 px-3 rounded-xl cursor-pointer ${
+      className={`qianli-press-row am-track-zebra qianli-ripple group h-[52px] flex items-center gap-3 px-3 rounded-[8px] cursor-pointer ${
         !track.playable ? 'opacity-50' : ''
       }`}
     >
       {/* 序号 / 播放动效 */}
       <div className="w-7 shrink-0 flex items-center justify-center">
-        {isCurrent && isPlaying ? (
-          <div className="flex items-end gap-[2.5px] h-3.5" aria-label="正在播放">
-            <span
-              className="w-[2.5px] h-full rounded-full eq-bar-1"
-              style={{ background: 'var(--badge-netease-text)' }}
-            />
-            <span
-              className="w-[2.5px] h-full rounded-full eq-bar-2"
-              style={{ background: 'var(--badge-netease-text)' }}
-            />
-            <span
-              className="w-[2.5px] h-full rounded-full eq-bar-3"
-              style={{ background: 'var(--badge-netease-text)' }}
-            />
-          </div>
+        {selected !== undefined ? (
+          <input type="checkbox" readOnly checked={selected} aria-label={'选择' + track.title} className="accent-[var(--am-accent-text)]"/>
+        ) : isCurrent && isPlaying ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              usePlayerStore.getState().togglePlay();
+            }}
+            title="暂停"
+            aria-label={`暂停 ${track.title}`}
+            className="qianli-press-icon w-7 h-7 rounded-[7px] flex items-center justify-center cursor-pointer"
+          >
+            <span className="flex items-end gap-[2.5px] h-3.5" aria-hidden="true">
+              <span
+                className="w-[2.5px] h-full rounded-full eq-bar-1"
+                style={{ background: 'var(--am-accent)' }}
+              />
+              <span
+                className="w-[2.5px] h-full rounded-full eq-bar-2"
+                style={{ background: 'var(--am-accent)' }}
+              />
+              <span
+                className="w-[2.5px] h-full rounded-full eq-bar-3"
+                style={{ background: 'var(--am-accent)' }}
+              />
+            </span>
+          </button>
         ) : (
-          <>
+          <button
+            type="button"
+            onClick={(e) => {
+              if (isCurrent) {
+                e.stopPropagation();
+                usePlayerStore.getState().togglePlay();
+              }
+            }}
+            title={isCurrent ? '继续播放' : '播放'}
+            aria-label={isCurrent ? `继续播放 ${track.title}` : `播放 ${track.title}`}
+            className="w-7 h-7 rounded-[7px] flex items-center justify-center cursor-pointer"
+          >
             <span
               className={`text-[12px] tabular-nums group-hover:hidden ${
                 isCurrent ? 'font-semibold' : ''
               }`}
-              style={{ color: isCurrent ? 'var(--text-primary)' : 'var(--text-muted)' }}
+              style={{ color: isCurrent ? 'var(--am-accent-text)' : 'var(--text-muted)' }}
             >
               {String(index + 1).padStart(2, '0')}
             </span>
             <Play
               className="w-3.5 h-3.5 hidden group-hover:block fill-current"
-              style={{ color: 'var(--text-primary)' }}
+              style={{ color: 'var(--am-accent)' }}
             />
-          </>
+          </button>
         )}
       </div>
 
-      {/* 封面缩略图 */}
+      {/* 封面缩略图（Apple Music 6px 紧凑圆角与细内描边） */}
       <div
-        className="w-9 h-9 rounded-lg overflow-hidden shrink-0 flex items-center justify-center"
-        style={{ background: 'var(--surface-1)' }}
+        className="w-10 h-10 rounded-[6px] overflow-hidden shrink-0 flex items-center justify-center"
+        style={{
+          background: 'var(--surface-1)',
+          boxShadow: 'inset 0 0 0 1px var(--artwork-ring)'
+        }}
       >
         {showCover ? (
           <img
@@ -116,19 +175,21 @@ export const TrackRow = memo(function TrackRow({
         )}
       </div>
 
-      {/* 曲名、微徽章与歌手专辑 */}
+      {/* 曲名、微徽章与歌手 */}
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5 min-w-0">
           <span
-            className="text-[13.5px] font-medium truncate"
-            style={{ color: 'var(--text-primary)' }}
+            className={`text-[13px] tracking-[-0.006em] truncate ${
+              isCurrent ? 'font-semibold' : 'font-medium'
+            }`}
+            style={{ color: isCurrent ? 'var(--am-accent-text)' : 'var(--text-primary)' }}
           >
             {track.title}
           </span>
 
           {isLocal && (
             <span
-              className="text-[10px] px-1.5 py-[1px] rounded-md font-medium shrink-0"
+              className="text-[9.5px] px-1.5 py-[1px] rounded-[5px] font-medium shrink-0"
               style={{
                 background: 'var(--badge-local-bg)',
                 color: 'var(--badge-local-text)'
@@ -140,7 +201,7 @@ export const TrackRow = memo(function TrackRow({
 
           {track.isPreviewOnly && (
             <span
-              className="text-[10px] px-1.5 py-[1px] rounded-md font-medium shrink-0"
+              className="text-[9.5px] px-1.5 py-[1px] rounded-[5px] font-medium shrink-0"
               style={{
                 background: 'var(--badge-preview-bg)',
                 color: 'var(--badge-preview-text)'
@@ -152,7 +213,7 @@ export const TrackRow = memo(function TrackRow({
 
           {!track.playable && (
             <span
-              className="text-[10px] px-1.5 py-[1px] rounded-md shrink-0"
+              className="text-[9.5px] px-1.5 py-[1px] rounded-[5px] shrink-0"
               style={{
                 background: 'var(--pill-bg)',
                 color: 'var(--text-muted)'
@@ -163,11 +224,57 @@ export const TrackRow = memo(function TrackRow({
           )}
         </div>
 
-        <div className="text-[11.5px] truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-          {track.artists.join(' / ') || '未知歌手'}
-          {track.album ? ` · ${track.album}` : ''}
+        <div
+          className="flex items-center min-w-0 text-[11.5px] mt-0.5"
+          style={{ color: 'var(--text-secondary)' }}
+        >
+          <span className="truncate">{track.artists.join(' / ') || '未知歌手'}</span>
+          {!hideAlbumColumn && albumName ? (
+            <span className="md:hidden inline-flex items-center min-w-0 shrink">
+              <span className="mx-1 shrink-0" aria-hidden="true">·</span>
+              {isAlbumClickable ? (
+                <button
+                  type="button"
+                  data-album-trigger="inline"
+                  onClick={handleAlbumClick}
+                  title={`打开专辑 · ${albumName}`}
+                  aria-label={`打开专辑 ${albumName}`}
+                  className="truncate text-left rounded-[4px] hover:underline hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+                >
+                  {albumName}
+                </button>
+              ) : (
+                <span className="truncate">{albumName}</span>
+              )}
+            </span>
+          ) : null}
         </div>
       </div>
+
+      {/* 宽屏独立专辑列（贴近 Apple Music macOS 表格列结构） */}
+      {!hideAlbumColumn && (
+        <div
+          className="hidden md:flex items-center w-[26%] lg:w-[28%] shrink-0 text-[12px] pr-2 min-w-0"
+          style={{ color: 'var(--text-secondary)' }}
+        >
+          {isAlbumClickable ? (
+            <button
+              type="button"
+              data-album-trigger="column"
+              onClick={handleAlbumClick}
+              title={`打开专辑 · ${albumName}`}
+              aria-label={`打开专辑 ${albumName}`}
+              className="max-w-full truncate text-left py-1 rounded-[4px] hover:underline hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+            >
+              {albumName}
+            </button>
+          ) : (
+            <span className="truncate" title={albumName || undefined}>
+              {albumName || '—'}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* 行内操作区：红心喜欢、收藏到歌单（仅在线曲目）、加入播放队列 */}
       <div className="flex items-center gap-0.5 shrink-0">
@@ -181,10 +288,10 @@ export const TrackRow = memo(function TrackRow({
             title={isLiked ? '取消喜欢' : '喜欢'}
             aria-label={isLiked ? `取消喜欢 ${track.title}` : `喜欢 ${track.title}`}
             aria-pressed={isLiked}
-            className={`qianli-press-icon qianli-ripple w-7 h-7 rounded-lg flex items-center justify-center acrylic-hover shrink-0 cursor-pointer transition-opacity ${
+            className={`qianli-press-icon qianli-ripple w-7 h-7 rounded-[7px] flex items-center justify-center acrylic-hover shrink-0 cursor-pointer transition-opacity ${
               isLiked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
             }`}
-            style={{ color: isLiked ? 'var(--badge-netease-text)' : 'var(--text-secondary)' }}
+            style={{ color: isLiked ? 'var(--heart-red)' : 'var(--text-secondary)' }}
           >
             <Heart
               className={`w-3.5 h-3.5 ${isLiked ? 'fill-current qianli-heart-pop' : ''}`}
@@ -202,7 +309,7 @@ export const TrackRow = memo(function TrackRow({
             }}
             title="收藏到歌单"
             aria-label={`将 ${track.title} 收藏到歌单`}
-            className="qianli-press-icon qianli-ripple w-7 h-7 rounded-lg flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 acrylic-hover shrink-0 cursor-pointer transition-opacity"
+            className="qianli-press-icon qianli-ripple w-7 h-7 rounded-[7px] flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 acrylic-hover shrink-0 cursor-pointer transition-opacity"
             style={{ color: 'var(--text-secondary)' }}
           >
             <FolderPlus className="w-3.5 h-3.5" />
@@ -217,7 +324,7 @@ export const TrackRow = memo(function TrackRow({
           }}
           title="加入播放队列"
           aria-label={`将 ${track.title} 加入播放队列`}
-          className="qianli-press-icon qianli-ripple w-7 h-7 rounded-lg flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 acrylic-hover shrink-0 cursor-pointer transition-opacity"
+          className="qianli-press-icon qianli-ripple w-7 h-7 rounded-[7px] flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 acrylic-hover shrink-0 cursor-pointer transition-opacity"
           style={{ color: 'var(--text-secondary)' }}
         >
           <Plus className="w-3.5 h-3.5" />

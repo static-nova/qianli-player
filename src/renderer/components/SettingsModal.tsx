@@ -1,16 +1,23 @@
+import { SettingsBackup } from './SettingsBackup';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   AlignLeft,
+  AudioLines,
   AppWindow,
   Check,
+  ChevronRight,
   Disc3,
   Download,
   FolderOpen,
   HardDrive,
   Info,
+  Minimize2,
   Palette,
+  PanelLeft,
+  Power,
+  QrCode,
   RefreshCw,
-  Settings,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -20,6 +27,7 @@ import {
 import { PLAYBACK_RATE_OPTIONS } from '@shared/audio-eq';
 import { AUDIO_QUALITY_OPTIONS } from '@shared/audio-quality';
 import {
+  DEFAULT_APP_SETTINGS,
   DESKTOP_LYRICS_FONT_SIZE_MAX,
   DESKTOP_LYRICS_FONT_SIZE_MIN,
   DESKTOP_LYRICS_OPACITY_MAX,
@@ -58,48 +66,48 @@ const TABS: ReadonlyArray<TabMeta> = [
     id: 'appearance',
     short: '外观',
     title: '外观与材质',
-    desc: '主题、玻璃材质与流光',
-    subtitle: '自定义窗口玻璃质感、日夜主题与动态流光氛围',
+    desc: '主题、材质与流光',
+    subtitle: '选择界面配色、窗口材质和侧栏样式',
     icon: Palette
   },
   {
     id: 'playback',
     short: '播放',
     title: '播放与音质',
-    desc: '音质、音效与磁盘缓存',
-    subtitle: '精细掌控音源优先级、无缝过渡混音、倍速输出设备与本地缓存',
+    desc: '音质、输出与缓存',
+    subtitle: '设置音源优先级、曲目过渡、音频输出和缓存',
     icon: Disc3
   },
   {
     id: 'lyrics',
     short: '歌词',
     title: '沉浸歌词与桌面词',
-    desc: '字号、译文、桌面悬浮词',
-    subtitle: '所见即所得调校全屏沉浸歌词排版与桌面透明悬浮歌词',
+    desc: '排版与桌面歌词',
+    subtitle: '预览全屏歌词排版，调整桌面歌词窗口',
     icon: AlignLeft
   },
   {
     id: 'window',
     short: '窗口',
     title: '窗口与系统',
-    desc: '托盘行为、开机自启',
-    subtitle: '管理主窗口关闭动作与 Windows 系统级自启驻留',
+    desc: '托盘、自启与快捷键',
+    subtitle: '设置关闭窗口、开机启动和后台快捷键',
     icon: AppWindow
   },
   {
     id: 'account',
     short: '账号',
     title: '音乐账号',
-    desc: '网易云授权与安全加密',
-    subtitle: '管理平台登录状态、歌单同步与本地安全凭证库',
+    desc: '网易云登录与同步',
+    subtitle: '管理网易云音乐登录状态与歌单同步',
     icon: UserRound
   },
   {
     id: 'about',
     short: '关于',
     title: '关于与诊断',
-    desc: '版本、日志与软件更新',
-    subtitle: '查看运行环境、磁盘缓存、脱敏诊断日志与软件版本更新',
+    desc: '备份、日志与更新',
+    subtitle: '备份偏好，查看版本、缓存、诊断日志和软件更新',
     icon: Info
   }
 ];
@@ -109,9 +117,9 @@ const THEME_OPTIONS: ReadonlyArray<{
   label: string;
   desc: string;
 }> = [
-  { value: 'dark', label: '暗夜磨砂', desc: '深邃低眩光亚克力，夜间沉浸聆听' },
-  { value: 'light', label: '冰透浅色', desc: '清透柔和浅霜质感，贴合明亮桌面' },
-  { value: 'system', label: '跟随系统', desc: '随 Windows 日夜外观自动切换' }
+  { value: 'dark', label: '暗夜磨砂', desc: '柔和暗色，适合夜间聆听' },
+  { value: 'light', label: '冰透浅色', desc: '清透浅色，适合明亮环境' },
+  { value: 'system', label: '跟随系统', desc: '随 Windows 外观自动切换' }
 ];
 
 const MATERIAL_OPTIONS: ReadonlyArray<{
@@ -124,25 +132,25 @@ const MATERIAL_OPTIONS: ReadonlyArray<{
     value: 'acrylic',
     label: '亚克力',
     desc: '高透磨砂玻璃质感',
-    swatch: 'linear-gradient(135deg, rgba(56,189,248,0.34), rgba(129,140,248,0.22))'
+    swatch: 'radial-gradient(ellipse at 10% 0%, #d7f9ff, transparent 60%), linear-gradient(125deg, #72b4ce, #adc8ef 54%, #a7a9d8)'
   },
   {
-    value: 'mica',
-    label: '云母 Mica',
-    desc: 'Win11 原生壁纸采样',
-    swatch: 'linear-gradient(135deg, rgba(148,163,184,0.34), rgba(56,189,248,0.16))'
+    value: 'aurora',
+    label: '极光琉璃',
+    desc: '青绿与蓝紫弧光',
+    swatch: 'var(--aurora-glass), #142044'
   },
   {
-    value: 'tabbed',
-    label: '云母 Tabbed',
-    desc: '深邃高对比桌面层次',
-    swatch: 'linear-gradient(135deg, rgba(51,65,85,0.55), rgba(30,41,59,0.35))'
+    value: 'sunset',
+    label: '暮霞柔雾',
+    desc: '杏色与玫瑰柔光',
+    swatch: 'var(--sunset-haze), #462942'
   },
   {
-    value: 'solid',
-    label: '纯色低耗',
-    desc: '关闭透明合成更顺滑',
-    swatch: 'linear-gradient(135deg, #1e2436, #111521)'
+    value: 'satin',
+    label: '月光缎面',
+    desc: '不透明银灰细纹',
+    swatch: 'var(--moon-satin)'
   }
 ];
 
@@ -154,12 +162,12 @@ const CLOSE_ACTION_CARDS: ReadonlyArray<{
   {
     value: 'tray',
     title: '最小化到系统托盘',
-    desc: '隐藏主窗口但保持后台流畅播放，单击托盘图标瞬间唤回'
+    desc: '在后台继续播放，单击托盘图标返回'
   },
   {
     value: 'quit',
     title: '直接退出浅璃',
-    desc: '关闭窗口时同时结束播放与后台进程，释放内存占用'
+    desc: '停止播放并结束后台进程'
   }
 ];
 
@@ -206,109 +214,90 @@ function formatCacheSize(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+/** 用同一幅唱片、歌词和底栏示意图对比主题，跟随系统时各显示一半。 */
 function ThemePreviewThumb({ type }: { type: ThemePreference }) {
-  if (type === 'dark') {
-    return (
-      <div
-        className="qianli-settings-theme-preview rounded-xl mb-3 p-2.5 flex flex-col justify-between relative overflow-hidden"
-        style={{
-          background: 'linear-gradient(135deg, #121826, #1d263b)',
-          border: '1px solid rgba(255, 255, 255, 0.12)'
-        }}
-      >
-        <div className="flex items-center gap-1.5">
-          <span className="w-2 h-2 rounded-full bg-sky-400/75" />
-          <span className="h-1.5 w-12 rounded-full bg-white/35" />
-        </div>
-        <div className="flex items-end justify-between gap-2">
-          <div className="space-y-1.5 flex-1">
-            <span className="block h-1.5 w-3/4 rounded-full bg-white/45" />
-            <span className="block h-1 w-1/2 rounded-full bg-white/20" />
-          </div>
-          <span className="w-5 h-5 rounded-full bg-white/90 shrink-0" />
-        </div>
-      </div>
-    );
-  }
-
-  if (type === 'light') {
-    return (
-      <div
-        className="qianli-settings-theme-preview rounded-xl mb-3 p-2.5 flex flex-col justify-between relative overflow-hidden"
-        style={{
-          background: 'linear-gradient(135deg, #eef4fc, #ffffff)',
-          border: '1px solid rgba(15, 23, 42, 0.10)'
-        }}
-      >
-        <div className="flex items-center gap-1.5">
-          <span className="w-2 h-2 rounded-full bg-sky-500/75" />
-          <span className="h-1.5 w-12 rounded-full bg-slate-800/30" />
-        </div>
-        <div className="flex items-end justify-between gap-2">
-          <div className="space-y-1.5 flex-1">
-            <span className="block h-1.5 w-3/4 rounded-full bg-slate-900/40" />
-            <span className="block h-1 w-1/2 rounded-full bg-slate-900/18" />
-          </div>
-          <span className="w-5 h-5 rounded-full bg-slate-900/85 shrink-0" />
-        </div>
-      </div>
-    );
-  }
-
+  const schemes = type === 'system' ? ['dark', 'light'] : [type];
   return (
-    <div
-      className="qianli-settings-theme-preview rounded-xl mb-3 relative overflow-hidden flex"
-      style={{ border: '1px solid var(--border-subtle)' }}
-    >
-      <div
-        className="w-1/2 h-full p-2.5 flex flex-col justify-between"
-        style={{ background: 'linear-gradient(135deg, #121826, #1d263b)' }}
-      >
-        <span className="w-2 h-2 rounded-full bg-sky-400/80" />
-        <span className="block h-1.5 w-4/5 rounded-full bg-white/45" />
+    <span className="qianli-settings-theme-preview relative block overflow-hidden" aria-hidden="true">
+      {schemes.map((scheme) => (
+        <svg key={scheme} data-scheme={scheme} viewBox="0 0 180 88" className="absolute inset-0 size-full">
+          <circle cx="64" cy="35" r="21" fill="#151b2b" />
+          <g fill="none" stroke="white" strokeOpacity=".15">
+            <circle cx="64" cy="35" r="18" />
+            <circle cx="64" cy="35" r="15" />
+            <circle cx="64" cy="35" r="12" />
+          </g>
+          <circle cx="64" cy="35" r="7" fill="#5bb7dc" />
+          <rect x="25" y="12" width="46" height="46" rx="6" fill="#79cbea" />
+          <circle cx="55" cy="26" r="8" fill="#fff0c3" />
+          <path d="M25 40 36 27 53 42 65 32 71 37V52H25Z" fill="#4097bf" />
+          <path d="M25 38 44 45 58 38 71 43V52Q71 58 65 58H31Q25 58 25 52Z" fill="#205887" />
+          <path d="M25 52 41 47 54 50 71 45V52Q71 58 65 58H31Q25 58 25 52Z" fill="#14355f" />
+          <g fill="currentColor">
+            <rect x="99" y="20" width="40" height="3" rx="1.5" opacity=".28" />
+            <rect x="99" y="29" width="57" height="5" rx="2.5" opacity=".94" />
+            <rect x="99" y="40" width="47" height="3" rx="1.5" opacity=".46" />
+            <rect x="99" y="49" width="34" height="3" rx="1.5" opacity=".28" />
+            <rect x="24" y="65" width="132" height="15" rx="7.5" opacity=".13" />
+            <path d="M72 69v7h1.5v-7zm2 3.5 6 3.5v-7zm34-3.5v7h-1.5v-7zm-2 3.5-6 3.5v-7z" />
+            <path fillRule="evenodd" d="M96 72.5a6 6 0 1 1-12 0 6 6 0 1 1 12 0ZM88.5 69.5v6l4.7-3Z" />
+            <rect x="34" y="71" width="23" height="3" rx="1.5" opacity=".4" />
+            <path d="M128 71v3m4-5v7m4-8v9m4-7v5m4-4v3" stroke="currentColor" strokeWidth="2" strokeLinecap="round" opacity=".7" />
+          </g>
+        </svg>
+      ))}
+    </span>
+  );
+}
+
+function ChoiceLabel({ children, active }: { children: ReactNode; active: boolean }) {
+  return (
+    <span className="qianli-settings-row-title flex items-center justify-between gap-1 font-semibold">
+      {children}
+      {active && (
+        <span aria-hidden="true" className="qianli-settings-check grid size-4 shrink-0 place-items-center rounded-full">
+          <Check className="size-3" strokeWidth={3} />
+        </span>
+      )}
+    </span>
+  );
+}
+
+function SettingRow({
+  title, desc, icon: Icon, muted, children
+}: {
+  title: string;
+  desc: string;
+  icon?: typeof Palette;
+  muted?: boolean;
+  children?: ReactNode;
+}) {
+  return (
+    <div className={`qianli-settings-row flex flex-wrap items-center gap-x-4 gap-y-2 ${muted ? 'opacity-55' : ''}`}>
+      <div className="flex min-w-0 flex-1 basis-48 items-center gap-3">
+        {Icon && <Icon aria-hidden="true" className="size-[18px] shrink-0 text-[var(--settings-ink)]" />}
+        <div className="min-w-0">
+          <div className="qianli-settings-row-title font-medium">{title}</div>
+          <div className="qianli-settings-row-desc mt-0.5">{desc}</div>
+        </div>
       </div>
-      <div
-        className="w-1/2 h-full p-2.5 flex flex-col justify-between items-end"
-        style={{ background: 'linear-gradient(135deg, #eef4fc, #ffffff)' }}
-      >
-        <span className="w-2 h-2 rounded-full bg-amber-400" />
-        <span className="block h-1.5 w-4/5 rounded-full bg-slate-900/35" />
-      </div>
+      {children}
     </div>
   );
 }
 
 function SettingSwitchRow({
-  title,
-  desc,
-  checked,
-  disabled = false,
-  onChange
+  title, desc, icon, checked, disabled = false, onChange
 }: {
   title: string;
   desc: string;
+  icon?: typeof Palette;
   checked: boolean;
   disabled?: boolean;
   onChange: (next: boolean) => void;
 }) {
   return (
-    <div
-      className={`flex items-center justify-between gap-4 py-3 first:pt-0.5 last:pb-0.5 ${
-        disabled ? 'opacity-45' : ''
-      }`}
-    >
-      <div className="min-w-0">
-        <div className="qianli-settings-row-title font-medium" style={{ color: 'var(--text-primary)' }}>
-          {title}
-        </div>
-        <div
-          className="qianli-settings-row-desc leading-snug mt-0.5"
-          style={{ color: 'var(--text-muted)' }}
-        >
-          {desc}
-        </div>
-      </div>
-
+    <SettingRow title={title} desc={desc} icon={icon} muted={disabled}>
       <button
         type="button"
         role="switch"
@@ -316,28 +305,16 @@ function SettingSwitchRow({
         aria-label={title}
         disabled={disabled}
         onClick={() => onChange(!checked)}
-        className="qianli-settings-switch qianli-press relative rounded-full shrink-0 flex items-center cursor-pointer disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-        style={{
-          background: checked ? 'var(--pill-active-bg)' : 'var(--surface-2)',
-          border: '1px solid var(--border-subtle)'
-        }}
+        className="qianli-settings-switch qianli-press flex shrink-0 items-center rounded-full"
       >
-        <span
-          className="qianli-switch-thumb block rounded-full shadow-sm"
-          style={{
-            background: checked ? 'var(--pill-active-text)' : 'var(--text-secondary)'
-          }}
-        />
+        <span className="qianli-switch-thumb block rounded-full bg-white" />
       </button>
-    </div>
+    </SettingRow>
   );
 }
 
 function SettingSegmented<T extends string>({
-  options,
-  value,
-  disabled = false,
-  onChange
+  options, value, disabled = false, onChange
 }: {
   options: ReadonlyArray<{ value: T; label: string }>;
   value: T;
@@ -345,65 +322,33 @@ function SettingSegmented<T extends string>({
   onChange: (next: T) => void;
 }) {
   return (
-    <div
-      className={`inline-flex items-center p-1 rounded-xl shrink-0 ${disabled ? 'opacity-45' : ''}`}
-      style={{
-        background: 'var(--pill-bg)',
-        border: '1px solid var(--divider)'
-      }}
-    >
-      {options.map((item) => {
-        const active = value === item.value;
-        return (
-          <button
-            key={item.value}
-            type="button"
-            disabled={disabled}
-            onClick={() => onChange(item.value)}
-            className="qianli-press qianli-ripple h-7 px-3 rounded-[9px] text-[12px] font-medium whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
-            style={{
-              background: active ? 'var(--pill-active-bg)' : 'transparent',
-              color: active ? 'var(--pill-active-text)' : 'var(--text-secondary)'
-            }}
-          >
-            {item.label}
-          </button>
-        );
-      })}
+    <div className="qianli-settings-segmented inline-flex max-w-full flex-wrap gap-0.5 rounded-xl p-1">
+      {options.map((item) => (
+        <button
+          key={item.value}
+          type="button"
+          disabled={disabled}
+          aria-pressed={value === item.value}
+          data-active={value === item.value}
+          onClick={() => onChange(item.value)}
+          className="am-segmented-item qianli-press qianli-ripple h-7 grow rounded-lg px-3 text-xs font-medium whitespace-nowrap"
+        >
+          {item.label}
+        </button>
+      ))}
     </div>
   );
 }
 
-function GlassCard({
-  children,
-  className = '',
-  style
-}: {
-  children: ReactNode;
-  className?: string;
-  style?: React.CSSProperties;
-}) {
-  return (
-    <div className={`qianli-settings-card ${className}`} style={style}>
-      {children}
-    </div>
-  );
+function GlassCard({ children, className = '' }: { children: ReactNode; className?: string }) {
+  return <div className={`qianli-settings-card ${className}`}>{children}</div>;
 }
 
 function CardHeader({ title, hint }: { title: string; hint?: string }) {
   return (
-    <div className="flex items-center justify-between gap-2 mb-3.5">
-      <span
-        className="qianli-settings-section-label font-semibold"
-        style={{ color: 'var(--text-primary)' }}
-      >
-        {title}
-      </span>
-      {hint && (
-        <span className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-          {hint}
-        </span>
-      )}
+    <div className="qianli-settings-heading flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+      <h3 className="font-semibold">{title}</h3>
+      {hint && <span className="qianli-settings-row-desc">{hint}</span>}
     </div>
   );
 }
@@ -517,18 +462,7 @@ export function SettingsModal() {
 
   const handleCacheLimitChange = async (maxMb: number) => {
     updateSettings({ audioCacheMaxMb: maxMb });
-    if (typeof window !== 'undefined' && window.qianliAPI?.setAudioCacheMaxMb) {
-      try {
-        const res = await window.qianliAPI.setAudioCacheMaxMb(maxMb);
-        if (res?.ok && res.data) {
-          setCacheStats(res.data);
-          return;
-        }
-      } catch {
-        // 降级刷新
-      }
-    }
-    void refreshCacheStats();
+    await refreshCacheStats();
   };
 
   const handleClearAudioCache = async () => {
@@ -650,204 +584,112 @@ export function SettingsModal() {
         className="qianli-modal-panel qianli-settings-panel overflow-hidden backdrop-blur-2xl flex relative"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* 顶部极轻高光描边 */}
-        <div
-          className="pointer-events-none absolute inset-x-0 top-0 h-px z-10"
-          style={{
-            background: 'linear-gradient(90deg, transparent, var(--dock-specular), transparent)'
-          }}
-        />
-
-        {/* 左侧自适应琉璃导航栏（176px → 204px → 256px） */}
-        <aside className="qianli-settings-rail shrink-0 flex flex-col justify-between min-h-0">
-          <div className="space-y-5 min-h-0 flex-1 flex flex-col">
-            {/* 品牌标题区 */}
-            <div className="px-2 pt-0.5 flex items-center gap-2.5 shrink-0">
-              <div
-                className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
-                style={{
-                  background: 'var(--settings-accent-soft)',
-                  border: '1px solid var(--settings-accent-border)',
-                  color: 'var(--settings-accent)'
-                }}
-              >
-                <Settings className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div
-                  className="text-[15px] font-bold tracking-tight truncate"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  偏好设置
-                </div>
-                <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-                  浅璃 · Glaze
-                </div>
-              </div>
+        <aside className="qianli-settings-rail flex min-h-0 shrink-0 flex-col">
+          <div className="qianli-settings-brand flex shrink-0 items-center gap-2.5 px-2">
+            <img src="./favicon.svg" alt="" className="size-9 shrink-0" />
+            <div>
+              <div className="text-base font-bold">偏好设置</div>
+              <div className="qianli-settings-row-desc">浅璃 · Glaze</div>
             </div>
-
-            {/* 分类导航 */}
-            <nav className="space-y-1.5 overflow-y-auto thin-scroll pr-0.5" aria-label="设置分类">
-              {TABS.map((tab) => {
-                const Icon = tab.icon;
-                const active = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveTab(tab.id)}
-                    aria-current={active ? 'page' : undefined}
-                    className="qianli-press qianli-ripple w-full px-2.5 py-2.5 rounded-2xl flex items-center gap-3 text-left cursor-pointer"
-                    style={{
-                      background: active ? 'var(--settings-card-hover)' : 'transparent',
-                      border: active
-                        ? '1px solid var(--settings-border-strong)'
-                        : '1px solid transparent'
-                    }}
-                  >
-                    <span
-                      className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-colors"
-                      style={{
-                        background: active ? 'var(--pill-active-bg)' : 'var(--pill-bg)',
-                        color: active ? 'var(--pill-active-text)' : 'var(--text-secondary)'
-                      }}
-                    >
-                      <Icon className="w-4 h-4" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div
-                        className="text-[13px] font-semibold truncate"
-                        style={{
-                          color: active ? 'var(--text-primary)' : 'var(--text-secondary)'
-                        }}
-                      >
-                        {tab.short}
-                      </div>
-                      <div
-                        className="qianli-settings-rail-desc text-[11px] truncate mt-0.5"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        {tab.desc}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </nav>
           </div>
 
-          {/* 左下角账号微状态 + 版本胶囊 */}
-          <div className="space-y-2 pt-3 shrink-0" style={{ borderTop: '1px solid var(--divider)' }}>
+          <nav className="thin-scroll min-h-0 space-y-1 overflow-y-auto p-1" aria-label="设置分类">
+            {TABS.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  aria-current={active ? 'page' : undefined}
+                  data-active={active}
+                  className="qianli-nav-item qianli-ripple flex w-full items-center gap-3 rounded-xl px-3 text-left"
+                >
+                  <Icon aria-hidden="true" className="size-[18px] shrink-0" strokeWidth={active ? 2.1 : 1.85} />
+                  <span className="min-w-0">
+                    <span className="block text-sm">{tab.short}</span>
+                    <span className="qianli-settings-rail-desc qianli-settings-row-desc mt-0.5 font-normal">
+                      {tab.desc}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="mt-auto shrink-0 px-1 pt-3">
             <button
               type="button"
               onClick={() => setActiveTab('account')}
-              className="qianli-press qianli-ripple w-full p-2 rounded-xl flex items-center gap-2.5 text-left cursor-pointer"
-              style={{
-                background: 'var(--settings-card-bg)',
-                border: '1px solid var(--border-subtle)'
-              }}
+              className="qianli-press qianli-ripple acrylic-hover flex w-full items-center gap-2 rounded-xl px-1.5 py-2.5 text-left"
             >
-              <div
-                className="w-8 h-8 rounded-full overflow-hidden flex items-center justify-center shrink-0 text-xs font-bold"
-                style={{
-                  background: isNeteaseHealthy
-                    ? 'linear-gradient(135deg, #fb7185, #e11d48)'
-                    : 'var(--surface-2)',
-                  color: isNeteaseHealthy ? '#ffffff' : 'var(--text-secondary)'
-                }}
-              >
-                {showAvatar && neteaseStatus.avatarUrl ? (
-                  <img
-                    src={neteaseStatus.avatarUrl}
-                    alt=""
-                    onError={() => setBrokenAvatarUrl(neteaseStatus.avatarUrl ?? null)}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <UserRound className="w-4 h-4" />
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div
-                  className="text-[12px] font-semibold truncate"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  {neteaseStatus.loggedIn ? neteaseStatus.nickname || '网易云音乐账号' : '未登录账号'}
-                </div>
-                <div className="flex items-center gap-1.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                  <span
-                    className="w-1.5 h-1.5 rounded-full shrink-0"
-                    style={{
-                      background: isNeteaseHealthy
-                        ? 'var(--status-success)'
-                        : neteaseStatus.expired
-                          ? 'var(--status-warning)'
-                          : 'var(--text-muted)'
-                    }}
-                  />
-                  <span className="truncate">{accountSubtitle}</span>
-                </div>
-              </div>
-            </button>
-
-            <div
-              className="px-2 flex items-center justify-between text-[10.5px]"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              <span>{diagnostics?.version ? `版本 v${diagnostics.version}` : '版本 读取中...'}</span>
-              <span
-                className="px-1.5 py-0.5 rounded-md"
-                style={{ background: 'var(--pill-bg)' }}
-              >
-                Esc 关闭
+              <span className="relative shrink-0">
+                <span className="grid size-9 place-items-center overflow-hidden rounded-full bg-[var(--surface-2)]">
+                  {showAvatar && neteaseStatus.avatarUrl ? (
+                    <img
+                      src={neteaseStatus.avatarUrl}
+                      alt=""
+                      onError={() => setBrokenAvatarUrl(neteaseStatus.avatarUrl ?? null)}
+                      className="size-full object-cover"
+                    />
+                  ) : (
+                    <UserRound className="size-[18px]" aria-hidden="true" />
+                  )}
+                </span>
+                <span
+                  className="absolute right-0 bottom-0 size-2.5 rounded-full border-2 border-[var(--settings-dot-border)]"
+                  style={{
+                    background: isNeteaseHealthy
+                      ? 'var(--status-success)'
+                      : neteaseStatus.expired
+                        ? 'var(--status-warning)'
+                        : 'var(--text-muted)'
+                  }}
+                />
               </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[13px] font-semibold">
+                  {neteaseStatus.loggedIn ? neteaseStatus.nickname || '网易云音乐账号' : '未登录账号'}
+                </span>
+                <span className="qianli-settings-row-desc mt-0.5 block truncate" title={accountSubtitle}>
+                  {accountSubtitle}
+                </span>
+              </span>
+              <ChevronRight className="qianli-settings-account-arrow size-4 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
+            </button>
+            <div className="qianli-settings-row-desc mx-2 mt-2 flex items-center justify-between border-t border-[var(--divider)] pt-3">
+              <span>{diagnostics?.version ? `版本 v${diagnostics.version}` : '版本 读取中...'}</span>
+              <span><kbd className="mr-1 rounded bg-[var(--pill-bg)] px-1.5 py-0.5 font-sans">Esc</kbd>关闭</span>
             </div>
           </div>
         </aside>
 
-        {/* 右侧主内容画布 */}
-        <div className="flex-1 min-w-0 flex flex-col">
-          {/* 吸顶分类标题栏 */}
-          <div className="qianli-settings-header shrink-0 flex items-center justify-between gap-4">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="qianli-settings-header flex shrink-0 items-center justify-between gap-4">
             <div className="min-w-0">
-              <h2
-                className="qianli-settings-title font-bold tracking-tight truncate"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                {activeTabMeta.title}
-              </h2>
-              <p
-                className="qianli-settings-subtitle mt-0.5 truncate"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                {activeTabMeta.subtitle}
-              </p>
+              <h2 className="qianli-settings-title am-display-title font-bold">{activeTabMeta.title}</h2>
+              <p className="qianli-settings-row-desc mt-1">{activeTabMeta.subtitle}</p>
             </div>
-
             <button
               type="button"
               onClick={() => setSettingsOpen(false)}
               title="关闭设置 (Esc)"
               aria-label="关闭设置"
-              className="qianli-press-icon qianli-ripple w-9 h-9 rounded-full flex items-center justify-center shrink-0 acrylic-hover focus:outline-none cursor-pointer"
-              style={{
-                background: 'var(--pill-bg)',
-                color: 'var(--text-secondary)',
-                border: '1px solid var(--border-subtle)'
-              }}
+              className="qianli-press-icon qianli-ripple acrylic-hover grid size-9 shrink-0 place-items-center rounded-full bg-[var(--pill-bg)] text-[var(--text-secondary)]"
             >
-              <X className="w-4 h-4" />
+              <X className="size-[18px]" />
             </button>
           </div>
 
-          {/* 滚动内容区 */}
           <div
             key={activeTab}
-            className="qianli-view-enter qianli-settings-body flex-1 min-h-0 overflow-y-auto thin-scroll flex flex-col"
+            data-tab={activeTab}
+            className="qianli-view-enter qianli-settings-body thin-scroll flex min-h-0 flex-1 flex-col overflow-y-auto"
           >
             {activeTab === 'appearance' && (
               <>
-                <GlassCard>
+                <section>
                   <CardHeader title="界面主题" hint="支持随系统日夜自动切换" />
                   <div className="grid grid-cols-3 gap-3">
                     {THEME_OPTIONS.map((opt) => {
@@ -858,49 +700,20 @@ export function SettingsModal() {
                           type="button"
                           onClick={() => updateSettings({ themePreference: opt.value })}
                           aria-pressed={active}
-                          className="qianli-press qianli-ripple p-3 rounded-2xl text-left cursor-pointer focus:outline-none"
-                          style={{
-                            background: active ? 'var(--settings-card-hover)' : 'transparent',
-                            border: active
-                              ? '1.5px solid var(--text-primary)'
-                              : '1px solid var(--border-subtle)'
-                          }}
+                          className="qianli-press qianli-ripple qianli-settings-choice flex flex-col text-left"
                         >
                           <ThemePreviewThumb type={opt.value} />
-                          <div className="flex items-center justify-between gap-2">
-                            <span
-                              className="qianli-settings-row-title font-semibold"
-                              style={{ color: 'var(--text-primary)' }}
-                            >
-                              {opt.label}
-                            </span>
-                            {active && (
-                              <span
-                                className="w-4 h-4 rounded-full flex items-center justify-center shrink-0"
-                                style={{
-                                  background: 'var(--accent-btn-bg)',
-                                  color: 'var(--accent-btn-text)'
-                                }}
-                              >
-                                <Check className="w-2.5 h-2.5" strokeWidth={3} />
-                              </span>
-                            )}
-                          </div>
-                          <div
-                            className="qianli-settings-row-desc mt-0.5 leading-snug"
-                            style={{ color: 'var(--text-muted)' }}
-                          >
-                            {opt.desc}
-                          </div>
+                          <ChoiceLabel active={active}>{opt.label}</ChoiceLabel>
+                          <span className="qianli-settings-row-desc">{opt.desc}</span>
                         </button>
                       );
                     })}
                   </div>
-                </GlassCard>
+                </section>
 
-                <GlassCard>
+                <section>
                   <CardHeader title="Windows 窗口材质" hint="即时生效" />
-                  <div className="qianli-settings-material-grid grid gap-2.5">
+                  <div className="qianli-settings-material-grid grid grid-cols-4 gap-3">
                     {MATERIAL_OPTIONS.map((opt) => {
                       const active = settings.windowMaterial === opt.value;
                       return (
@@ -909,79 +722,26 @@ export function SettingsModal() {
                           type="button"
                           onClick={() => updateSettings({ windowMaterial: opt.value })}
                           aria-pressed={active}
-                          className="qianli-press qianli-ripple p-3 rounded-2xl text-left cursor-pointer flex flex-col justify-between gap-2.5"
-                          style={{
-                            background: active ? 'var(--settings-card-hover)' : 'transparent',
-                            border: active
-                              ? '1.5px solid var(--text-primary)'
-                              : '1px solid var(--border-subtle)'
-                          }}
+                          className="qianli-press qianli-ripple qianli-settings-choice qianli-material-option flex flex-col text-left"
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span
-                              className="w-7 h-7 rounded-xl shrink-0"
-                              style={{
-                                background: opt.swatch,
-                                border: '1px solid var(--settings-border-strong)'
-                              }}
-                            />
-                            {active && (
-                              <span
-                                className="text-[10.5px] font-semibold px-2 py-0.5 rounded-full"
-                                style={{
-                                  background: 'var(--settings-accent-soft)',
-                                  color: 'var(--settings-accent)'
-                                }}
-                              >
-                                当前
-                              </span>
-                            )}
-                          </div>
-                          <div>
-                            <div
-                              className="qianli-settings-row-title font-semibold"
-                              style={{ color: 'var(--text-primary)' }}
-                            >
-                              {opt.label}
-                            </div>
-                            <div
-                              className="qianli-settings-row-desc mt-0.5 leading-snug"
-                              style={{ color: 'var(--text-muted)' }}
-                            >
-                              {opt.desc}
-                            </div>
-                          </div>
+                          <span aria-hidden="true" className="qianli-material-swatch" style={{ background: opt.swatch }} />
+                          <ChoiceLabel active={active}>{opt.label}</ChoiceLabel>
+                          <span className="qianli-settings-row-desc">{opt.desc}</span>
                         </button>
                       );
                     })}
                   </div>
-                </GlassCard>
+                </section>
 
-                <div className="qianli-settings-two-col grid gap-4">
-                  <GlassCard>
-                    <SettingSwitchRow
-                      title="封面动态流光背景"
-                      desc="提取专辑双色光球呼吸动效，关闭可显著降低笔记本 GPU 功耗"
-                      checked={settings.ambientGlow}
-                      onChange={(v) => updateSettings({ ambientGlow: v })}
-                    />
-                  </GlassCard>
-
-                  <GlassCard className="flex items-center justify-between gap-4">
-                    <div className="min-w-0">
-                      <div
-                        className="qianli-settings-row-title font-medium"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        左侧导航栏形态
-                      </div>
-                      <div
-                        className="qianli-settings-row-desc mt-0.5 leading-snug"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        小窗下可收起为纯图标竖列释放主画布空间
-                      </div>
-                    </div>
+                <GlassCard>
+                  <SettingSwitchRow
+                    icon={Sparkles}
+                    title="封面动态流光背景"
+                    desc="背景光随专辑封面变换，关闭可降低 GPU 功耗"
+                    checked={settings.ambientGlow}
+                    onChange={(v) => updateSettings({ ambientGlow: v })}
+                  />
+                  <SettingRow icon={PanelLeft} title="左侧导航栏形态" desc="收起后只显示图标，为曲库留出更多空间">
                     <SettingSegmented
                       options={[
                         { value: 'expanded', label: '展开' },
@@ -990,16 +750,16 @@ export function SettingsModal() {
                       value={sidebarCollapsed ? 'collapsed' : 'expanded'}
                       onChange={(v) => setSidebarCollapsed(v === 'collapsed')}
                     />
-                  </GlassCard>
-                </div>
+                  </SettingRow>
+                </GlassCard>
               </>
             )}
 
             {activeTab === 'playback' && (
               <>
-                <GlassCard>
+                <section>
                   <CardHeader title="优先播放音质" hint="不可用时自动平滑降级" />
-                  <div className="qianli-settings-quality-grid grid gap-2.5">
+                  <div className="qianli-settings-quality-grid grid grid-cols-3 gap-2.5">
                     {AUDIO_QUALITY_OPTIONS.map((opt) => {
                       const active = audioQuality === opt.value;
                       return (
@@ -1007,256 +767,162 @@ export function SettingsModal() {
                           key={opt.value}
                           type="button"
                           onClick={() => void setAudioQuality(opt.value)}
+                          aria-pressed={active}
                           title={opt.desc}
-                          className="qianli-press qianli-ripple px-3.5 py-2.5 rounded-2xl text-left cursor-pointer flex flex-col gap-1"
-                          style={{
-                            background: active ? 'var(--pill-active-bg)' : 'var(--pill-bg)',
-                            border: active
-                              ? '1px solid transparent'
-                              : '1px solid var(--border-subtle)'
-                          }}
+                          className="qianli-press qianli-ripple qianli-settings-choice flex min-w-0 flex-col text-left"
                         >
-                          <div className="flex items-center justify-between gap-1.5 min-w-0">
-                            <span
-                              className="text-[13px] font-semibold truncate"
-                              style={{
-                                color: active ? 'var(--pill-active-text)' : 'var(--text-primary)'
-                              }}
-                            >
+                          <span className="flex items-center justify-between gap-1">
+                            <span className="flex items-center gap-1 text-[13px] font-semibold">
                               {opt.label}
+                              {active && <Check className="size-3.5 shrink-0 text-[var(--settings-ink)]" strokeWidth={3} />}
                             </span>
                             <span
-                              className="text-[10px] font-bold px-1.5 py-0.5 rounded-md shrink-0"
-                              style={{
-                                background: active
-                                  ? 'rgba(128, 128, 128, 0.18)'
-                                  : opt.premium
-                                    ? 'var(--settings-accent-soft)'
-                                    : 'var(--surface-2)',
-                                color: active
-                                  ? 'var(--pill-active-text)'
-                                  : opt.premium
-                                    ? 'var(--settings-accent)'
-                                    : 'var(--text-secondary)'
-                              }}
+                              className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
+                                opt.premium
+                                  ? 'bg-[var(--settings-accent-soft)] text-[var(--settings-ink)]'
+                                  : 'bg-[var(--surface-2)] text-[var(--text-secondary)]'
+                              }`}
                             >
                               {opt.short}
                             </span>
-                          </div>
-                          <div
-                            className="qianli-settings-quality-desc text-[11px] truncate"
-                            style={{
-                              color: active ? 'var(--pill-active-text)' : 'var(--text-muted)',
-                              opacity: active ? 0.78 : 1
-                            }}
-                          >
+                          </span>
+                          <span className="qianli-settings-quality-desc qianli-settings-row-desc">
                             {opt.desc}
-                          </div>
+                          </span>
                         </button>
                       );
                     })}
                   </div>
-                </GlassCard>
+                </section>
 
-                {/* 智能过渡独立微光高亮卡 */}
-                <GlassCard
-                  style={{
-                    background:
-                      'linear-gradient(135deg, var(--settings-accent-soft), var(--settings-card-bg) 55%)',
-                    borderColor: settings.smartTransition
-                      ? 'var(--settings-accent-border)'
-                      : 'var(--border-subtle)'
-                  }}
-                >
-                  <SettingSwitchRow
-                    title="智能过渡"
-                    desc="Web Audio 采样级双音轨平滑混音，结合尾奏响度检测、低频避让与柔膝限幅"
-                    checked={settings.smartTransition}
-                    onChange={(v) => updateSettings({ smartTransition: v })}
-                  />
-                  <div
-                    className={`pt-3 mt-1 flex flex-wrap items-center justify-between gap-3 ${
-                      !settings.smartTransition ? 'opacity-45' : ''
-                    }`}
-                    style={{ borderTop: '1px solid var(--divider)' }}
-                  >
-                    <div className="min-w-0">
-                      <div
-                        className="qianli-settings-row-title font-medium"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        过渡时长
-                      </div>
-                      <div
-                        className="qianli-settings-row-desc leading-snug mt-0.5"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        {!settings.smartTransition
+                <section>
+                  <CardHeader title="曲目衔接" />
+                  <GlassCard>
+                    <SettingSwitchRow
+                      title="智能过渡"
+                      desc="根据尾奏响度混合前后两首歌，让切换更平滑"
+                      checked={settings.smartTransition}
+                      onChange={(v) => updateSettings({ smartTransition: v })}
+                    />
+                    <SettingRow
+                      title="过渡时长"
+                      muted={!settings.smartTransition}
+                      desc={
+                        !settings.smartTransition
                           ? '需先开启「智能过渡」后生效'
                           : settings.smartTransitionDuration === 0
                             ? '自动适配尾奏与前奏（约 2–8.5 秒，含尾奏静音提前衔接）'
-                            : `连播时按 ${settings.smartTransitionDuration} 秒平滑交叉过渡`}
-                      </div>
-                    </div>
-                    <SettingSegmented
-                      options={SMART_TRANSITION_DURATION_OPTIONS}
-                      value={`${settings.smartTransitionDuration}`}
-                      disabled={!settings.smartTransition}
-                      onChange={(v) =>
-                        updateSettings({
-                          smartTransitionDuration: Number(v) as SmartTransitionDuration
-                        })
+                            : `连播时按 ${settings.smartTransitionDuration} 秒平滑交叉过渡`
                       }
-                    />
-                  </div>
-                </GlassCard>
-
-                <GlassCard className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <div style={{ borderColor: 'var(--divider)' }}>
+                    >
+                      <SettingSegmented
+                        options={SMART_TRANSITION_DURATION_OPTIONS}
+                        value={`${settings.smartTransitionDuration}`}
+                        disabled={!settings.smartTransition}
+                        onChange={(v) =>
+                          updateSettings({
+                            smartTransitionDuration: Number(v) as SmartTransitionDuration
+                          })
+                        }
+                      />
+                    </SettingRow>
                     <SettingSwitchRow
                       title="播放 / 暂停淡入淡出"
-                      desc="启停音频时平滑渐变音量，耳机聆听更柔和不突兀"
+                      desc="开始和暂停播放时，让音量逐渐变化"
                       checked={settings.audioFade}
                       onChange={(v) => updateSettings({ audioFade: v })}
                     />
-                  </div>
-                  <div style={{ borderColor: 'var(--divider)' }}>
+                  </GlassCard>
+                </section>
+
+                <section>
+                  <CardHeader title="播放行为" />
+                  <GlassCard>
                     <SettingSwitchRow
                       title="自动跳过 30 秒试听曲目"
-                      desc="歌单连播遇到无完整版权试听片段时自动切至下一首"
+                      desc="歌单连播时，遇到只能试听的曲目自动播放下一首"
                       checked={settings.skipPreviewTracks}
                       onChange={(v) => updateSettings({ skipPreviewTracks: v })}
                     />
-                  </div>
-                  <div style={{ borderColor: 'var(--divider)' }}>
                     <SettingSwitchRow
                       title="记住上次播放进度"
-                      desc="重启应用后恢复上次退出前曲目的播放秒数"
+                      desc="下次打开浅璃时，回到上次退出时的播放位置"
                       checked={settings.rememberProgress}
                       onChange={(v) => updateSettings({ rememberProgress: v })}
                     />
-                  </div>
-                  <div style={{ borderColor: 'var(--divider)' }}>
                     <SettingSwitchRow
                       title="启动后自动继续播放"
-                      desc="打开浅璃时自动恢复加载并播放上次停留的曲目"
+                      desc="打开浅璃时，自动播放上次停留的曲目"
                       checked={settings.autoPlayOnStartup}
                       onChange={(v) => updateSettings({ autoPlayOnStartup: v })}
                     />
-                  </div>
-                </GlassCard>
+                  </GlassCard>
+                </section>
 
-                {/* 响度均衡、播放倍速与音频输出设备 */}
-                <GlassCard className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <div style={{ borderColor: 'var(--divider)' }}>
+                <section>
+                  <CardHeader title="声音与输出" />
+                  <GlassCard>
                     <SettingSwitchRow
                       title="响度均衡"
-                      desc="实时分析播放响度并平滑对齐至 -16 dBFS（±限幅保护），消除不同曲目间的音量落差"
+                      desc="将响度平滑调整至 -16 dBFS，减小不同曲目间的音量落差"
                       checked={settings.loudnessNormalization}
                       onChange={(v) => updateSettings({ loudnessNormalization: v })}
                     />
-                  </div>
-
-                  <div
-                    className="py-3 flex flex-wrap items-center justify-between gap-3"
-                    style={{ borderColor: 'var(--divider)' }}
-                  >
-                    <div className="min-w-0">
-                      <div
-                        className="qianli-settings-row-title font-medium"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        播放倍速
-                      </div>
-                      <div
-                        className="qianli-settings-row-desc leading-snug mt-0.5"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        跨曲目保持所选播放速率，亦可在底栏音效浮层随时微调
-                      </div>
-                    </div>
-                    <SettingSegmented
-                      options={PLAYBACK_RATE_SEGMENT_OPTIONS}
-                      value={String(settings.playbackRate)}
-                      onChange={(v) => updateSettings({ playbackRate: Number(v) })}
-                    />
-                  </div>
-
-                  <div
-                    className="pt-3 pb-0.5 flex flex-wrap items-center justify-between gap-3"
-                    style={{ borderColor: 'var(--divider)' }}
-                  >
-                    <div className="min-w-0">
-                      <div
-                        className="qianli-settings-row-title font-medium"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        音频输出设备
-                      </div>
-                      <div
-                        className="qianli-settings-row-desc leading-snug mt-0.5"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        独立指定播放声卡或耳机，不影响其他系统应用
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <select
-                        aria-label="音频输出设备"
-                        value={settings.audioOutputDeviceId}
-                        onChange={(e) => updateSettings({ audioOutputDeviceId: e.target.value })}
-                        className="h-8 px-2.5 rounded-xl text-[12px] max-w-[210px] truncate cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-                        style={{
-                          background: 'var(--pill-bg)',
-                          color: 'var(--text-primary)',
-                          border: '1px solid var(--divider)'
-                        }}
-                      >
-                        <option
-                          value=""
-                          style={{ background: theme === 'dark' ? '#181c27' : '#ffffff' }}
+                    <SettingRow title="播放倍速" desc="跨曲目保持所选播放速率，也可在底栏音效面板调整">
+                      <SettingSegmented
+                        options={PLAYBACK_RATE_SEGMENT_OPTIONS}
+                        value={String(settings.playbackRate)}
+                        onChange={(v) => updateSettings({ playbackRate: Number(v) })}
+                      />
+                    </SettingRow>
+                    <SettingRow title="音频输出设备" desc="单独选择声卡或耳机，不影响其他应用">
+                      <div className="flex max-w-full items-center gap-2">
+                        <select
+                          aria-label="音频输出设备"
+                          value={settings.audioOutputDeviceId}
+                          onChange={(e) => updateSettings({ audioOutputDeviceId: e.target.value })}
+                          className="h-9 max-w-[220px] min-w-0 cursor-pointer truncate rounded-[10px] border border-[var(--divider)] bg-[var(--pill-bg)] px-2.5 text-xs"
                         >
-                          系统默认输出设备
-                        </option>
-                        {settings.audioOutputDeviceId &&
-                          !outputDevices.some((d) => d.deviceId === settings.audioOutputDeviceId) && (
-                            <option
-                              value={settings.audioOutputDeviceId}
-                              style={{ background: theme === 'dark' ? '#181c27' : '#ffffff' }}
-                            >
-                              已保存设备（未连接）
-                            </option>
-                          )}
-                        {outputDevices.map((dev) => (
                           <option
-                            key={dev.deviceId}
-                            value={dev.deviceId}
+                            value=""
                             style={{ background: theme === 'dark' ? '#181c27' : '#ffffff' }}
                           >
-                            {dev.label}
+                            系统默认输出设备
                           </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => void refreshOutputDevices()}
-                        title="刷新音频设备列表"
-                        aria-label="刷新音频设备列表"
-                        className="qianli-press-icon w-8 h-8 rounded-xl flex items-center justify-center acrylic-hover cursor-pointer"
-                        style={{
-                          background: 'var(--pill-bg)',
-                          color: 'var(--text-secondary)',
-                          border: '1px solid var(--divider)'
-                        }}
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                </GlassCard>
+                          {settings.audioOutputDeviceId &&
+                            !outputDevices.some((d) => d.deviceId === settings.audioOutputDeviceId) && (
+                              <option
+                                value={settings.audioOutputDeviceId}
+                                style={{ background: theme === 'dark' ? '#181c27' : '#ffffff' }}
+                              >
+                                已保存设备（未连接）
+                              </option>
+                            )}
+                          {outputDevices.map((dev) => (
+                            <option
+                              key={dev.deviceId}
+                              value={dev.deviceId}
+                              style={{ background: theme === 'dark' ? '#181c27' : '#ffffff' }}
+                            >
+                              {dev.label}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => void refreshOutputDevices()}
+                          title="刷新音频设备列表"
+                          aria-label="刷新音频设备列表"
+                          className="qianli-settings-action qianli-press-icon"
+                        >
+                          <RefreshCw className="size-4" />
+                        </button>
+                      </div>
+                    </SettingRow>
+                  </GlassCard>
+                </section>
 
-                {/* 本地音频 LRU 磁盘缓存 */}
-                <GlassCard>
+                <section>
                   <CardHeader
                     title="本地音频磁盘缓存"
                     hint={
@@ -1265,38 +931,17 @@ export function SettingsModal() {
                         : '按 LRU 自动淘汰旧曲目'
                     }
                   />
-                  <div className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div
-                          className="qianli-settings-row-title font-medium"
-                          style={{ color: 'var(--text-primary)' }}
-                        >
-                          缓存空间上限
-                        </div>
-                        <div
-                          className="qianli-settings-row-desc leading-snug mt-0.5"
-                          style={{ color: 'var(--text-muted)' }}
-                        >
-                          完整播放后的曲目自动缓存到本地，二次播放与拖动进度零延迟（跳过 30 秒试听）
-                        </div>
-                      </div>
+                  <GlassCard>
+                    <SettingRow title="缓存空间上限" desc="完整播放的曲目会缓存到本地，30 秒试听片段除外">
                       <SettingSegmented
                         options={AUDIO_CACHE_LIMIT_OPTIONS}
                         value={String(settings.audioCacheMaxMb)}
                         onChange={(v) => void handleCacheLimitChange(Number(v))}
                       />
-                    </div>
-
-                    <div
-                      className="pt-3 flex items-center justify-between gap-3"
-                      style={{ borderTop: '1px solid var(--divider)' }}
-                    >
-                      <div
-                        className="flex items-center gap-2 text-[12px] min-w-0"
-                        style={{ color: 'var(--text-secondary)' }}
-                      >
-                        <HardDrive className="w-4 h-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                    </SettingRow>
+                    <div className="qianli-settings-row flex items-center justify-between gap-3">
+                      <div className="qianli-settings-row-desc flex min-w-0 items-center gap-2">
+                        <HardDrive className="size-4 shrink-0" />
                         <span className="truncate tabular-nums">
                           {cacheStats
                             ? `当前占用 ${formatCacheSize(cacheStats.bytes)} / ${
@@ -1307,58 +952,41 @@ export function SettingsModal() {
                             : '正在读取缓存占用...'}
                         </span>
                       </div>
-
                       <button
                         type="button"
                         disabled={isClearingCache || (cacheStats !== null && cacheStats.files === 0)}
                         onClick={() => void handleClearAudioCache()}
-                        className="qianli-press qianli-ripple h-8 px-3 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed acrylic-hover"
-                        style={{
-                          background: 'var(--pill-bg)',
-                          color: 'var(--text-primary)',
-                          border: '1px solid var(--border-subtle)'
-                        }}
+                        className="qianli-press qianli-ripple qianli-settings-action"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         <span>{isClearingCache ? '清理中...' : '清空缓存'}</span>
                       </button>
                     </div>
-                  </div>
-                </GlassCard>
+                  </GlassCard>
+                </section>
               </>
             )}
 
             {activeTab === 'lyrics' && (
               <>
-                {/* 沉浸歌词实时效果预览舞台 */}
-                <GlassCard
-                  className="relative overflow-hidden"
-                  style={{ background: 'var(--settings-stage-bg)' }}
-                >
-                  <div className="flex items-center justify-between gap-2 mb-3">
-                    <span
-                      className="text-[11px] font-semibold tracking-wider uppercase px-2 py-0.5 rounded-full"
-                      style={{
-                        background: 'var(--pill-bg)',
-                        color: 'var(--text-secondary)'
-                      }}
-                    >
+                <GlassCard className="qianli-settings-stage relative shrink-0 overflow-hidden">
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <h3 className="flex items-center gap-2 text-[13px] font-semibold">
+                      <AudioLines aria-hidden="true" className="size-4 text-[var(--settings-ink)]" />
                       实时效果预览
-                    </span>
-                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      修改下方选项即时生效
-                    </span>
+                    </h3>
+                    <span className="qianli-settings-row-desc">修改下方选项即时生效</span>
                   </div>
 
                   <div
-                    className={`flex flex-col gap-3 py-1 transition-all duration-300 ${
+                    className={`flex flex-col gap-3 py-1 motion-safe:transition-all motion-safe:duration-300 ${
                       settings.lyricAlign === 'center'
                         ? 'text-center items-center'
                         : 'text-left items-start'
                     }`}
                   >
                     <div
-                      className="font-bold transition-all duration-300"
+                      className="font-bold motion-safe:transition-all motion-safe:duration-300"
                       style={{
                         fontSize: `${lyricPreviewScale.dim}px`,
                         color: 'var(--text-secondary)',
@@ -1370,7 +998,7 @@ export function SettingsModal() {
                     </div>
                     <div className="space-y-1">
                       <div
-                        className="font-bold leading-snug tracking-tight transition-all duration-300"
+                        className="font-bold leading-snug tracking-tight motion-safe:transition-all motion-safe:duration-300"
                         style={{
                           fontSize: `${lyricPreviewScale.main}px`,
                           color: 'var(--text-primary)'
@@ -1380,10 +1008,10 @@ export function SettingsModal() {
                       </div>
                       {settings.lyricShowRomanization && (
                         <div
-                          className="transition-all duration-300"
+                          className="motion-safe:transition-all motion-safe:duration-300"
                           style={{
                             fontSize: `${lyricPreviewScale.aux}px`,
-                            color: 'var(--text-muted)'
+                            color: 'var(--text-secondary)'
                           }}
                         >
                           mou sukoshi dake &nbsp; mou sukoshi dake
@@ -1391,7 +1019,7 @@ export function SettingsModal() {
                       )}
                       {settings.lyricShowTranslation && (
                         <div
-                          className="font-medium transition-all duration-300"
+                          className="font-medium motion-safe:transition-all motion-safe:duration-300"
                           style={{
                             fontSize: `${lyricPreviewScale.aux}px`,
                             color: 'var(--text-secondary)'
@@ -1402,7 +1030,7 @@ export function SettingsModal() {
                       )}
                     </div>
                     <div
-                      className="font-bold transition-all duration-300"
+                      className="font-bold motion-safe:transition-all motion-safe:duration-300"
                       style={{
                         fontSize: `${lyricPreviewScale.dim}px`,
                         color: 'var(--text-secondary)',
@@ -1415,265 +1043,197 @@ export function SettingsModal() {
                   </div>
                 </GlassCard>
 
-                <div className="qianli-settings-two-col grid gap-4">
-                  <GlassCard className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div
-                        className="qianli-settings-row-title font-medium"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        沉浸歌词字号
-                      </div>
-                      <div
-                        className="qianli-settings-row-desc mt-0.5"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        调整全屏主歌词与辅助行比例
-                      </div>
-                    </div>
-                    <SettingSegmented
-                      options={LYRIC_FONT_OPTIONS}
-                      value={settings.lyricFontSize}
-                      onChange={(v) => updateSettings({ lyricFontSize: v })}
-                    />
-                  </GlassCard>
-
-                  <GlassCard className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div
-                        className="qianli-settings-row-title font-medium"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        歌词对齐方式
-                      </div>
-                      <div
-                        className="qianli-settings-row-desc mt-0.5"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        经典左对齐或对称居中舞台
-                      </div>
-                    </div>
-                    <SettingSegmented
-                      options={LYRIC_ALIGN_OPTIONS}
-                      value={settings.lyricAlign}
-                      onChange={(v) => updateSettings({ lyricAlign: v })}
-                    />
-                  </GlassCard>
-                </div>
-
-                <GlassCard className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <div style={{ borderColor: 'var(--divider)' }}>
+                <section>
+                  <CardHeader title="沉浸歌词" />
+                  <GlassCard>
+                    <SettingRow title="沉浸歌词字号" desc="调整全屏主歌词与辅助行比例">
+                      <SettingSegmented
+                        options={LYRIC_FONT_OPTIONS}
+                        value={settings.lyricFontSize}
+                        onChange={(v) => updateSettings({ lyricFontSize: v })}
+                      />
+                    </SettingRow>
+                    <SettingRow title="歌词对齐方式" desc="经典左对齐或对称居中舞台">
+                      <SettingSegmented
+                        options={LYRIC_ALIGN_OPTIONS}
+                        value={settings.lyricAlign}
+                        onChange={(v) => updateSettings({ lyricAlign: v })}
+                      />
+                    </SettingRow>
                     <SettingSwitchRow
                       title="默认显示歌词翻译"
                       desc="同步展示外文歌曲中文译文（与歌词页右下角开关同步）"
                       checked={settings.lyricShowTranslation}
                       onChange={(v) => updateSettings({ lyricShowTranslation: v })}
                     />
-                  </div>
-                  <div style={{ borderColor: 'var(--divider)' }}>
                     <SettingSwitchRow
                       title="显示日韩歌词罗马音"
-                      desc="解析网易云 romalrc 注音并在主歌词下方展示"
+                      desc="在主歌词下方显示网易云提供的罗马音"
                       checked={settings.lyricShowRomanization}
                       onChange={(v) => updateSettings({ lyricShowRomanization: v })}
                     />
-                  </div>
-                  <div style={{ borderColor: 'var(--divider)' }}>
                     <SettingSwitchRow
                       title="未唱歌词景深虚化"
                       desc="对前后非当前句应用柔和景深模糊，突出正在演唱的句子"
                       checked={settings.lyricBlur}
                       onChange={(v) => updateSettings({ lyricBlur: v })}
                     />
-                  </div>
-                </GlassCard>
+                  </GlassCard>
+                </section>
 
-                {/* 桌面悬浮歌词独立配置卡 */}
-                <GlassCard>
+                <section>
                   <CardHeader
                     title="桌面悬浮歌词"
                     hint={
                       settings.desktopLyricsLocked
-                        ? '已锁定鼠标穿透 · 可在此或托盘解锁'
-                        : '透明置顶 · 悬停可拖拽与播控'
+                        ? '已锁定鼠标穿透 · 可在下方解锁'
+                        : '拖拽边缘改尺寸 · A-/A+ 或 Ctrl+滚轮 调字号'
                     }
                   />
-                  <div className="divide-y" style={{ borderColor: 'var(--divider)' }}>
-                    <div style={{ borderColor: 'var(--divider)' }}>
-                      <SettingSwitchRow
-                        title="启用桌面悬浮歌词"
-                        desc="在桌面顶层无边框通透展示当前歌词，支持逐字扫色与自动记忆位置"
-                        checked={settings.desktopLyricsEnabled}
-                        onChange={(v) => updateSettings({ desktopLyricsEnabled: v })}
-                      />
-                    </div>
-                    <div style={{ borderColor: 'var(--divider)' }}>
-                      <SettingSwitchRow
-                        title="锁定窗口（鼠标穿透）"
-                        desc={
-                          settings.desktopLyricsLocked
-                            ? '当前已穿透鼠标事件，可通过此处开关或右键系统托盘随时解锁'
-                            : '开启后悬浮歌词完全忽略鼠标点击与悬停，不遮挡底层办公或游戏操作'
-                        }
-                        checked={settings.desktopLyricsLocked}
-                        disabled={!settings.desktopLyricsEnabled && !settings.desktopLyricsLocked}
-                        onChange={(v) => updateSettings({ desktopLyricsLocked: v })}
-                      />
-                    </div>
-                  </div>
+                  <GlassCard>
+                    <SettingSwitchRow
+                      title="启用桌面悬浮歌词"
+                      desc="在桌面顶层无边框通透展示当前歌词，支持逐字扫色与自动记忆位置"
+                      checked={settings.desktopLyricsEnabled}
+                      onChange={(v) => updateSettings({ desktopLyricsEnabled: v })}
+                    />
+                    <SettingSwitchRow
+                      title="锁定窗口（鼠标穿透）"
+                      desc={
+                        settings.desktopLyricsLocked
+                          ? '当前已穿透鼠标事件，关闭此开关即可解锁'
+                          : '点击和悬停会穿过歌词窗口，直接操作下方应用'
+                      }
+                      checked={settings.desktopLyricsLocked}
+                      disabled={!settings.desktopLyricsEnabled && !settings.desktopLyricsLocked}
+                      onChange={(v) => updateSettings({ desktopLyricsLocked: v })}
+                    />
 
-                  <div
-                    className={`qianli-settings-two-col grid gap-4 pt-3.5 mt-2 ${
-                      !settings.desktopLyricsEnabled ? 'opacity-50' : ''
-                    }`}
-                    style={{ borderTop: '1px solid var(--divider)' }}
-                  >
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className="qianli-settings-row-title font-medium"
-                          style={{ color: 'var(--text-primary)' }}
-                        >
-                          桌面歌词字号
-                        </span>
-                        <span
-                          className="text-[11.5px] font-semibold tabular-nums px-2 py-0.5 rounded-lg"
-                          style={{
-                            background: 'var(--pill-bg)',
-                            color: 'var(--text-primary)'
-                          }}
-                        >
-                          {settings.desktopLyricsFontSize}px
-                        </span>
+                    <div
+                      className={`qianli-settings-row grid grid-cols-2 gap-7 ${
+                        !settings.desktopLyricsEnabled ? 'opacity-80' : ''
+                      }`}
+                    >
+                      <div>
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                          <span className="qianli-settings-row-title font-medium">桌面歌词字号</span>
+                          <span className="text-[13px] font-semibold text-[var(--settings-ink)] tabular-nums">
+                            {settings.desktopLyricsFontSize}px
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={DESKTOP_LYRICS_FONT_SIZE_MIN}
+                          max={DESKTOP_LYRICS_FONT_SIZE_MAX}
+                          step={1}
+                          value={settings.desktopLyricsFontSize}
+                          aria-label="桌面歌词字号"
+                          onChange={(e) =>
+                            updateSettings({ desktopLyricsFontSize: Number(e.target.value) })
+                          }
+                          className="block h-6 w-full cursor-pointer accent-[var(--settings-accent)]"
+                        />
+                        <div className="qianli-settings-row-desc mt-1 flex items-center justify-between tabular-nums">
+                          <span>{DESKTOP_LYRICS_FONT_SIZE_MIN}px</span>
+                          <span>28px 标准</span>
+                          <span>{DESKTOP_LYRICS_FONT_SIZE_MAX}px</span>
+                        </div>
                       </div>
-                      <input
-                        type="range"
-                        min={DESKTOP_LYRICS_FONT_SIZE_MIN}
-                        max={DESKTOP_LYRICS_FONT_SIZE_MAX}
-                        step={1}
-                        value={settings.desktopLyricsFontSize}
-                        aria-label="桌面歌词字号"
-                        onChange={(e) =>
-                          updateSettings({ desktopLyricsFontSize: Number(e.target.value) })
-                        }
-                        className="w-full accent-[var(--settings-accent)] cursor-pointer"
-                      />
-                      <div
-                        className="flex items-center justify-between text-[10.5px] tabular-nums"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        <span>{DESKTOP_LYRICS_FONT_SIZE_MIN}px</span>
-                        <span>28px 标准</span>
-                        <span>{DESKTOP_LYRICS_FONT_SIZE_MAX}px</span>
-                      </div>
-                    </div>
-
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className="qianli-settings-row-title font-medium"
-                          style={{ color: 'var(--text-primary)' }}
-                        >
-                          桌面歌词透明度
-                        </span>
-                        <span
-                          className="text-[11.5px] font-semibold tabular-nums px-2 py-0.5 rounded-lg"
-                          style={{
-                            background: 'var(--pill-bg)',
-                            color: 'var(--text-primary)'
-                          }}
-                        >
-                          {Math.round(settings.desktopLyricsOpacity * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={Math.round(DESKTOP_LYRICS_OPACITY_MIN * 100)}
-                        max={Math.round(DESKTOP_LYRICS_OPACITY_MAX * 100)}
-                        step={5}
-                        value={Math.round(settings.desktopLyricsOpacity * 100)}
-                        aria-label="桌面歌词透明度"
-                        onChange={(e) =>
-                          updateSettings({ desktopLyricsOpacity: Number(e.target.value) / 100 })
-                        }
-                        className="w-full accent-[var(--settings-accent)] cursor-pointer"
-                      />
-                      <div
-                        className="flex items-center justify-between text-[10.5px] tabular-nums"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        <span>{Math.round(DESKTOP_LYRICS_OPACITY_MIN * 100)}%</span>
-                        <span>95% 推荐</span>
-                        <span>100%</span>
+                      <div>
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                          <span className="qianli-settings-row-title font-medium">桌面歌词透明度</span>
+                          <span className="text-[13px] font-semibold text-[var(--settings-ink)] tabular-nums">
+                            {Math.round(settings.desktopLyricsOpacity * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={Math.round(DESKTOP_LYRICS_OPACITY_MIN * 100)}
+                          max={Math.round(DESKTOP_LYRICS_OPACITY_MAX * 100)}
+                          step={5}
+                          value={Math.round(settings.desktopLyricsOpacity * 100)}
+                          aria-label="桌面歌词透明度"
+                          onChange={(e) =>
+                            updateSettings({ desktopLyricsOpacity: Number(e.target.value) / 100 })
+                          }
+                          className="block h-6 w-full cursor-pointer accent-[var(--settings-accent)]"
+                        />
+                        <div className="qianli-settings-row-desc mt-1 flex items-center justify-between tabular-nums">
+                          <span>{Math.round(DESKTOP_LYRICS_OPACITY_MIN * 100)}%</span>
+                          <span>95% 推荐</span>
+                          <span>100%</span>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                </GlassCard>
+                    <div className="qianli-settings-row flex items-center justify-between gap-4">
+                      <p className="qianli-settings-row-desc">
+                        拖动桌面歌词窗口的边缘或四角可调整大小，放大字号时窗口会自动增高
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void (async () => {
+                            try {
+                              const res = await window.qianliAPI?.resetDesktopLyricsBounds?.();
+                              if (!res?.ok || !res.data) {
+                                showToast(res?.error?.message ?? '恢复默认大小与位置失败');
+                                return;
+                              }
+                              updateSettings({
+                                desktopLyricsFontSize: DEFAULT_APP_SETTINGS.desktopLyricsFontSize,
+                                desktopLyricsBounds: res.data
+                              });
+                              showToast('已恢复桌面歌词默认大小与位置');
+                            } catch {
+                              showToast('恢复默认大小与位置失败');
+                            }
+                          })();
+                        }}
+                        className="qianli-press qianli-ripple qianli-settings-action"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>恢复默认大小与位置</span>
+                      </button>
+                    </div>
+                  </GlassCard>
+                </section>
               </>
             )}
 
             {activeTab === 'window' && (
               <>
-                <GlassCard>
+                <section>
                   <CardHeader title="点击关闭按钮时的行为" hint="右上角 × 按钮" />
                   <div className="grid grid-cols-2 gap-3">
                     {CLOSE_ACTION_CARDS.map((opt) => {
                       const active = settings.closeAction === opt.value;
+                      const Icon = opt.value === 'tray' ? Minimize2 : Power;
                       return (
                         <button
                           key={opt.value}
                           type="button"
                           onClick={() => updateSettings({ closeAction: opt.value })}
                           aria-pressed={active}
-                          className="qianli-press qianli-ripple p-4 rounded-2xl text-left cursor-pointer flex flex-col gap-1.5"
-                          style={{
-                            background: active ? 'var(--settings-card-hover)' : 'transparent',
-                            border: active
-                              ? '1.5px solid var(--text-primary)'
-                              : '1px solid var(--border-subtle)'
-                          }}
+                          className="qianli-press qianli-ripple qianli-settings-choice flex flex-col gap-1.5 text-left"
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span
-                              className="qianli-settings-row-title font-semibold"
-                              style={{ color: 'var(--text-primary)' }}
-                            >
-                              {opt.title}
-                            </span>
-                            {active && (
-                              <span
-                                className="w-4 h-4 rounded-full flex items-center justify-center shrink-0"
-                                style={{
-                                  background: 'var(--accent-btn-bg)',
-                                  color: 'var(--accent-btn-text)'
-                                }}
-                              >
-                                <Check className="w-2.5 h-2.5" strokeWidth={3} />
-                              </span>
-                            )}
-                          </div>
-                          <div
-                            className="qianli-settings-row-desc leading-relaxed"
-                            style={{ color: 'var(--text-muted)' }}
-                          >
-                            {opt.desc}
-                          </div>
+                          <Icon aria-hidden="true" className="mb-1 ml-0.5 size-5 text-[var(--settings-ink)]" />
+                          <ChoiceLabel active={active}>{opt.title}</ChoiceLabel>
+                          <span className="qianli-settings-row-desc">{opt.desc}</span>
                         </button>
                       );
                     })}
                   </div>
-                </GlassCard>
+                </section>
 
-                <GlassCard className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <div style={{ borderColor: 'var(--divider)' }}>
+                <section>
+                  <CardHeader title="启动与后台运行" />
+                  <GlassCard>
                     <SettingSwitchRow
                       title="开机自动启动"
                       desc="登录 Windows 系统时自动启动浅璃"
                       checked={settings.launchAtLogin}
                       onChange={(v) => updateSettings({ launchAtLogin: v })}
                     />
-                  </div>
-                  <div style={{ borderColor: 'var(--divider)' }}>
                     <SettingSwitchRow
                       title="自启时静默驻留系统托盘"
                       desc={
@@ -1685,324 +1245,116 @@ export function SettingsModal() {
                       disabled={!settings.launchAtLogin}
                       onChange={(v) => updateSettings({ startMinimizedToTray: v })}
                     />
-                  </div>
-                  <div style={{ borderColor: 'var(--divider)' }}>
                     <SettingSwitchRow
                       title="启用后台全局媒体快捷键"
                       desc="窗口最小化或切至其他应用时，仍可通过键盘媒体键控制播放、暂停与切歌"
                       checked={settings.globalMediaShortcuts}
                       onChange={(v) => updateSettings({ globalMediaShortcuts: v })}
                     />
-                  </div>
-                </GlassCard>
+                  </GlassCard>
+                </section>
 
-                <div
-                  className="px-4 py-3 rounded-2xl flex items-start gap-2.5 text-[12px] leading-relaxed"
-                  style={{
-                    background: 'var(--pill-bg)',
-                    border: '1px solid var(--border-subtle)',
-                    color: 'var(--text-secondary)'
-                  }}
-                >
-                  <Sparkles
-                    className="w-4 h-4 shrink-0 mt-0.5"
-                    style={{ color: 'var(--settings-accent)' }}
-                  />
-                  <span>
-                    即使选择隐藏到系统托盘，也可随时右键托盘图标选择「退出浅璃」彻底结束进程。
-                  </span>
-                </div>
+                <p className="qianli-settings-row-desc flex items-center gap-2">
+                  <Info className="size-4 shrink-0" aria-hidden="true" />
+                  即使选择隐藏到系统托盘，也可随时右键托盘图标选择「退出浅璃」彻底结束进程。
+                </p>
               </>
             )}
 
             {activeTab === 'account' && (
               <>
-                <GlassCard
-                  className="relative overflow-hidden"
-                  style={{
-                    background: isNeteaseHealthy
-                      ? 'linear-gradient(135deg, rgba(244, 63, 94, 0.12), var(--settings-card-bg) 58%)'
-                      : 'var(--settings-card-bg)',
-                    borderColor: isNeteaseHealthy
-                      ? 'rgba(244, 63, 94, 0.24)'
-                      : 'var(--border-subtle)'
-                  }}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div className="flex items-center gap-4 min-w-0">
-                      <div
-                        className="w-14 h-14 rounded-2xl overflow-hidden flex items-center justify-center shrink-0 shadow-md"
-                        style={{
-                          background: isNeteaseHealthy
-                            ? 'linear-gradient(135deg, #fb7185, #e11d48)'
-                            : 'var(--surface-2)',
-                          color: isNeteaseHealthy ? '#ffffff' : 'var(--text-primary)'
-                        }}
-                      >
-                        {showAvatar && neteaseStatus.avatarUrl ? (
-                          <img
-                            src={neteaseStatus.avatarUrl}
-                            alt=""
-                            onError={() => setBrokenAvatarUrl(neteaseStatus.avatarUrl ?? null)}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <UserRound className="w-6 h-6" />
-                        )}
-                      </div>
-
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className="text-[16px] font-bold truncate"
-                            style={{ color: 'var(--text-primary)' }}
-                          >
-                            {neteaseStatus.loggedIn
-                              ? neteaseStatus.nickname || '网易云音乐账号'
-                              : '网易云音乐未登录'}
-                          </span>
-                          {isNeteaseHealthy && neteaseStatus.vipLabel && (
-                            <span
-                              className="text-[10.5px] font-semibold px-2 py-0.5 rounded-full shrink-0"
-                              style={{
-                                background: 'var(--badge-netease-bg)',
-                                color: 'var(--badge-netease-text)'
-                              }}
-                            >
-                              {neteaseStatus.vipLabel}
-                            </span>
-                          )}
-                        </div>
-                        <div
-                          className="qianli-settings-row-desc mt-1"
-                          style={{ color: 'var(--text-secondary)' }}
-                        >
-                          {isNeteaseHealthy
-                            ? '网易云音乐已连接 · 已同步个人歌单、红心与每日推荐'
-                            : neteaseStatus.expired
-                              ? '当前登录凭证已过期，请重新扫码或导入 Cookie 恢复同步'
-                              : '扫码或导入 Cookie 即可同步个人歌单、红心收藏与每日推荐'}
-                        </div>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => openAuthModal('netease')}
-                      className="qianli-press qianli-ripple h-9 px-4 rounded-xl text-[12.5px] font-semibold shrink-0 cursor-pointer"
-                      style={{
-                        background: 'var(--pill-active-bg)',
-                        color: 'var(--pill-active-text)'
-                      }}
-                    >
-                      {neteaseStatus.loggedIn ? '管理账号' : '去登录'}
-                    </button>
+                <GlassCard className="qianli-settings-profile flex items-center gap-4 py-6">
+                  <div className="grid size-14 shrink-0 place-items-center overflow-hidden rounded-full bg-[var(--surface-2)]">
+                    {showAvatar && neteaseStatus.avatarUrl ? (
+                      <img
+                        src={neteaseStatus.avatarUrl}
+                        alt=""
+                        onError={() => setBrokenAvatarUrl(neteaseStatus.avatarUrl ?? null)}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <UserRound className="w-6 h-6" />
+                    )}
                   </div>
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-base font-bold" title={neteaseStatus.nickname}>
+                        {neteaseStatus.loggedIn
+                          ? neteaseStatus.nickname || '网易云音乐账号'
+                          : '网易云音乐未登录'}
+                      </span>
+                      {isNeteaseHealthy && neteaseStatus.vipLabel && (
+                        <span className="shrink-0 rounded-full bg-[var(--badge-netease-bg)] px-2 py-0.5 text-xs font-medium text-[var(--badge-netease-text)]">
+                          {neteaseStatus.vipLabel}
+                        </span>
+                      )}
+                    </div>
+                    <p className="qianli-settings-row-desc mt-1">
+                      {isNeteaseHealthy
+                        ? '网易云音乐已连接 · 已同步个人歌单、红心与每日推荐'
+                        : neteaseStatus.expired
+                          ? '当前登录凭证已过期，请重新扫码或导入 Cookie 恢复同步'
+                          : '扫码或导入 Cookie 即可同步个人歌单、红心收藏与每日推荐'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openAuthModal('netease')}
+                    className="qianli-press qianli-ripple qianli-settings-action am-btn-primary"
+                  >
+                    {neteaseStatus.loggedIn ? '管理账号' : '去登录'}
+                  </button>
                 </GlassCard>
 
-                <div className="qianli-settings-two-col grid gap-4">
-                  <GlassCard className="space-y-1.5">
-                    <div className="flex items-center gap-2">
-                      <ShieldCheck
-                        className="w-4 h-4 shrink-0"
-                        style={{ color: 'var(--status-success)' }}
-                      />
-                      <span
-                        className="qianli-settings-row-title font-semibold"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        本地凭证加密保管
-                      </span>
-                    </div>
-                    <div
-                      className="qianli-settings-row-desc leading-relaxed"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      所有登录凭证均经系统 safeStorage 加密后原子落盘，绝不明文保存或上传第三方。
-                    </div>
-                  </GlassCard>
-
-                  <GlassCard className="space-y-1.5">
-                    <div
-                      className="qianli-settings-row-title font-semibold"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      支持扫码与 Cookie 导入
-                    </div>
-                    <div
-                      className="qianli-settings-row-desc leading-relaxed"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      登录态失效时会自动弹出无打扰提醒，可一键重新扫码恢复全部歌单同步。
-                    </div>
-                  </GlassCard>
-                </div>
+                <GlassCard>
+                  <SettingRow
+                    icon={ShieldCheck}
+                    title="本地凭证加密保管"
+                    desc="登录凭证由系统 safeStorage 加密后保存在本机。"
+                  />
+                  <SettingRow
+                    icon={QrCode}
+                    title="支持扫码与 Cookie 导入"
+                    desc="登录过期后，按提示重新扫码或导入 Cookie 即可恢复同步。"
+                  />
+                </GlassCard>
               </>
             )}
 
             {activeTab === 'about' && (
               <>
-                {/* 应用信息卡片 */}
-                <GlassCard
-                  className="relative overflow-hidden"
-                  style={{
-                    background:
-                      'linear-gradient(135deg, var(--settings-accent-soft), var(--settings-card-bg) 58%)',
-                    borderColor: 'var(--settings-accent-border)'
-                  }}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <svg
-                        className="w-12 h-12 shrink-0 pointer-events-none"
-                        viewBox="0 0 120 120"
-                        fill="none"
-                        aria-hidden="true"
-                        style={{ filter: 'drop-shadow(0 4px 10px rgba(14, 165, 233, 0.25))' }}
-                      >
-                        <defs>
-                          <linearGradient
-                            id="about-glaze-base"
-                            x1="0"
-                            y1="0"
-                            x2="120"
-                            y2="120"
-                            gradientUnits="userSpaceOnUse"
-                          >
-                            <stop offset="0%" stopColor="#FFFFFF" />
-                            <stop offset="100%" stopColor="#E6F4FE" />
-                          </linearGradient>
-                          <linearGradient
-                            id="about-glaze-note"
-                            x1="36"
-                            y1="26"
-                            x2="84"
-                            y2="94"
-                            gradientUnits="userSpaceOnUse"
-                          >
-                            <stop offset="0%" stopColor="#38BDF8" />
-                            <stop offset="55%" stopColor="#0EA5E9" />
-                            <stop offset="100%" stopColor="#0284C7" />
-                          </linearGradient>
-                        </defs>
-                        <rect
-                          x="4"
-                          y="4"
-                          width="112"
-                          height="112"
-                          rx="28"
-                          fill="url(#about-glaze-base)"
-                          stroke="#0F172A"
-                          strokeOpacity="0.08"
-                          strokeWidth="2"
-                        />
-                        <ellipse
-                          cx="48"
-                          cy="76"
-                          rx="11.5"
-                          ry="8.6"
-                          transform="rotate(-18 48 76)"
-                          fill="#38BDF8"
-                          fillOpacity="0.22"
-                          stroke="url(#about-glaze-note)"
-                          strokeWidth="5.4"
-                        />
-                        <path
-                          d="M57.8 73.2V34.2C57.8 33.1 58.8 32.3 60 32.6C69.6 35.4 77.8 41 81 49.6C82.2 53.2 80.6 56.8 77.6 58.4"
-                          stroke="url(#about-glaze-note)"
-                          strokeWidth="5.4"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                        <path
-                          d="M57.8 45C65.2 47.2 71 51 73.5 55.8"
-                          stroke="#7DD3FC"
-                          strokeWidth="3"
-                          strokeLinecap="round"
-                        />
-                      </svg>
+                <SettingsBackup />
 
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span
-                            className="text-[16px] font-bold tracking-tight"
-                            style={{ color: 'var(--text-primary)' }}
-                          >
-                            浅璃 · Glaze
-                          </span>
-                          <span
-                            className="text-[11px] font-semibold px-2 py-0.5 rounded-full tabular-nums"
-                            style={{
-                              background: 'var(--settings-accent-soft)',
-                              color: 'var(--settings-accent)',
-                              border: '1px solid var(--settings-accent-border)'
-                            }}
-                          >
-                            {diagnostics?.version ? `v${diagnostics.version}` : '读取中...'}
-                          </span>
-                          <span
-                            className="text-[10.5px] font-medium px-2 py-0.5 rounded-full"
-                            style={{
-                              background: 'var(--pill-bg)',
-                              color: 'var(--text-secondary)'
-                            }}
-                          >
-                            {diagnostics ? (diagnostics.isPackaged ? '正式构建' : '开发模式') : '运行中'}
-                          </span>
-                        </div>
-                        <div
-                          className="qianli-settings-row-desc mt-1 leading-snug"
-                          style={{ color: 'var(--text-secondary)' }}
-                        >
-                          简约亚克力桌面音乐播放器 · 沉浸视觉与无损聆听体验
-                        </div>
-                      </div>
+                <GlassCard className="qianli-settings-profile flex flex-wrap items-center gap-4 py-3">
+                  <img src="./favicon.svg" alt="" className="size-12 shrink-0" />
+                  <div className="min-w-0 flex-1 basis-52">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-base font-bold">浅璃 · Glaze</h3>
+                      <span className="text-[13px] font-semibold text-[var(--settings-ink)] tabular-nums">
+                        {diagnostics?.version ? `v${diagnostics.version}` : '读取中...'}
+                      </span>
+                      <span className="qianli-settings-row-desc">
+                        {diagnostics ? (diagnostics.isPackaged ? '正式构建' : '开发模式') : '运行中'}
+                      </span>
                     </div>
+                    <p className="qianli-settings-row-desc mt-1">简约亚克力桌面音乐播放器</p>
                   </div>
-
-                  <div
-                    className="mt-3.5 pt-3 grid grid-cols-2 gap-2.5"
-                    style={{ borderTop: '1px solid var(--divider)' }}
-                  >
-                    <div
-                      className="px-3 py-2 rounded-xl min-w-0"
-                      style={{
-                        background: 'var(--pill-bg)',
-                        border: '1px solid var(--border-subtle)'
-                      }}
-                    >
-                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                        Electron 内核
-                      </div>
-                      <div
-                        className="text-[12px] font-semibold tabular-nums truncate mt-0.5"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
+                  <dl className="flex gap-6">
+                    <div>
+                      <dt className="qianli-settings-row-desc">Electron 内核</dt>
+                      <dd className="text-[13px] font-medium tabular-nums">
                         {diagnostics?.electronVersion ? `v${diagnostics.electronVersion}` : '读取中...'}
-                      </div>
+                      </dd>
                     </div>
-                    <div
-                      className="px-3 py-2 rounded-xl min-w-0"
-                      style={{
-                        background: 'var(--pill-bg)',
-                        border: '1px solid var(--border-subtle)'
-                      }}
-                    >
-                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                        运行平台
-                      </div>
-                      <div
-                        className="text-[12px] font-semibold truncate mt-0.5"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        {diagnostics?.platform ?? '读取中...'}
-                      </div>
+                    <div>
+                      <dt className="qianli-settings-row-desc">运行平台</dt>
+                      <dd className="text-[13px] font-medium">{diagnostics?.platform ?? '读取中...'}</dd>
                     </div>
-                  </div>
+                  </dl>
                 </GlassCard>
 
-                {/* 音频缓存与存储 */}
-                <GlassCard>
+                <section>
                   <CardHeader
                     title="音频缓存与存储"
                     hint={
@@ -2015,63 +1367,34 @@ export function SettingsModal() {
                         : undefined
                     }
                   />
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span
-                        className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
-                        style={{
-                          background: 'var(--pill-bg)',
-                          color: 'var(--text-secondary)'
-                        }}
-                      >
-                        <HardDrive className="w-4 h-4" />
-                      </span>
-                      <div className="min-w-0">
-                        <div
-                          className="qianli-settings-row-title font-medium tabular-nums truncate"
-                          style={{ color: 'var(--text-primary)' }}
-                        >
-                          {cacheStats
-                            ? `已缓存 ${cacheStats.files} 个音频文件 · 共占用 ${formatCacheSize(cacheStats.bytes)}`
-                            : '正在统计本地缓存...'}
-                        </div>
-                        <div
-                          className="qianli-settings-row-desc mt-0.5"
-                          style={{ color: 'var(--text-muted)' }}
-                        >
-                          完整播放后的曲目按 LRU 策略缓存，可在「播放」标签调整空间上限
-                        </div>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={isClearingCache || (cacheStats !== null && cacheStats.files === 0)}
-                      onClick={() => void handleClearAudioCache()}
-                      className="qianli-press qianli-ripple h-8 px-3 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed acrylic-hover"
-                      style={{
-                        background: 'var(--pill-bg)',
-                        color: 'var(--text-primary)',
-                        border: '1px solid var(--border-subtle)'
-                      }}
+                  <GlassCard>
+                    <SettingRow
+                      icon={HardDrive}
+                      title={
+                        cacheStats
+                          ? `已缓存 ${cacheStats.files} 个音频文件 · 共占用 ${formatCacheSize(cacheStats.bytes)}`
+                          : '正在统计本地缓存...'
+                      }
+                      desc="优先清理最久未使用的缓存，可在「播放」中调整空间上限"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>{isClearingCache ? '清理中...' : '清空缓存'}</span>
-                    </button>
-                  </div>
-                </GlassCard>
+                      <button
+                        type="button"
+                        disabled={isClearingCache || (cacheStats !== null && cacheStats.files === 0)}
+                        onClick={() => void handleClearAudioCache()}
+                        className="qianli-press qianli-ripple qianli-settings-action"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{isClearingCache ? '清理中...' : '清空缓存'}</span>
+                      </button>
+                    </SettingRow>
+                  </GlassCard>
+                </section>
 
-                {/* 诊断日志 */}
-                <GlassCard>
+                <section>
                   <CardHeader title="诊断日志" hint="自动脱敏凭证与代理令牌 · 最多保留 3 份滚动日志" />
-                  <div className="flex flex-wrap items-center justify-between gap-3">
+                  <GlassCard className="flex items-center justify-between gap-4 py-2.5">
                     <div
-                      className="min-w-0 flex-1 px-3 py-2 rounded-xl text-[11.5px] font-mono break-all select-text"
-                      style={{
-                        background: 'var(--pill-bg)',
-                        border: '1px solid var(--border-subtle)',
-                        color: 'var(--text-secondary)'
-                      }}
+                      className="min-w-0 flex-1 font-mono text-xs break-all text-[var(--text-secondary)] select-text"
                       title={diagnostics?.logDir}
                     >
                       {diagnostics?.logDir ?? '正在读取日志目录...'}
@@ -2081,28 +1404,22 @@ export function SettingsModal() {
                       type="button"
                       disabled={isOpeningLogs}
                       onClick={() => void handleOpenLogsFolder()}
-                      className="qianli-press qianli-ripple h-8 px-3.5 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed acrylic-hover"
-                      style={{
-                        background: 'var(--pill-bg)',
-                        color: 'var(--text-primary)',
-                        border: '1px solid var(--border-subtle)'
-                      }}
+                      className="qianli-press qianli-ripple qianli-settings-action"
                     >
                       <FolderOpen className="w-3.5 h-3.5" />
                       <span>{isOpeningLogs ? '打开中...' : '打开日志目录'}</span>
                     </button>
-                  </div>
-                </GlassCard>
+                  </GlassCard>
+                </section>
 
-                {/* 软件更新 */}
-                <GlassCard>
+                <section>
                   <CardHeader
                     title="软件更新"
                     hint={
                       diagnostics?.version ? `当前版本 v${diagnostics.version}` : '当前版本 读取中...'
                     }
                   />
-                  <div className="space-y-3">
+                  <GlassCard className="space-y-3 py-3">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
@@ -2119,10 +1436,7 @@ export function SettingsModal() {
                                       : 'var(--text-muted)'
                             }}
                           />
-                          <span
-                            className="qianli-settings-row-title font-medium"
-                            style={{ color: 'var(--text-primary)' }}
-                          >
+                          <span className="qianli-settings-row-title font-medium [overflow-wrap:anywhere]">
                             {isCheckingUpdate
                               ? '正在检查新版本...'
                               : updateResult?.status === 'up-to-date'
@@ -2137,10 +1451,7 @@ export function SettingsModal() {
                           </span>
                         </div>
                         {updateResult?.status === 'available' && updateResult.releaseNotes && (
-                          <div
-                            className="qianli-settings-row-desc mt-1 leading-relaxed line-clamp-2"
-                            style={{ color: 'var(--text-muted)' }}
-                          >
+                          <div className="qianli-settings-row-desc mt-1 line-clamp-2">
                             {updateResult.releaseNotes}
                           </div>
                         )}
@@ -2152,11 +1463,7 @@ export function SettingsModal() {
                             type="button"
                             disabled={isInstallingUpdate}
                             onClick={() => void handleDownloadAndInstallUpdate()}
-                            className="qianli-press qianli-ripple h-8 px-3.5 rounded-xl text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                            style={{
-                              background: 'var(--pill-active-bg)',
-                              color: 'var(--pill-active-text)'
-                            }}
+                            className="qianli-press qianli-ripple qianli-settings-action am-btn-primary"
                           >
                             <Download className="w-3.5 h-3.5" />
                             <span>{isInstallingUpdate ? '下载中...' : '下载并安装'}</span>
@@ -2167,14 +1474,9 @@ export function SettingsModal() {
                           type="button"
                           disabled={isCheckingUpdate || isInstallingUpdate}
                           onClick={() => void handleCheckForUpdates()}
-                          className="qianli-press qianli-ripple h-8 px-3.5 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed acrylic-hover"
-                          style={{
-                            background: 'var(--pill-bg)',
-                            color: 'var(--text-primary)',
-                            border: '1px solid var(--border-subtle)'
-                          }}
+                          className="qianli-press qianli-ripple qianli-settings-action"
                         >
-                          <RefreshCw className={`w-3.5 h-3.5 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
+                          <RefreshCw className={`w-3.5 h-3.5 ${isCheckingUpdate ? 'motion-safe:animate-spin' : ''}`} />
                           <span>{isCheckingUpdate ? '检查中...' : '检查更新'}</span>
                         </button>
                       </div>
@@ -2190,17 +1492,14 @@ export function SettingsModal() {
                           style={{ background: 'var(--pill-bg)' }}
                         >
                           <div
-                            className="h-full rounded-full transition-all duration-200"
+                            className="h-full rounded-full motion-safe:transition-all motion-safe:duration-200"
                             style={{
                               width: `${Math.min(100, Math.max(0, updateProgress?.percent ?? 0))}%`,
                               background: 'var(--settings-accent)'
                             }}
                           />
                         </div>
-                        <div
-                          className="flex items-center justify-between text-[11px] tabular-nums"
-                          style={{ color: 'var(--text-muted)' }}
-                        >
+                        <div className="qianli-settings-row-desc flex items-center justify-between tabular-nums">
                           <span>下载进度 {Math.round(updateProgress?.percent ?? 0)}%</span>
                           <span>
                             {updateProgress && updateProgress.totalBytes > 0
@@ -2212,8 +1511,8 @@ export function SettingsModal() {
                         </div>
                       </div>
                     )}
-                  </div>
-                </GlassCard>
+                  </GlassCard>
+                </section>
               </>
             )}
           </div>

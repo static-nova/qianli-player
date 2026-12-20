@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { Disc3, Loader2, Play, Shuffle, UserRound } from 'lucide-react';
+import { Disc3, Loader2, UserRound } from 'lucide-react';
+import { PlayIcon, ShuffleIcon } from './PlaybackIcons';
 import type { UnifiedTrack } from '@shared/types';
 import { useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
@@ -88,7 +89,7 @@ export function AlbumView() {
 
   if (loadingAlbum && !activeAlbum) {
     return (
-      <div className="h-full flex flex-col items-center justify-center gap-2.5 pb-[104px]">
+      <div className="h-full flex flex-col items-center justify-center gap-2.5 pb-8">
         <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--text-secondary)' }} />
         <span className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
           正在加载专辑详情…
@@ -99,13 +100,13 @@ export function AlbumView() {
 
   if (!activeAlbum) {
     return (
-      <div className="h-full flex flex-col items-center justify-center px-8 pb-[104px] text-center">
+      <div className="h-full flex flex-col items-center justify-center px-8 pb-8 text-center">
         <Disc3 className="w-10 h-10 mb-3 opacity-35" style={{ color: 'var(--text-secondary)' }} />
         <p className="text-[14px] font-medium" style={{ color: 'var(--text-primary)' }}>
           暂无选中的专辑
         </p>
         <p className="text-[12px] mt-1.5" style={{ color: 'var(--text-muted)' }}>
-          可在搜索结果、歌手主页或歌曲右键菜单中打开专辑
+          可在曲目列表、搜索结果、歌手主页或歌曲右键菜单中点击专辑打开
         </p>
       </div>
     );
@@ -142,15 +143,14 @@ export function AlbumView() {
   };
 
   return (
-    <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-[112px]">
+    <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-7">
       <div className="w-full max-w-[1440px] mx-auto">
-        {/* 专辑头部 */}
-        <div className="px-7 xl:px-10 pt-3 pb-6 flex flex-col sm:flex-row sm:items-end gap-6">
+        {/* Apple Music 风格专辑头部 */}
+        <div className="px-7 xl:px-10 pt-3 pb-7 flex flex-col sm:flex-row sm:items-end gap-6 xl:gap-7">
           <div
-            className="w-[136px] h-[136px] xl:w-[148px] xl:h-[148px] rounded-2xl overflow-hidden shrink-0 flex items-center justify-center shadow-lg"
+            className="am-artwork-hero w-[164px] h-[164px] xl:w-[196px] xl:h-[196px] rounded-[12px] overflow-hidden shrink-0 flex items-center justify-center"
             style={{
-              background: 'var(--surface-2)',
-              border: '1px solid var(--border-subtle)'
+              background: 'var(--surface-2)'
             }}
           >
             {showCover ? (
@@ -161,36 +161,13 @@ export function AlbumView() {
                 className="w-full h-full object-cover"
               />
             ) : (
-              <Disc3 className="w-12 h-12 opacity-40" style={{ color: 'var(--text-secondary)' }} />
+              <Disc3 className="w-14 h-14 opacity-40" style={{ color: 'var(--text-secondary)' }} />
             )}
           </div>
 
           <div className="min-w-0 flex-1 pb-0.5">
-            <div className="flex flex-wrap items-center gap-2 mb-1.5">
-              <span
-                className="text-[11px] px-2 py-0.5 rounded-full font-medium"
-                style={{
-                  background: 'var(--badge-netease-bg)',
-                  color: 'var(--badge-netease-text)'
-                }}
-              >
-                网易云专辑
-              </span>
-              {publishDate && (
-                <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                  {publishDate} 发行
-                </span>
-              )}
-              <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                {tracks.length || album.size || 0} 首曲目
-              </span>
-              {loadingAlbum && (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" style={{ color: 'var(--text-muted)' }} />
-              )}
-            </div>
-
             <h1
-              className="text-[24px] font-semibold tracking-tight truncate"
+              className="am-display-title text-[26px] xl:text-[30px] font-bold leading-[1.16] truncate"
               style={{ color: 'var(--text-primary)' }}
             >
               {album.name}
@@ -200,16 +177,29 @@ export function AlbumView() {
               <button
                 type="button"
                 onClick={handleOpenArtist}
-                className="qianli-press mt-1.5 inline-flex items-center gap-1.5 text-[13px] font-medium hover:opacity-80 cursor-pointer"
-                style={{ color: 'var(--text-secondary)' }}
+                className="qianli-press mt-1 inline-flex items-center gap-1.5 text-[16px] font-medium hover:underline cursor-pointer"
+                style={{ color: 'var(--am-accent-text)' }}
               >
-                <UserRound className="w-3.5 h-3.5" />
+                <UserRound className="w-4 h-4 shrink-0" />
                 <span>{album.artist}</span>
               </button>
             )}
 
+            <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[12px]" style={{ color: 'var(--text-muted)' }}>
+              <span>网易云专辑</span>
+              {publishDate && (
+                <>
+                  <span>·</span>
+                  <span className="tabular-nums">{publishDate} 发行</span>
+                </>
+              )}
+              <span>·</span>
+              <span className="tabular-nums">{tracks.length || album.size || 0} 首曲目</span>
+              {loadingAlbum && <Loader2 className="w-3.5 h-3.5 animate-spin ml-1" />}
+            </div>
+
             {description && (
-              <div className="mt-1.5 max-w-[660px]">
+              <div className="mt-2 max-w-[660px]">
                 <p
                   className={`text-[12px] leading-relaxed ${descExpanded ? '' : 'line-clamp-2'}`}
                   style={{ color: 'var(--text-secondary)' }}
@@ -220,8 +210,8 @@ export function AlbumView() {
                   <button
                     type="button"
                     onClick={() => setDescExpanded((v) => !v)}
-                    className="text-[11px] mt-0.5 font-medium cursor-pointer hover:opacity-80"
-                    style={{ color: 'var(--text-muted)' }}
+                    className="text-[11.5px] mt-0.5 font-medium cursor-pointer hover:opacity-80"
+                    style={{ color: 'var(--am-accent-text)' }}
                   >
                     {descExpanded ? '收起简介' : '展开全部简介'}
                   </button>
@@ -229,19 +219,15 @@ export function AlbumView() {
               </div>
             )}
 
-            <div className="flex flex-wrap items-center gap-2.5 mt-4">
+            <div className="flex flex-wrap items-center gap-2.5 mt-5">
               <button
                 type="button"
                 onClick={handlePlayAll}
                 disabled={tracks.length === 0}
                 data-ripple="accent"
-                className="qianli-press qianli-ripple h-9 px-4 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-40 cursor-pointer"
-                style={{
-                  background: 'var(--accent-btn-bg)',
-                  color: 'var(--accent-btn-text)'
-                }}
+                className="am-btn-primary qianli-ripple track-list-action"
               >
-                <Play className="w-3.5 h-3.5 fill-current" />
+                <PlayIcon />
                 <span>播放全部</span>
               </button>
 
@@ -249,14 +235,9 @@ export function AlbumView() {
                 type="button"
                 onClick={handleShuffle}
                 disabled={tracks.length === 0}
-                className="qianli-press qianli-ripple h-9 px-4 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-40 cursor-pointer"
-                style={{
-                  background: 'var(--surface-2)',
-                  color: 'var(--text-primary)',
-                  border: '1px solid var(--divider)'
-                }}
+                className="am-btn-secondary qianli-ripple track-list-action"
               >
-                <Shuffle className="w-3.5 h-3.5" />
+                <ShuffleIcon />
                 <span>随机混排</span>
               </button>
             </div>
@@ -272,6 +253,7 @@ export function AlbumView() {
               currentTrackUid={currentTrackUid}
               isPlaying={isPlaying}
               likedIdSet={likedIdSet}
+              hideAlbumColumn
               onPlayTrack={handlePlayRow}
               onEnqueueTrack={handleEnqueueRow}
               onToggleLike={handleToggleLike}

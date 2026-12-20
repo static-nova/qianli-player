@@ -10,6 +10,7 @@ import type {
   DesktopLyricsBounds,
   DesktopLyricsCommand,
   DesktopLyricsPayload,
+  DesktopLyricsResizeEdge,
   DesktopLyricsSettingsPatch,
   HomeDiscoverData,
   HotSearchItem,
@@ -41,6 +42,7 @@ import type {
 export const IPC_CHANNELS = {
   WINDOW_MINIMIZE: 'window:minimize',
   WINDOW_TOGGLE_MAXIMIZE: 'window:toggle-maximize',
+  SLEEP_QUIT: 'sleep:quit',
   WINDOW_CLOSE: 'window:close',
   WINDOW_GET_STATE: 'window:get-state',
   THEME_SET: 'theme:set',
@@ -95,6 +97,7 @@ export const IPC_CHANNELS = {
   STATE_SAVE: 'state:save',
   STATE_SAVE_SYNC: 'state:save-sync',
   TRAY_UPDATE_STATE: 'tray:update-state',
+  TRAY_MENU_COMMAND: 'tray-menu:command',
 
   CACHE_GET_STATS: 'cache:get-stats',
   CACHE_CLEAR: 'cache:clear',
@@ -105,13 +108,18 @@ export const IPC_CHANNELS = {
   DESKTOP_LYRICS_PUSH_STATE: 'desktop-lyrics:push-state',
   DESKTOP_LYRICS_COMMAND: 'desktop-lyrics:command',
   DESKTOP_LYRICS_MOVE_BY: 'desktop-lyrics:move-by',
+  DESKTOP_LYRICS_RESIZE_BY: 'desktop-lyrics:resize-by',
+  DESKTOP_LYRICS_RESET_BOUNDS: 'desktop-lyrics:reset-bounds',
 
   EVENT_MEDIA_ACTION: 'event:media-action',
+  EVENT_MEDIA_SEEK: 'event:media-seek',
   EVENT_AUTH_UPDATED: 'event:auth-updated',
   EVENT_SYSTEM_THEME_UPDATED: 'event:system-theme-updated',
+  EVENT_NAVIGATE: 'event:navigate',
   EVENT_WINDOW_STATE: 'event:window-state',
   EVENT_DESKTOP_LYRICS_STATE: 'event:desktop-lyrics-state',
   EVENT_DESKTOP_LYRICS_SETTINGS: 'event:desktop-lyrics-settings',
+  EVENT_TRAY_MENU_STATE: 'event:tray-menu-state',
   EVENT_UPDATE_PROGRESS: 'event:update-progress'
 } as const;
 
@@ -122,12 +130,41 @@ export type TrayPlaybackState = {
   artist: string;
   isPlaying: boolean;
   isLiked: boolean;
+  canLike?: boolean;
+  coverUrl?: string;
+  ambientColors?: [string, string];
+  playbackRate?: number;
+  currentTimeMs?: number;
+  durationMs?: number;
+  canSeek?: boolean;
+  updatedAt?: number;
 } | null;
 
+export interface TrayMenuState extends InitialWindowAppearance {
+  visible?: boolean;
+  openSeq?: number;
+}
+
+export type TrayMenuCommand =
+  | { type: 'ready' }
+  | { type: 'load-failed' }
+  | { type: 'play-pause' }
+  | { type: 'prev' }
+  | { type: 'next' }
+  | { type: 'toggle-like' }
+  | { type: 'seek'; timeMs: number }
+  | { type: 'toggle-desktop-lyrics' }
+  | { type: 'toggle-desktop-lyrics-lock' }
+  | { type: 'show-main-window' }
+  | { type: 'quit-app' }
+  | { type: 'close-menu' };
+
 export interface QianliAPI {
+  readonly localCoverPort?: number;
   initialAppearance?: InitialWindowAppearance;
   minimizeWindow(): Promise<void>;
   toggleMaximizeWindow(): Promise<void>;
+  quitAfterSleep?(): Promise<void>;
   closeWindow(): Promise<void>;
   getWindowState?(): Promise<WindowStateSnapshot>;
   setTheme(theme: ThemeMode): Promise<void>;
@@ -140,7 +177,7 @@ export interface QianliAPI {
   logout(provider: OnlineProviderId): Promise<AppResult<AuthStatus>>;
 
   getPlaylists(provider: OnlineProviderId): Promise<AppResult<UnifiedPlaylist[]>>;
-  getPlaylistTracks(provider: OnlineProviderId, playlistId: string, limit?: number, offset?: number): Promise<AppResult<UnifiedTrack[]>>;
+  getPlaylistTracks(provider: OnlineProviderId, playlistId: string, limit?: number, offset?: number): Promise<AppResult<UnifiedTrack[]> & { total?: number }>;
   getLikedTrackIds(provider: OnlineProviderId): Promise<AppResult<string[]>>;
   toggleLikeTrack(provider: OnlineProviderId, trackId: string, liked: boolean): Promise<AppResult<boolean>>;
   addTrackToPlaylist(provider: OnlineProviderId, playlistId: string, trackId: string): Promise<AppResult<boolean>>;
@@ -174,13 +211,17 @@ export interface QianliAPI {
   getTrackLyrics(provider: ProviderId, trackId: string): Promise<AppResult<LyricLine[]>>;
 
   loadState(): Promise<AppResult<PersistedPlayerState | null>>;
-  saveState(state: PersistedPlayerState): Promise<void>;
-  saveStateSync?(state: PersistedPlayerState): void;
+  saveState(state: PersistedPlayerState): Promise<AppResult<void>>;
+  saveStateSync?(state: PersistedPlayerState): boolean;
   updateTrayPlaybackState?(payload: TrayPlaybackState): void;
+  onTrayMenuState?(cb: (state: TrayMenuState) => void): () => void;
+  sendTrayMenuCommand?(cmd: TrayMenuCommand): void;
 
   onMediaAction(cb: (action: MediaAction) => void): () => void;
+  onMediaSeek?(cb: (timeMs: number) => void): () => void;
   onAuthUpdated(cb: (status: AuthStatus) => void): () => void;
   onSystemThemeUpdated: (cb: (theme: ThemeMode) => void) => () => void;
+  onNavigate?: (cb: (direction: 'back' | 'forward') => void) => () => void;
   onWindowStateChanged?: (cb: (state: WindowStateSnapshot) => void) => () => void;
 
   setDesktopLyricsOpen?(open: boolean): Promise<AppResult<boolean>>;
@@ -189,6 +230,8 @@ export interface QianliAPI {
   onDesktopLyricsState?(cb: (payload: DesktopLyricsPayload) => void): () => void;
   sendDesktopLyricsCommand?(cmd: DesktopLyricsCommand): void;
   moveDesktopLyricsBy?(dx: number, dy: number): void;
+  resizeDesktopLyricsBy?(edge: DesktopLyricsResizeEdge, dx: number, dy: number): void;
+  resetDesktopLyricsBounds?(): Promise<AppResult<DesktopLyricsBounds>>;
   onDesktopLyricsSettingsChanged?(cb: (patch: DesktopLyricsSettingsPatch) => void): () => void;
 
   getCacheStats?(): Promise<AppResult<AudioCacheStats>>;

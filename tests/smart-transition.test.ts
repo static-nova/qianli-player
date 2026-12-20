@@ -15,7 +15,7 @@ import {
   isMetadataLyricLine,
   planAutoTransition
 } from '@renderer/audio/smart-transition';
-import { usePlayerStore } from '@renderer/stores/player-store';
+import { clearLyricsCache, usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { DEFAULT_APP_SETTINGS } from '@shared/settings';
 import type { QianliAPI } from '@shared/ipc-channels';
@@ -168,7 +168,7 @@ function createMockAPI(overrides: Partial<QianliAPI> = {}): QianliAPI {
     })),
     getTrackLyrics: vi.fn(async () => ({ ok: true, data: [] })),
     loadState: vi.fn(async () => ({ ok: true, data: null })),
-    saveState: vi.fn(async () => {}),
+    saveState: vi.fn(async () => ({ ok: true })),
     onMediaAction: vi.fn(() => () => {}),
     onAuthUpdated: vi.fn(() => () => {}),
     onSystemThemeUpdated: vi.fn(() => () => {}),
@@ -348,6 +348,62 @@ describe('AudioEngine dual-deck crossfade', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it.each([false, true])('等待换歌时静音不能被旧音轨定时器覆盖，淡出=%s', async (fade) => {
+    vi.useFakeTimers();
+    const { MockAudio, instances } = createDualDeckMockAudioClass();
+    vi.stubGlobal('Audio', MockAudio);
+    const engine = new AudioEngine();
+    engine.init({ onTimeUpdate: vi.fn(), onEnded: vi.fn(), onPlayingChange: vi.fn(),
+      onStreamExpiredRecovery: async () => null, onFatalError: vi.fn(), onNext: vi.fn(), onPrev: vi.fn() });
+    engine.setSmartTransitionEnabled(true);
+    await engine.loadAndPlay('http://127.0.0.1:9999/stream/1', makeTrack('netease:1'));
+    expect(engine.holdForCrossfade()).toBe(true);
+    if (fade) engine.stopOutgoing(300);
+    engine.setVolume(0);
+    vi.advanceTimersByTime(80);
+    expect(instances[0].volume).toBe(0);
+    if (!fade) {
+      vi.advanceTimersByTime(500);
+      engine.setVolume(0.5);
+      expect(instances[0].volume).toBeGreaterThan(0);
+      expect(instances[0].volume).toBeLessThan(0.5);
+    }
+  });
+
+  it('淡出暂停时自然结束不会跳歌', async () => {
+    const { MockAudio, instances } = createDualDeckMockAudioClass();
+    vi.stubGlobal('Audio', MockAudio);
+    const engine = new AudioEngine();
+    const onEnded = vi.fn();
+    engine.init({ onTimeUpdate: vi.fn(), onEnded, onPlayingChange: vi.fn(),
+      onStreamExpiredRecovery: async () => null, onFatalError: vi.fn(), onNext: vi.fn(), onPrev: vi.fn() });
+    await engine.loadAndPlay('http://127.0.0.1:9999/stream/1', makeTrack('netease:1'));
+    engine.setFadeEnabled(true);
+    engine.pause();
+    await instances[0].trigger('pause');
+    await instances[0].trigger('ended');
+    expect(onEnded).not.toHaveBeenCalled();
+  });
+
+  it('暂停淡出期间调节音量仍会真正暂停，恢复后使用新音量', async () => {
+    vi.useFakeTimers();
+    const { MockAudio, instances } = createDualDeckMockAudioClass();
+    vi.stubGlobal('Audio', MockAudio);
+    const engine = new AudioEngine();
+    engine.init({
+      onTimeUpdate: vi.fn(), onEnded: vi.fn(), onPlayingChange: vi.fn(),
+      onStreamExpiredRecovery: async () => null, onFatalError: vi.fn(), onNext: vi.fn(), onPrev: vi.fn()
+    });
+    await engine.loadAndPlay('http://127.0.0.1:9999/stream/1', makeTrack('netease:1'));
+    engine.setFadeEnabled(true);
+    engine.pause();
+    vi.advanceTimersByTime(60);
+    engine.setVolume(0.25);
+    vi.advanceTimersByTime(300);
+    expect(instances[0].paused).toBe(true);
+    expect(instances[0].volume).toBeCloseTo(0.25);
   });
 
   it('双音轨交叉混音平滑过渡，支持预载复用、过渡期动态调音与旧音轨事件隔离', async () => {
@@ -610,6 +666,7 @@ describe('player-store smart transition integration', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    clearLyricsCache();
     audioEngine.clearSource();
     audioEngine.setFadeEnabled(false);
     audioEngine.setSmartTransitionEnabled(false);
@@ -632,6 +689,8 @@ describe('player-store smart transition integration', () => {
       previewStartMs: 0,
       previewEndMs: 0,
       lyrics: [],
+      lyricsStatus: 'idle',
+      lyricsTrackUid: null,
       consecutiveFailures: 0
     });
     useUiStore.setState({ theme: 'dark', settings: { ...DEFAULT_APP_SETTINGS }, toast: null });
@@ -791,7 +850,16 @@ describe('player-store smart transition integration', () => {
       holdSpy.mockReturnValueOnce(false);
       await usePlayerStore.getState().playTrack(t1, [t1, t2]);
 
-      // 手动切歌至 t2：即使 t2 歌词尚未返回，音频过渡已立刻执行
+      // 歌词仍在等待时，智能过渡已开始预载音频。
+      const preload = vi.spyOn(audioEngine, 'preloadUrl').mockImplementation(() => {});
+      try {
+        capturedCallbacks!.onTimeUpdate(190_000, 200_000);
+        await vi.waitFor(() => expect(preload).toHaveBeenCalledWith('http://127.0.0.1:9999/stream/2002'));
+      } finally {
+        preload.mockRestore();
+      }
+
+      // 手动切歌至 t2：即使 t2 歌词尚未返回，音频过渡已立刻执行且歌词状态为 loading
       await usePlayerStore.getState().nextTrack();
       expect(crossfadeSpy).toHaveBeenCalledWith(
         'http://127.0.0.1:9999/stream/2002',
@@ -799,10 +867,13 @@ describe('player-store smart transition integration', () => {
         expect.objectContaining({ mode: 'manual' })
       );
       expect(usePlayerStore.getState().lyrics).toEqual([]);
+      expect(usePlayerStore.getState().lyricsStatus).toBe('loading');
+      expect(usePlayerStore.getState().lyricsTrackUid).toBe(t2.uid);
 
-      // 随后歌词返回自动回填
+      // 随后歌词返回自动回填并转为 ready
       resolveLyrics({ ok: true, data: [{ timeMs: 1000, text: '异步回填歌词' }] });
       await vi.waitFor(() => {
+        expect(usePlayerStore.getState().lyricsStatus).toBe('ready');
         expect(usePlayerStore.getState().lyrics).toEqual([{ timeMs: 1000, text: '异步回填歌词' }]);
       });
     } finally {

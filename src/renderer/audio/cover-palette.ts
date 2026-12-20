@@ -1,4 +1,4 @@
-const FALLBACK_COLORS: [string, string] = ['#fb7185', '#6366f1'];
+const FALLBACK_COLORS: [string, string] = ['#38bdf8', '#0284c7'];
 const EXTRACT_TIMEOUT_MS = 5000;
 
 function toHexChannel(value: number): string {

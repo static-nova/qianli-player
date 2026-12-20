@@ -256,9 +256,19 @@ function isSafeUpstreamStreamUrl(rawUrl: string): boolean {
 
 export class NeteaseProvider implements MusicProvider {
   readonly id = 'netease' as const;
+  private sessionRevision = 0;
+  private playlistDetailSeq = 0;
+  private playlistPageCache?: { id: string; revision: number; ids: string[]; expires: number };
+  private authExpired = false;
   private cachedUid: number | null = null;
   private anonymousCookie: string | null = null;
   private anonymousInitPromise: Promise<string> | null = null;
+  private readonly lyricsCache = new Map<string, { lines: LyricLine[]; expiresAt: number }>();
+  private readonly lyricsInFlight = new Map<string, Promise<LyricLine[]>>();
+
+  private static readonly LYRICS_CACHE_MAX = 300;
+  private static readonly LYRICS_CACHE_TTL_MS = 30 * 60 * 1000;
+  private static readonly LYRICS_EMPTY_TTL_MS = 5 * 60 * 1000;
 
   constructor(private readonly credentials: CredentialStore) {}
 
@@ -301,7 +311,9 @@ export class NeteaseProvider implements MusicProvider {
     if (typeof fn !== 'function') {
       throw new ProviderError('UNKNOWN_ERROR', `网易云接口 ${name} 不可用`, 'netease');
     }
+    const revision = this.sessionRevision;
     const usesExplicitCookie = typeof params.cookie === 'string';
+    const sessionCookie = !params.noCookie && !usesExplicitCookie ? this.cookie() : '';
     try {
       const { noCookie, ...restParams } = params;
       const payload: Record<string, unknown> = {
@@ -309,9 +321,8 @@ export class NeteaseProvider implements MusicProvider {
         ...restParams
       };
       if (noCookie !== true && !usesExplicitCookie) {
-        const cleanCookie = this.cookie();
-        if (cleanCookie) {
-          payload.cookie = cleanCookie;
+        if (sessionCookie) {
+          payload.cookie = sessionCookie;
         } else {
           const anonCookie = await this.ensureAnonymousCookie();
           if (anonCookie) {
@@ -320,14 +331,15 @@ export class NeteaseProvider implements MusicProvider {
         }
       }
       const res = await fn(payload);
+      if (name === 'playlist_tracks' || name === 'playlist_delete' || name === 'like') {
+        this.playlistDetailSeq++;
+        this.playlistPageCache = undefined;
+      }
       const rawBody = res?.body && typeof res.body === 'object' ? res.body : {};
       const innerBody =
         rawBody.body && typeof rawBody.body === 'object' ? (rawBody.body as Record<string, any>) : null;
       const code = Number(innerBody?.code ?? rawBody.code);
       if (code === 301) {
-        if (!usesExplicitCookie) {
-          this.cachedUid = null;
-        }
         throw new ProviderError('AUTH_EXPIRED', '网易云登录状态已失效，请重新扫码登录', 'netease');
       }
       if (code === -460 || code === -462 || code === 403 || code === 405 || code === 429) {
@@ -348,6 +360,14 @@ export class NeteaseProvider implements MusicProvider {
       }
       const pe = toNeteaseProviderError(err);
       if (pe.code === 'AUTH_EXPIRED' && !usesExplicitCookie) {
+        // 匿名请求的 301 只影响本次调用，不能广播为当前账号过期。
+        if (!hasNeteaseMusicU(sessionCookie)) {
+          throw new ProviderError('AUTH_REQUIRED', '该请求需要登录', 'netease');
+        }
+        if (revision !== this.sessionRevision) {
+          throw new ProviderError('AUTH_REQUIRED', '账号已切换，请重试', 'netease');
+        }
+        this.authExpired = true;
         this.cachedUid = null;
       }
       throw pe;
@@ -371,7 +391,7 @@ export class NeteaseProvider implements MusicProvider {
     return null;
   }
 
-  private async verifyCookieStatus(cleanedCookie: string): Promise<AuthStatus & { offline?: boolean }> {
+  private async verifyCookieStatus(cleanedCookie: string): Promise<AuthStatus & { uid?: number }> {
     try {
       const body = await this.callApi('user_account', { cookie: cleanedCookie });
       const profile = body.profile;
@@ -380,10 +400,11 @@ export class NeteaseProvider implements MusicProvider {
         return { provider: 'netease', loggedIn: false, expired: true };
       }
       const uid = Number(profile.userId);
-      this.cachedUid = uid;
       const vipInfo = await this.fetchVipInfoQuietly(uid, cleanedCookie);
       const vipLabel = resolveNeteaseVipLabel(account, profile, vipInfo);
       return {
+        uid,
+        accountId: String(uid),
         provider: 'netease',
         loggedIn: true,
         nickname: String(profile.nickname ?? '网易云用户'),
@@ -402,6 +423,7 @@ export class NeteaseProvider implements MusicProvider {
   }
 
   async getAuthStatus(): Promise<AuthStatus> {
+    const revision = this.sessionRevision;
     const currentCookie = this.cookie();
     if (!currentCookie || !hasNeteaseMusicU(currentCookie)) {
       this.cachedUid = null;
@@ -409,17 +431,21 @@ export class NeteaseProvider implements MusicProvider {
     }
     try {
       const body = await this.callApi('user_account');
+      if (revision !== this.sessionRevision) return { provider: 'netease', loggedIn: false };
       const profile = body.profile;
       const account = body.account;
       if (!profile?.userId) {
+        this.authExpired = true;
         this.cachedUid = null;
         return { provider: 'netease', loggedIn: false, expired: true };
       }
       const uid = Number(profile.userId);
+      this.authExpired = false;
       this.cachedUid = uid;
       const vipInfo = await this.fetchVipInfoQuietly(uid);
       const vipLabel = resolveNeteaseVipLabel(account, profile, vipInfo);
       return {
+        accountId: String(uid),
         provider: 'netease',
         loggedIn: true,
         nickname: String(profile.nickname ?? '网易云用户'),
@@ -427,6 +453,7 @@ export class NeteaseProvider implements MusicProvider {
         vipLabel
       };
     } catch (err) {
+      if (revision !== this.sessionRevision) return { provider: 'netease', loggedIn: false };
       this.cachedUid = null;
       if (err instanceof ProviderError && err.code === 'AUTH_EXPIRED') {
         return { provider: 'netease', loggedIn: false, expired: true };
@@ -464,7 +491,7 @@ export class NeteaseProvider implements MusicProvider {
       if (!cleaned || !hasNeteaseMusicU(cleaned)) {
         throw new ProviderError('AUTH_REQUIRED', '网易云扫码确认未返回有效登录凭证，请重新扫码', 'netease');
       }
-      const authStatus = await this.verifyCookieStatus(cleaned);
+      const { uid, ...authStatus } = await this.verifyCookieStatus(cleaned);
       if (!authStatus.loggedIn) {
         throw new ProviderError(
           authStatus.offline ? 'NETWORK_ERROR' : 'AUTH_REQUIRED',
@@ -475,6 +502,9 @@ export class NeteaseProvider implements MusicProvider {
         );
       }
       this.credentials.setCookie('netease', cleaned);
+      this.sessionRevision++;
+      this.authExpired = false;
+      this.cachedUid = uid ?? null;
       return { status: 'confirmed', authStatus };
     }
     return { status: 'waiting' };
@@ -485,7 +515,7 @@ export class NeteaseProvider implements MusicProvider {
     if (!cleaned || !hasNeteaseMusicU(cleaned)) {
       throw new ProviderError('AUTH_REQUIRED', 'Cookie 缺少有效的 MUSIC_U 字段，请检查后重试', 'netease');
     }
-    const authStatus = await this.verifyCookieStatus(cleaned);
+    const { uid, ...authStatus } = await this.verifyCookieStatus(cleaned);
     if (!authStatus.loggedIn) {
       if (authStatus.offline) {
         throw new ProviderError('NETWORK_ERROR', '校验网易云 Cookie 时网络异常，请稍后重试', 'netease');
@@ -493,11 +523,16 @@ export class NeteaseProvider implements MusicProvider {
       throw new ProviderError('AUTH_REQUIRED', '网易云 Cookie 无效或已过期，请检查后重试', 'netease');
     }
     this.credentials.setCookie('netease', cleaned);
+    this.sessionRevision++;
+    this.authExpired = false;
+    this.cachedUid = uid ?? null;
     return authStatus;
   }
 
   async logout(): Promise<AuthStatus> {
     this.credentials.clearCookie('netease');
+    this.sessionRevision++;
+    this.authExpired = false;
     this.cachedUid = null;
     return { provider: 'netease', loggedIn: false };
   }
@@ -511,7 +546,7 @@ export class NeteaseProvider implements MusicProvider {
     const MAX_PAGES = 20;
     const seen = new Set<string>();
     const results: UnifiedPlaylist[] = [];
-    let globalIdx = 0;
+    let likedFound = false;
 
     for (let page = 0; page < MAX_PAGES; page++) {
       const offset = page * PAGE_SIZE;
@@ -522,39 +557,58 @@ export class NeteaseProvider implements MusicProvider {
       });
       const list = Array.isArray(body.playlist) ? body.playlist : [];
       for (const item of list) {
-        const mapped = mapNeteasePlaylist(item, globalIdx);
-        globalIdx++;
+        const mapped = mapNeteasePlaylist(item, -1);
         if (!mapped.id || seen.has(mapped.uid)) continue;
         seen.add(mapped.uid);
+        if (mapped.isLiked) {
+          mapped.isLiked = !likedFound;
+          likedFound = true;
+        }
         results.push(mapped);
       }
       if (body.more !== true || list.length < PAGE_SIZE) {
         break;
       }
     }
+    if (!likedFound && results.length) {
+      results[0].isLiked = true;
+      results[0].isMine = true;
+    }
     return results;
   }
 
-  async getPlaylistTracks(playlistId: string, limit = 100, offset = 0): Promise<UnifiedTrack[]> {
-    const detail = await this.callApi('playlist_detail', { id: playlistId });
-    const playlist = detail.playlist && typeof detail.playlist === 'object' ? detail.playlist : null;
-    if (!playlist) {
-      throw new ProviderError('UNAVAILABLE_TRACK', '未找到对应网易云歌单或歌单不可访问', 'netease');
-    }
-    const trackIds = Array.isArray(playlist.trackIds) ? playlist.trackIds : [];
+  async getPlaylistTracks(playlistId: string, limit = 100, offset = 0, reportTotal?: (total: number) => void): Promise<UnifiedTrack[]> {
     const safeOffset = Math.max(0, Math.floor(offset));
     const safeLimit = Math.max(1, Math.floor(limit));
-    const slicedIds = trackIds
-      .slice(safeOffset, safeOffset + safeLimit)
-      .map((item: Record<string, any> | null | undefined) => (item?.id != null ? String(item.id) : ''))
-      .filter(Boolean);
-
-    if (slicedIds.length === 0) {
-      const fallbackTracks = Array.isArray(playlist.tracks)
-        ? playlist.tracks.slice(safeOffset, safeOffset + safeLimit)
-        : [];
-      return fallbackTracks.map((s: Record<string, any>) => mapNeteaseTrack(s));
+    const revision = this.sessionRevision;
+    const cached = this.playlistPageCache;
+    let ids: string[];
+    if (safeOffset > 0 && cached?.id === playlistId && cached.revision === revision && cached.expires > Date.now()) {
+      ids = cached.ids;
+    } else {
+      const detailSeq = ++this.playlistDetailSeq;
+      const detail = await this.callApi('playlist_detail', { id: playlistId });
+      const playlist = detail.playlist;
+      if (!playlist || typeof playlist !== 'object') {
+        throw new ProviderError('UNAVAILABLE_TRACK', '未找到对应网易云歌单或歌单不可访问', 'netease');
+      }
+      const trackIds = Array.isArray(playlist.trackIds) ? playlist.trackIds : [];
+      ids = trackIds.map((item: { id?: number | string } | null) => String(item?.id ?? ''));
+      // 旧请求仍可返回给原调用方，但不能覆盖后续分页使用的 ID 快照。
+      if (detailSeq === this.playlistDetailSeq && revision === this.sessionRevision) {
+        this.playlistPageCache = ids.length
+          ? { id: playlistId, revision, ids, expires: Date.now() + 60_000 }
+          : undefined;
+      }
+      if (!ids.length) {
+        const tracks = Array.isArray(playlist.tracks) ? playlist.tracks : [];
+        reportTotal?.(tracks.length);
+        return tracks.slice(safeOffset, safeOffset + safeLimit).map((song: Record<string, any>) => mapNeteaseTrack(song));
+      }
     }
+    reportTotal?.(ids.length);
+    const slicedIds = ids.slice(safeOffset, safeOffset + safeLimit).filter(Boolean);
+    if (!slicedIds.length) return [];
 
     const body = await this.callApi('song_detail', { ids: slicedIds.join(',') });
     const songs = Array.isArray(body.songs) ? body.songs : [];
@@ -1158,7 +1212,39 @@ export class NeteaseProvider implements MusicProvider {
     throw new ProviderError('UNAVAILABLE_TRACK', '该网易云曲目暂无可用播放版权或音源', 'netease');
   }
 
+  private getCachedLyrics(trackId: string): LyricLine[] | null {
+    const entry = this.lyricsCache.get(trackId);
+    if (!entry) return null;
+    if (entry.expiresAt <= Date.now()) {
+      this.lyricsCache.delete(trackId);
+      return null;
+    }
+    this.lyricsCache.delete(trackId);
+    this.lyricsCache.set(trackId, entry);
+    return entry.lines;
+  }
+
+  private setCachedLyrics(trackId: string, lines: LyricLine[]): void {
+    const ttl =
+      lines.length > 0
+        ? NeteaseProvider.LYRICS_CACHE_TTL_MS
+        : NeteaseProvider.LYRICS_EMPTY_TTL_MS;
+    if (this.lyricsCache.has(trackId)) {
+      this.lyricsCache.delete(trackId);
+    } else if (this.lyricsCache.size >= NeteaseProvider.LYRICS_CACHE_MAX) {
+      const oldestKey = this.lyricsCache.keys().next().value;
+      if (oldestKey !== undefined) this.lyricsCache.delete(oldestKey);
+    }
+    this.lyricsCache.set(trackId, { lines, expiresAt: Date.now() + ttl });
+  }
+
   async getLyrics(trackId: string): Promise<LyricLine[]> {
+    const cached = this.getCachedLyrics(trackId);
+    if (cached !== null) return cached;
+
+    const existing = this.lyricsInFlight.get(trackId);
+    if (existing) return existing;
+
     const toBundle = (body: Record<string, any>) => ({
       yrc: typeof body.yrc?.lyric === 'string' ? body.yrc.lyric : '',
       lrc: typeof body.lrc?.lyric === 'string' ? body.lrc.lyric : '',
@@ -1168,20 +1254,45 @@ export class NeteaseProvider implements MusicProvider {
       yromalrc: typeof body.yromalrc?.lyric === 'string' ? body.yromalrc.lyric : ''
     });
 
-    try {
-      const body = await this.callApi('lyric_new', { id: trackId });
-      const lines = parseLyricsBundle(toBundle(body));
-      if (lines.length > 0) return lines;
-    } catch (err) {
-      const pe = toNeteaseProviderError(err);
-      if (pe.code === 'AUTH_EXPIRED' || pe.code === 'RATE_LIMITED') {
-        throw pe;
-      }
-      // 非鉴权/风控异常自动回退经典 lyric 接口
-    }
+    const task = (async (): Promise<LyricLine[]> => {
+      // 未登录时跳过匿名 Cookie 握手直接拉取公开歌词，减少一次上游 RTT
+      const noCookie = !this.cookie();
+      const params: Record<string, unknown> = noCookie ? { id: trackId, noCookie: true } : { id: trackId };
 
-    const fallbackBody = await this.callApi('lyric', { id: trackId });
-    return parseLyricsBundle(toBundle(fallbackBody));
+      try {
+        const body = await this.callApi('lyric_new', params);
+        const lines = parseLyricsBundle(toBundle(body));
+        if (lines.length > 0) {
+          this.setCachedLyrics(trackId, lines);
+          return lines;
+        }
+        // 明确标记无歌词/未收录时直接返回，避免无意义的第二次串行请求
+        if (body.nolyric === true || body.uncollected === true) {
+          this.setCachedLyrics(trackId, []);
+          return [];
+        }
+      } catch (err) {
+        const pe = toNeteaseProviderError(err);
+        if (pe.code === 'AUTH_REQUIRED' || pe.code === 'AUTH_EXPIRED' || pe.code === 'RATE_LIMITED') {
+          throw pe;
+        }
+        // 非鉴权/风控异常自动回退经典 lyric 接口
+      }
+
+      const fallbackBody = await this.callApi('lyric', params);
+      const fallbackLines = parseLyricsBundle(toBundle(fallbackBody));
+      this.setCachedLyrics(trackId, fallbackLines);
+      return fallbackLines;
+    })();
+
+    this.lyricsInFlight.set(trackId, task);
+    try {
+      return await task;
+    } finally {
+      if (this.lyricsInFlight.get(trackId) === task) {
+        this.lyricsInFlight.delete(trackId);
+      }
+    }
   }
 
   /**
@@ -1190,7 +1301,7 @@ export class NeteaseProvider implements MusicProvider {
    * - 未登录或单接口非鉴权受限：自动兜底新歌推荐（personalized_newsong）+ 推荐歌单（personalized）+ 热门精选歌单（top_playlist）
    */
   async getHomeDiscover(): Promise<HomeDiscoverData> {
-    const hasLogin = hasNeteaseMusicU(this.cookie());
+    const hasLogin = !this.authExpired && hasNeteaseMusicU(this.cookie());
 
     const fetchDaily = async (): Promise<{ tracks: UnifiedTrack[]; personalized: boolean }> => {
       if (hasLogin) {
@@ -1299,6 +1410,7 @@ export class NeteaseProvider implements MusicProvider {
   }
 
   async getArtistDetail(artistId: string): Promise<ArtistDetailData> {
+    const revision = this.sessionRevision;
     const [detailSettled, topSongsSettled, albumsSettled] = await Promise.allSettled([
       this.callApi('artist_detail', { id: artistId }),
       this.callApi('artist_top_song', { id: artistId }),
@@ -1307,6 +1419,9 @@ export class NeteaseProvider implements MusicProvider {
 
     if (detailSettled.status === 'rejected') {
       const reason = detailSettled.reason;
+      if (reason instanceof ProviderError && reason.code === 'AUTH_EXPIRED' && revision !== this.sessionRevision) {
+        throw new ProviderError('AUTH_REQUIRED', '账号已切换，请重试', 'netease');
+      }
       if (
         reason instanceof ProviderError &&
         (reason.code === 'AUTH_EXPIRED' || reason.code === 'RATE_LIMITED')
@@ -1528,13 +1643,12 @@ export class NeteaseProvider implements MusicProvider {
     const count = toNonNegInt(body.count);
     const sizeBytes = toNonNegInt(body.size);
     const maxSizeBytes = toNonNegInt(body.maxSize);
-    const hasMore =
-      typeof body.hasMore === 'boolean'
-        ? body.hasMore
-        : count > 0 && safeOffset + tracks.length < count && tracks.length > 0;
+    const nextOffset = safeOffset + rawList.length;
+    const hasMore = typeof body.hasMore === 'boolean' ? body.hasMore : nextOffset < count;
 
     return {
       tracks,
+      nextOffset,
       count,
       sizeBytes,
       maxSizeBytes,

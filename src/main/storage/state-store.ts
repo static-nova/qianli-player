@@ -7,8 +7,8 @@ import type { PersistedPlayerState, PlayMode, ProviderId, ThemeMode, UnifiedTrac
 
 const VALID_THEMES = new Set<ThemeMode>(['dark', 'light']);
 const VALID_PLAY_MODES = new Set<PlayMode>(['list', 'shuffle', 'repeat-one']);
-const MAX_QUEUE_LENGTH = 200;
-const MAX_STATE_BYTES = 512 * 1024;
+import { MAX_PLAYER_STATE_BYTES as MAX_STATE_BYTES } from '@shared/types';
+import { createHash } from 'node:crypto';
 
 export function sanitizeThemeMode(raw: unknown): ThemeMode {
   return typeof raw === 'string' && VALID_THEMES.has(raw as ThemeMode) ? (raw as ThemeMode) : 'dark';
@@ -97,7 +97,6 @@ export function sanitizePersistedState(raw: unknown): PersistedPlayerState | nul
   const queue: UnifiedTrack[] = [];
   if (Array.isArray(obj.queue)) {
     for (const item of obj.queue) {
-      if (queue.length >= MAX_QUEUE_LENGTH) break;
       const track = sanitizeTrack(item);
       if (track) queue.push(track);
     }
@@ -124,7 +123,11 @@ export function sanitizePersistedState(raw: unknown): PersistedPlayerState | nul
       ? sanitizeAppSettings(obj.settings, theme)
       : undefined;
 
+  const order = obj.shuffleOrder;
+  const validOrder = Array.isArray(order) && order.length === queue.length &&
+    order.every(i => Number.isInteger(i) && i >= 0 && i < queue.length) && new Set(order).size === queue.length;
   return {
+    ...(validOrder ? { shuffleOrder: order } : {}),
     queue,
     currentIndex,
     playMode: sanitizePlayMode(obj.playMode),
@@ -139,6 +142,12 @@ export function sanitizePersistedState(raw: unknown): PersistedPlayerState | nul
 /** 播放器队列与偏好设置的本地 JSON 持久化存储（原子写入 + 损坏备份）。 */
 export class StateStore {
   private readonly filePath: string;
+  private queueHash = '';
+  private slot = 0;
+
+  private queuePath(slot: number) {
+    return path.join(path.dirname(this.filePath), 'playback-queue-' + slot + '.json');
+  }
 
   constructor(baseDir?: string) {
     const dir = baseDir ?? app.getPath('userData');
@@ -156,7 +165,23 @@ export class StateStore {
   load(): PersistedPlayerState | null {
     if (!fs.existsSync(this.filePath)) return null;
     try {
-      const parsed: unknown = JSON.parse(fs.readFileSync(this.filePath, 'utf-8'));
+      const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf-8'));
+      if (parsed?.queueSlot === 0 || parsed?.queueSlot === 1) {
+        this.slot = parsed.queueSlot;
+        try {
+          const contents = fs.readFileSync(this.queuePath(this.slot), 'utf8');
+          const digest = createHash('sha256').update(contents).digest('hex');
+          if (digest !== parsed.queueHash) throw new Error('播放队列校验失败');
+          const snapshot = JSON.parse(contents);
+          parsed.queue = snapshot.queue;
+          parsed.shuffleOrder = snapshot.shuffleOrder;
+          this.queueHash = digest;
+        } catch (error) {
+          console.warn('[qianli] 无法恢复队列，保留播放器偏好', error);
+          parsed.currentIndex = -1;
+          this.queueHash = '';
+        }
+      }
       const sanitized = sanitizePersistedState(parsed);
       if (!sanitized) {
         this.backupCorruptFile();
@@ -174,8 +199,14 @@ export class StateStore {
     const sanitized = sanitizePersistedState(state);
     if (!sanitized) return false;
 
-    const payload = JSON.stringify(sanitized, null, 2);
-    if (Buffer.byteLength(payload, 'utf-8') > MAX_STATE_BYTES) {
+    const {queue, shuffleOrder, ...preferences} = sanitized;
+    const separate = queue.length > 200;
+    const contents = separate ? JSON.stringify({queue, shuffleOrder}) : '';
+    const digest = separate ? createHash('sha256').update(contents).digest('hex') : '';
+    const changed = separate && digest !== this.queueHash;
+    const slot = changed ? 1 - this.slot : this.slot;
+    const payload = JSON.stringify(separate ? { ...preferences, queueSlot: slot, queueHash: digest } : sanitized);
+    if (Buffer.byteLength(payload) + Buffer.byteLength(contents) > MAX_STATE_BYTES) {
       console.warn('[qianli] Persisted player state exceeds max byte budget; skipping save.');
       return false;
     }
@@ -184,8 +215,17 @@ export class StateStore {
     const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
     try {
       fs.mkdirSync(dir, { recursive: true });
+      // 先写备用槽，状态文件原子切换后才启用新队列。
+      if (changed) fs.writeFileSync(this.queuePath(slot), contents, 'utf8');
       fs.writeFileSync(tmpPath, payload, 'utf-8');
       fs.renameSync(tmpPath, this.filePath);
+      this.queueHash = digest;
+      this.slot = slot;
+      for (const index of [0, 1]) {
+        if (separate && index === slot) continue;
+        const old = this.queuePath(index);
+        try { if (fs.existsSync(old)) fs.unlinkSync(old); } catch { /* 下次保存时重试 */ }
+      }
       return true;
     } catch (err) {
       console.error('[qianli] Failed to save player state:', err);

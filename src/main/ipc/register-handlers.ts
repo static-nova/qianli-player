@@ -1,8 +1,14 @@
+import { sanitizePlaybackRate } from '@shared/audio-eq';
+import { restoredLocalCoverUrl } from '@shared/local-cover';
 import fs from 'node:fs';
 import path from 'node:path';
 import { app, dialog, ipcMain, shell, type BrowserWindow } from 'electron';
 import { parseAudioQuality } from '@shared/audio-quality';
-import { IPC_CHANNELS, type TrayPlaybackState } from '@shared/ipc-channels';
+import {
+  IPC_CHANNELS,
+  type TrayMenuCommand,
+  type TrayPlaybackState
+} from '@shared/ipc-channels';
 import {
   sanitizeDesktopLyricsFontSize,
   sanitizeDesktopLyricsOpacity
@@ -11,8 +17,10 @@ import type {
   AppResult,
   AudioQuality,
   CloseAction,
+  DesktopLyricsBounds,
   DesktopLyricsCommand,
   DesktopLyricsPayload,
+  DesktopLyricsResizeEdge,
   LyricWord,
   OnlineProviderId,
   PersistedPlayerState,
@@ -20,8 +28,7 @@ import type {
   SearchType,
   SystemSettingsPayload,
   ThemeMode,
-  ThemePreference,
-  WindowMaterial
+  ThemePreference
 } from '@shared/types';
 import type { LocalLibrary } from '@main/local/local-library';
 import { ProviderError } from '@main/providers/provider.interface';
@@ -39,7 +46,7 @@ import {
   minimizeWindowAnimated
 } from '@main/window/main-window';
 
-const MAX_STATE_BYTES = 512 * 1024;
+import { isWindowMaterial, MAX_PLAYER_STATE_BYTES as MAX_STATE_BYTES } from '@shared/types';
 const NUMERIC_ID_RE = /^\d{1,24}$/;
 const LOCAL_TRACK_ID_RE = /^[a-f0-9]{16,64}$/;
 
@@ -180,12 +187,7 @@ export function assertSystemSettingsPayload(value: unknown): SystemSettingsPaylo
     throw new ProviderError('UNKNOWN_ERROR', '不支持的主题偏好');
   }
   const windowMaterial = obj.windowMaterial;
-  if (
-    windowMaterial !== 'acrylic' &&
-    windowMaterial !== 'mica' &&
-    windowMaterial !== 'tabbed' &&
-    windowMaterial !== 'solid'
-  ) {
+  if (!isWindowMaterial(windowMaterial)) {
     throw new ProviderError('UNKNOWN_ERROR', '不支持的窗口材质');
   }
   const closeAction = obj.closeAction;
@@ -198,7 +200,7 @@ export function assertSystemSettingsPayload(value: unknown): SystemSettingsPaylo
 
   return {
     themePreference: themePreference as ThemePreference,
-    windowMaterial: windowMaterial as WindowMaterial,
+    windowMaterial,
     closeAction: closeAction as CloseAction,
     launchAtLogin,
     startMinimizedToTray,
@@ -255,6 +257,39 @@ export function assertPersistedState(value: unknown): PersistedPlayerState {
   return sanitized;
 }
 
+const SAFE_TRAY_COLOR_RE =
+  /^(#[0-9a-fA-F]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\))$/;
+const MAX_TRAY_TIME_MS = 24 * 60 * 60 * 1000;
+
+function sanitizeTrayCoverUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 2048) return undefined;
+  if (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://127.0.0.1:') ||
+    trimmed.startsWith('data:image/')
+  ) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+function sanitizeTrayAmbientColors(value: unknown): [string, string] | undefined {
+  if (!Array.isArray(value) || value.length !== 2) return undefined;
+  const c0 = typeof value[0] === 'string' ? value[0].trim() : '';
+  const c1 = typeof value[1] === 'string' ? value[1].trim() : '';
+  if (
+    c0.length > 40 ||
+    c1.length > 40 ||
+    !SAFE_TRAY_COLOR_RE.test(c0) ||
+    !SAFE_TRAY_COLOR_RE.test(c1)
+  ) {
+    return undefined;
+  }
+  return [c0, c1];
+}
+
 export function assertTrayPlaybackState(value: unknown): TrayPlaybackState {
   if (value === null || value === undefined) return null;
   if (typeof value !== 'object' || Array.isArray(value)) {
@@ -272,21 +307,108 @@ export function assertTrayPlaybackState(value: unknown): TrayPlaybackState {
   const isPlaying = assertBoolean(obj.isPlaying, 'isPlaying');
   const isLiked = assertBoolean(obj.isLiked, 'isLiked');
 
-  return { title, artist, isPlaying, isLiked };
+  const result: NonNullable<TrayPlaybackState> = { title, artist, isPlaying, isLiked };
+
+  if (obj.canLike !== undefined) {
+    result.canLike = assertBoolean(obj.canLike, 'canLike');
+  }
+  if (obj.coverUrl !== undefined) {
+    const safeCover = sanitizeTrayCoverUrl(obj.coverUrl);
+    if (safeCover) {
+      result.coverUrl = safeCover;
+    }
+  }
+  if (obj.ambientColors !== undefined) {
+    const safeColors = sanitizeTrayAmbientColors(obj.ambientColors);
+    if (safeColors) {
+      result.ambientColors = safeColors;
+    }
+  }
+  if (obj.playbackRate !== undefined) result.playbackRate = sanitizePlaybackRate(obj.playbackRate);
+  if (obj.currentTimeMs !== undefined) {
+    if (typeof obj.currentTimeMs !== 'number' || !Number.isFinite(obj.currentTimeMs)) {
+      throw new ProviderError('UNKNOWN_ERROR', 'currentTimeMs 参数非法');
+    }
+    result.currentTimeMs = Math.max(0, Math.min(MAX_TRAY_TIME_MS, Math.round(obj.currentTimeMs)));
+  }
+  if (obj.durationMs !== undefined) {
+    if (typeof obj.durationMs !== 'number' || !Number.isFinite(obj.durationMs)) {
+      throw new ProviderError('UNKNOWN_ERROR', 'durationMs 参数非法');
+    }
+    result.durationMs = Math.max(0, Math.min(MAX_TRAY_TIME_MS, Math.round(obj.durationMs)));
+  }
+  if (obj.canSeek !== undefined) {
+    result.canSeek = assertBoolean(obj.canSeek, 'canSeek');
+  }
+  if (obj.updatedAt !== undefined) {
+    if (typeof obj.updatedAt !== 'number' || !Number.isFinite(obj.updatedAt) || obj.updatedAt < 0) {
+      throw new ProviderError('UNKNOWN_ERROR', 'updatedAt 参数非法');
+    }
+    result.updatedAt = Math.round(obj.updatedAt);
+  }
+
+  return result;
+}
+
+export function assertTrayMenuCommand(value: unknown): TrayMenuCommand {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new ProviderError('UNKNOWN_ERROR', '托盘弹窗控制指令格式非法');
+  }
+  const obj = value as Record<string, unknown>;
+  const type = obj.type;
+  if (
+    type === 'ready' ||
+    type === 'load-failed' ||
+    type === 'play-pause' ||
+    type === 'prev' ||
+    type === 'next' ||
+    type === 'toggle-like' ||
+    type === 'toggle-desktop-lyrics' ||
+    type === 'toggle-desktop-lyrics-lock' ||
+    type === 'show-main-window' ||
+    type === 'quit-app' ||
+    type === 'close-menu'
+  ) {
+    return { type };
+  }
+  if (type === 'seek') {
+    if (typeof obj.timeMs !== 'number' || !Number.isFinite(obj.timeMs)) {
+      throw new ProviderError('UNKNOWN_ERROR', '托盘进度跳转时间非法');
+    }
+    return {
+      type: 'seek',
+      timeMs: Math.max(0, Math.min(MAX_TRAY_TIME_MS, Math.round(obj.timeMs)))
+    };
+  }
+  throw new ProviderError('UNKNOWN_ERROR', '不支持的托盘弹窗控制指令');
 }
 
 export function assertDesktopLyricsCommand(value: unknown): DesktopLyricsCommand {
   if (
+    value === 'drag-start' ||
     value === 'play-pause' ||
     value === 'prev' ||
     value === 'next' ||
     value === 'close' ||
-    value === 'toggle-lock'
+    value === 'toggle-lock' ||
+    value === 'font-up' ||
+    value === 'font-down'
   ) {
     return value;
   }
   throw new ProviderError('UNKNOWN_ERROR', '不支持的桌面歌词控制指令');
 }
+
+const VALID_DESKTOP_LYRICS_RESIZE_EDGES = new Set<DesktopLyricsResizeEdge>([
+  'n',
+  's',
+  'e',
+  'w',
+  'ne',
+  'nw',
+  'se',
+  'sw'
+]);
 
 const MAX_DESKTOP_LYRICS_MOVE_DELTA = 2000;
 
@@ -305,6 +427,24 @@ export function assertDesktopLyricsMoveDelta(
   return {
     dx: Math.max(-MAX_DESKTOP_LYRICS_MOVE_DELTA, Math.min(MAX_DESKTOP_LYRICS_MOVE_DELTA, Math.round(dx))),
     dy: Math.max(-MAX_DESKTOP_LYRICS_MOVE_DELTA, Math.min(MAX_DESKTOP_LYRICS_MOVE_DELTA, Math.round(dy)))
+  };
+}
+
+export function assertDesktopLyricsResizeArgs(
+  edge: unknown,
+  dx: unknown,
+  dy: unknown
+): { edge: DesktopLyricsResizeEdge; dx: number; dy: number } {
+  if (
+    typeof edge !== 'string' ||
+    !VALID_DESKTOP_LYRICS_RESIZE_EDGES.has(edge as DesktopLyricsResizeEdge)
+  ) {
+    throw new ProviderError('UNKNOWN_ERROR', '不支持的桌面歌词缩放方向');
+  }
+  const delta = assertDesktopLyricsMoveDelta(dx, dy);
+  return {
+    edge: edge as DesktopLyricsResizeEdge,
+    ...delta
   };
 }
 
@@ -379,6 +519,7 @@ export function assertDesktopLyricsPayload(value: unknown): DesktopLyricsPayload
     ...(lineStartMs !== undefined ? { lineStartMs } : {}),
     ...(lineEndMs !== undefined ? { lineEndMs } : {}),
     currentTimeMs,
+    ...(obj.playbackRate !== undefined ? { playbackRate: sanitizePlaybackRate(obj.playbackRate) } : {}),
     updatedAt,
     locked,
     fontSize,
@@ -390,6 +531,7 @@ export function assertDesktopLyricsPayload(value: unknown): DesktopLyricsPayload
 export function registerIpcHandlers(deps: {
   getWindow: () => BrowserWindow | null;
   getDesktopLyricsWindow?: () => BrowserWindow | null;
+  getTrayMenuWindow?: () => BrowserWindow | null;
   registry: ProviderRegistry;
   audioProxy: AudioProxyServer;
   audioCache?: AudioDiskCache;
@@ -398,17 +540,22 @@ export function registerIpcHandlers(deps: {
   logger?: AppLogger;
   appUpdater?: AppUpdater;
   allowedUrlCheck?: (url: string) => boolean;
+  onThemeUpdated?: (theme: ThemeMode) => void;
   onSystemSettingsChanged?: (payload: SystemSettingsPayload) => void;
   onTrayStateUpdated?: (payload: TrayPlaybackState) => void;
+  onTrayMenuCommand?: (cmd: TrayMenuCommand) => void;
   onDesktopLyricsSetOpen?: (open: boolean) => boolean;
   onDesktopLyricsSetLocked?: (locked: boolean) => boolean;
   onDesktopLyricsPushState?: (payload: DesktopLyricsPayload) => void;
   onDesktopLyricsCommand?: (cmd: DesktopLyricsCommand) => void;
   onDesktopLyricsMoveBy?: (dx: number, dy: number) => void;
+  onDesktopLyricsResizeBy?: (edge: DesktopLyricsResizeEdge, dx: number, dy: number) => void;
+  onDesktopLyricsResetBounds?: () => DesktopLyricsBounds;
 }): void {
   const {
     getWindow,
     getDesktopLyricsWindow,
+    getTrayMenuWindow,
     registry,
     audioProxy,
     audioCache,
@@ -417,13 +564,17 @@ export function registerIpcHandlers(deps: {
     logger,
     appUpdater,
     allowedUrlCheck,
+    onThemeUpdated,
     onSystemSettingsChanged,
     onTrayStateUpdated,
+    onTrayMenuCommand,
     onDesktopLyricsSetOpen,
     onDesktopLyricsSetLocked,
     onDesktopLyricsPushState,
     onDesktopLyricsCommand,
-    onDesktopLyricsMoveBy
+    onDesktopLyricsMoveBy,
+    onDesktopLyricsResizeBy,
+    onDesktopLyricsResetBounds
   } = deps;
 
   const sendToWindow = (channel: string, payload: unknown): void => {
@@ -473,6 +624,10 @@ export function registerIpcHandlers(deps: {
     if (win.isMaximized()) win.unmaximize();
     else win.maximize();
   });
+  ipcMain.handle(IPC_CHANNELS.SLEEP_QUIT, (e) => {
+    checkSender(e);
+    app.quit();
+  });
   ipcMain.handle(IPC_CHANNELS.WINDOW_CLOSE, (e) => {
     checkSender(e);
     const win = getWindow();
@@ -487,6 +642,7 @@ export function registerIpcHandlers(deps: {
       checkSender(e);
       const validTheme = assertThemeMode(theme);
       applyWindowTheme(getWindow(), validTheme);
+      onThemeUpdated?.(validTheme);
     })
   );
   ipcMain.handle(IPC_CHANNELS.SETTINGS_APPLY_SYSTEM, (e, payload: unknown) =>
@@ -499,6 +655,7 @@ export function registerIpcHandlers(deps: {
         valid.windowMaterial
       );
       applyLoginItemSettings(valid.launchAtLogin, valid.startMinimizedToTray);
+      onThemeUpdated?.(effectiveTheme);
       onSystemSettingsChanged?.(valid);
       return {
         effectiveTheme,
@@ -561,15 +718,17 @@ export function registerIpcHandlers(deps: {
   );
   ipcMain.handle(
     IPC_CHANNELS.LIBRARY_GET_PLAYLIST_TRACKS,
-    (e, provider: unknown, playlistId: unknown, limit?: unknown, offset?: unknown) =>
-      wrapResult(async () => {
+    (e, provider: unknown, playlistId: unknown, limit?: unknown, offset?: unknown) => {
+      let total: number | undefined;
+      return wrapResult(async () => {
         checkSender(e);
         const validProvider = assertOnlineProviderId(provider);
         const validPlaylistId = assertNumericId(playlistId, 'playlistId');
         const validLimit = assertBoundedInt(limit, 100, 1, 1000, 'limit');
         const validOffset = assertBoundedInt(offset, 0, 0, 100_000, 'offset');
-        return registry.getPlaylistTracks(validProvider, validPlaylistId, validLimit, validOffset);
-      })
+        return registry.getPlaylistTracks(validProvider, validPlaylistId, validLimit, validOffset, count => { total = count; });
+      }).then(result => ({ ...result, total }));
+    }
   );
   ipcMain.handle(IPC_CHANNELS.LIBRARY_GET_LIKED_IDS, (e, provider: unknown) =>
     wrapResult(async () => {
@@ -793,8 +952,8 @@ export function registerIpcHandlers(deps: {
         const validQuality = assertOptionalAudioQuality(quality);
         const raw = await registry.resolveRawStream(validProvider, validTrackId, validQuality);
         // 30 秒 VIP 试听流绝不写入正式曲目缓存键，避免开通 VIP 后命中旧试听片段
-        const cacheKey = !raw.isPreviewOnly
-          ? `${validProvider}:${validTrackId}:${raw.quality ?? validQuality ?? 'default'}`
+        const cacheKey = !raw.isPreviewOnly && raw.quality
+          ? `v2:${validProvider}:${validTrackId}:${raw.quality}`
           : undefined;
         const { streamUrl, expiresAt } = audioProxy.registerStream(
           raw.url,
@@ -965,7 +1124,14 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC_CHANNELS.STATE_LOAD, (e) =>
     wrapResult(async () => {
       checkSender(e);
-      return stateStore.load();
+      const saved = stateStore.load();
+      // 本地代理每次启动都会分配新端口。按曲目 ID 重建地址，兼容旧版封面哈希。
+      for (const track of saved?.queue ?? []) {
+        if (track.provider === 'local' && track.coverUrl) {
+          track.coverUrl = restoredLocalCoverUrl(track.id, audioProxy.getPort());
+        }
+      }
+      return saved;
     })
   );
   ipcMain.handle(IPC_CHANNELS.STATE_SAVE, (e, state: unknown) =>
@@ -1011,6 +1177,15 @@ export function registerIpcHandlers(deps: {
       return onDesktopLyricsSetLocked ? onDesktopLyricsSetLocked(validLocked) : false;
     })
   );
+  ipcMain.handle(IPC_CHANNELS.DESKTOP_LYRICS_RESET_BOUNDS, (e) =>
+    wrapResult(async () => {
+      checkSender(e);
+      if (!onDesktopLyricsResetBounds) {
+        throw new ProviderError('UNKNOWN_ERROR', '桌面歌词服务不可用');
+      }
+      return onDesktopLyricsResetBounds();
+    })
+  );
   ipcMain.on(IPC_CHANNELS.DESKTOP_LYRICS_PUSH_STATE, (e, payload: unknown) => {
     try {
       checkSender(e);
@@ -1045,6 +1220,33 @@ export function registerIpcHandlers(deps: {
       onDesktopLyricsMoveBy?.(delta.dx, delta.dy);
     } catch {
       // 非法来源或非有限数值静默丢弃
+    }
+  });
+
+  // 桌面歌词边缘/角点缩放通道：仅放行桌面歌词窗自身，严格校验缩放方向与有限数值
+  ipcMain.on(
+    IPC_CHANNELS.DESKTOP_LYRICS_RESIZE_BY,
+    (e, edge: unknown, dx: unknown, dy: unknown) => {
+      try {
+        if (!getDesktopLyricsWindow) return;
+        assertAuthorizedWindowSender(e, [getDesktopLyricsWindow], allowedUrlCheck);
+        const args = assertDesktopLyricsResizeArgs(edge, dx, dy);
+        onDesktopLyricsResizeBy?.(args.edge, args.dx, args.dy);
+      } catch {
+        // 非法来源、非法方向或非有限数值静默丢弃
+      }
+    }
+  );
+
+  // 托盘弹窗受限控制通道：仅放行托盘弹窗自身 webContents，严格校验控制指令与 seek 数值
+  ipcMain.on(IPC_CHANNELS.TRAY_MENU_COMMAND, (e, cmd: unknown) => {
+    try {
+      if (!getTrayMenuWindow) return;
+      assertAuthorizedWindowSender(e, [getTrayMenuWindow], allowedUrlCheck);
+      const validCmd = assertTrayMenuCommand(cmd);
+      onTrayMenuCommand?.(validCmd);
+    } catch {
+      // 非法来源或非法指令静默丢弃
     }
   });
 }

@@ -277,16 +277,19 @@ export function PlaylistEditorModal({
                   </div>
                   <span
                     aria-hidden="true"
-                    className="w-9 h-5 rounded-full p-0.5 transition-colors shrink-0 flex items-center"
+                    className="w-[36px] h-[20px] rounded-full p-[2px] transition-colors shrink-0 flex items-center"
                     style={{
-                      background: privacy ? 'var(--accent-btn-bg)' : 'var(--surface-2)',
-                      border: '1px solid var(--divider)'
+                      background: privacy ? 'var(--am-accent)' : 'var(--surface-2)',
+                      boxShadow: privacy
+                        ? 'inset 0 1px 1px rgba(0, 0, 0, 0.14)'
+                        : 'inset 0 0 0 1px var(--border-subtle)'
                     }}
                   >
                     <span
-                      className="w-3.5 h-3.5 rounded-full transition-transform"
+                      className="qianli-switch-thumb w-[16px] h-[16px] rounded-full"
                       style={{
-                        background: privacy ? 'var(--accent-btn-text)' : 'var(--text-muted)',
+                        background: '#ffffff',
+                        boxShadow: '0 1px 3px rgba(0, 0, 0, 0.28)',
                         transform: privacy ? 'translateX(16px)' : 'translateX(0px)'
                       }}
                     />

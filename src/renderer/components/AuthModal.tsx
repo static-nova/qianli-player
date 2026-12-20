@@ -12,7 +12,6 @@ import {
 } from 'lucide-react';
 import type { QrLoginSession } from '@shared/types';
 import { useAuthStore } from '@renderer/stores/auth-store';
-import { useLibraryStore } from '@renderer/stores/library-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { usePresence } from '@renderer/utils/use-presence';
 
@@ -206,7 +205,6 @@ export function AuthModal() {
   const handleLogout = async () => {
     const ok = await logout('netease');
     if (ok) {
-      useLibraryStore.getState().clearPrivateLibrary('netease');
       setForceNeteaseQr(false);
       showToast('已退出网易云音乐账号');
     } else {

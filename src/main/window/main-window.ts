@@ -1,3 +1,4 @@
+import { IPC_CHANNELS } from '@shared/ipc-channels';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BrowserWindow, dialog, nativeTheme, shell } from 'electron';
@@ -9,9 +10,20 @@ import {
   buildWindowStateSnapshot,
   WindowTransitionController
 } from './window-transitions';
+import {
+  installWin32BackdropGuard,
+  keepWin32BackdropActive
+} from './win32-backdrop-guard';
 
 let currentWindowMaterial: WindowMaterial = 'acrylic';
 const windowControllers = new WeakMap<BrowserWindow, WindowTransitionController>();
+// 极光与暮霞共用亚克力底层，切换叠色时只需更新渲染器，避免重置 DWM。
+type NativeBackdrop = 'acrylic' | 'none';
+const appliedBackdrops = new WeakMap<BrowserWindow, NativeBackdrop>();
+
+function nativeBackdrop(material: WindowMaterial): NativeBackdrop {
+  return material === 'satin' ? 'none' : 'acrylic';
+}
 
 function getOrCreateController(win: BrowserWindow): WindowTransitionController {
   let controller = windowControllers.get(win);
@@ -34,7 +46,7 @@ function getCurrentEffectiveTheme(): ThemeMode {
 
 function ensureMaterialForReveal(win: BrowserWindow): void {
   if (win.isDestroyed()) return;
-  applyWindowMaterial(win, currentWindowMaterial, getCurrentEffectiveTheme());
+  applyWindowMaterial(win, currentWindowMaterial, getCurrentEffectiveTheme(), { force: true });
 }
 
 export interface AllowedNavigationOptions {
@@ -108,10 +120,14 @@ export function resolveEffectiveTheme(themePref: ThemePreference): ThemeMode {
 export function applyWindowMaterial(
   win: BrowserWindow,
   material: WindowMaterial,
-  effectiveTheme: ThemeMode
+  effectiveTheme: ThemeMode,
+  options?: { force?: boolean }
 ): void {
   const safeMaterial = sanitizeWindowMaterial(material);
   currentWindowMaterial = safeMaterial;
+  const backdrop = nativeBackdrop(safeMaterial);
+  const prevApplied = appliedBackdrops.get(win);
+  const force = Boolean(options?.force);
 
   if (process.platform !== 'win32' || typeof win.setBackgroundMaterial !== 'function') {
     try {
@@ -119,20 +135,28 @@ export function applyWindowMaterial(
     } catch {
       // 忽略背景色设置异常
     }
+    appliedBackdrops.set(win, 'none');
     return;
   }
 
-  if (safeMaterial === 'solid') {
-    try {
-      win.setBackgroundMaterial('none');
-    } catch {
-      // 忽略取消透明材质异常
+  if (backdrop === 'none') {
+    if (force || prevApplied !== 'none') {
+      try {
+        win.setBackgroundMaterial('none');
+      } catch {
+        // 忽略取消透明材质异常
+      }
     }
     try {
       win.setBackgroundColor?.(getFallbackBackgroundColor(effectiveTheme));
     } catch {
       // 忽略纯色背景设置异常
     }
+    appliedBackdrops.set(win, 'none');
+    return;
+  }
+
+  if (!force && prevApplied === backdrop) {
     return;
   }
 
@@ -142,7 +166,11 @@ export function applyWindowMaterial(
     // 忽略透明底色预置异常
   }
   try {
-    win.setBackgroundMaterial(safeMaterial);
+    win.setBackgroundMaterial(backdrop);
+    appliedBackdrops.set(win, backdrop);
+    if (!win.isDestroyed?.() && win.isVisible?.() && !win.isMinimized?.() && !win.isFocused?.()) {
+      keepWin32BackdropActive(win);
+    }
   } catch (err) {
     console.warn(`[qianli] Failed to apply ${safeMaterial} material; falling back to solid background:`, err);
     try {
@@ -150,10 +178,12 @@ export function applyWindowMaterial(
     } catch {
       // 忽略回退异常
     }
+    appliedBackdrops.set(win, 'none');
   }
 }
 
 export interface CreateMainWindowOptions {
+  localCoverPort?: number;
   themePreference?: ThemePreference;
   windowMaterial?: WindowMaterial;
   startHidden?: boolean;
@@ -174,7 +204,8 @@ export function createMainWindow(
 
   const appIcon = getAppWindowIcon();
   const isWindows = process.platform === 'win32';
-  const useTransparentMaterial = isWindows && safeMaterial !== 'solid';
+  const backdrop = isWindows ? nativeBackdrop(safeMaterial) : 'none';
+  const useTransparentMaterial = backdrop !== 'none';
 
   const win = new BrowserWindow({
     width: 1140,
@@ -185,11 +216,12 @@ export function createMainWindow(
     title: '浅璃 · Glaze',
     ...(appIcon.isEmpty() ? {} : { icon: appIcon }),
     backgroundColor: useTransparentMaterial ? '#00000000' : getFallbackBackgroundColor(effectiveTheme),
-    ...(useTransparentMaterial ? { backgroundMaterial: safeMaterial } : {}),
+    ...(useTransparentMaterial ? { backgroundMaterial: backdrop } : {}),
     titleBarStyle: 'hidden',
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       additionalArguments: [
+        ...(opts.localCoverPort ? [`--qianli-cover-port=${opts.localCoverPort}`] : []),
         `--qianli-theme=${effectiveTheme}`,
         `--qianli-material=${safeMaterial}`
       ],
@@ -201,6 +233,13 @@ export function createMainWindow(
       backgroundThrottling: false
     }
   });
+
+  appliedBackdrops.set(win, backdrop);
+
+  const disposeBackdropGuard = installWin32BackdropGuard(
+    win,
+    () => nativeBackdrop(currentWindowMaterial) !== 'none'
+  );
 
   const controller = getOrCreateController(win);
 
@@ -234,10 +273,15 @@ export function createMainWindow(
   // Windows 亚克力窗口在部分环境下可能丢失 ready-to-show，设置超时兜底确保可见
   revealTimer = setTimeout(revealInitially, 4000);
 
+  win.on('app-command', (event, command) => {
+    if (command !== 'browser-backward' && command !== 'browser-forward') return;
+    event.preventDefault();
+    win.webContents.send(IPC_CHANNELS.EVENT_NAVIGATE, command === 'browser-backward' ? 'back' : 'forward');
+  });
   win.on('minimize', () => controller.handleNativeMinimize(win));
   win.on('restore', () =>
     controller.handleNativeRestore(win, () => {
-      if (process.platform === 'win32' && currentWindowMaterial !== 'solid') {
+      if (process.platform === 'win32' && nativeBackdrop(currentWindowMaterial) !== 'none') {
         ensureMaterialForReveal(win);
       }
     })
@@ -250,8 +294,10 @@ export function createMainWindow(
 
   win.once('closed', () => {
     clearRevealTimers();
+    disposeBackdropGuard();
     controller.dispose();
     windowControllers.delete(win);
+    appliedBackdrops.delete(win);
   });
 
   // 禁止弹出新窗口，仅允许安全 https:// 外部链接交由系统浏览器打开

@@ -1,14 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import {
-  ChevronUp,
-  Heart,
-  ListMusic,
-  Loader2,
-  Music2,
-  Repeat,
-  Repeat1,
-  Shuffle
-} from 'lucide-react';
+import { ChevronUp, Loader2, Music2 } from 'lucide-react';
 import { useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useActiveQueue } from '@renderer/stores/use-active-queue';
@@ -75,9 +66,9 @@ const DockTopProgressBar = memo(function DockTopProgressBar({
 
   const tooltipPct =
     draggingMs !== null
-      ? Math.min(96, Math.max(4, progressPct))
+      ? Math.min(97, Math.max(3, progressPct))
       : hoverInfo
-        ? Math.min(96, Math.max(4, hoverInfo.pct))
+        ? Math.min(97, Math.max(3, hoverInfo.pct))
         : null;
   const tooltipTimeMs = draggingMs !== null ? draggingMs : hoverInfo?.ms ?? null;
 
@@ -85,7 +76,7 @@ const DockTopProgressBar = memo(function DockTopProgressBar({
     <div
       data-dock-control="true"
       data-dragging={draggingMs !== null ? 'true' : 'false'}
-      className="dock-top-progress absolute -top-[1px] left-6 right-6 h-4 flex items-start z-20"
+      className="dock-top-progress absolute -top-[1px] inset-x-6 h-4 flex items-start z-20"
       onPointerMove={(e) => {
         if (!canSeek) return;
         const rect = e.currentTarget.getBoundingClientRect();
@@ -111,26 +102,29 @@ const DockTopProgressBar = memo(function DockTopProgressBar({
         </div>
       )}
 
-      <div
-        className="dock-top-track pointer-events-none relative w-full h-[2px] rounded-full transition-all duration-200"
-        style={{
-          background: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.10)'
-        }}
-      >
+      <div className="dock-top-track pointer-events-none relative w-full h-[2.5px] rounded-full transition-all duration-200">
         <div
           className={`h-full rounded-full relative ${draggingMs === null ? 'transition-[width] duration-150 ease-linear' : ''}`}
           style={{
             width: `${hasTrack ? progressPct : 0}%`,
-            background: `linear-gradient(90deg, ${ambientColors[0]}, ${ambientColors[1]})`,
-            boxShadow: hasTrack ? `0 0 10px ${ambientColors[0]}` : 'none'
+            background: isDark
+              ? `linear-gradient(90deg, rgba(255,255,255,0.72), rgba(255,255,255,0.96))`
+              : `linear-gradient(90deg, rgba(28,28,30,0.68), rgba(28,28,30,0.92))`,
+            boxShadow: hasTrack
+              ? isDark
+                ? `0 0 10px color-mix(in srgb, ${ambientColors[0]} 45%, rgba(255,255,255,0.3))`
+                : 'none'
+              : 'none'
           }}
         >
           {canSeek && (
             <span
-              className="dock-top-thumb transition-all duration-150 absolute right-0 top-1/2 w-2 h-2 rounded-full"
+              className="dock-top-thumb transition-all duration-150 absolute right-0 top-1/2 w-2.5 h-2.5 rounded-full"
               style={{
-                background: 'var(--text-primary)',
-                boxShadow: `0 0 8px ${ambientColors[0]}`
+                background: isDark ? '#ffffff' : '#1c1c1e',
+                boxShadow: isDark
+                  ? '0 1px 6px rgba(0,0,0,0.45)'
+                  : '0 1px 4px rgba(0,0,0,0.24)'
               }}
             />
           )}
@@ -207,27 +201,42 @@ const DockTimeLabel = memo(function DockTimeLabel({ trackDurationMs }: { trackDu
   );
 });
 
-/** Apple Music 风格圆润实心播控图标 */
+/** Apple Music SF Symbols 风格全套底栏定制图标（统一 1.65px 光学线宽与圆润几何） */
+function DockHeartIcon({ filled }: { filled: boolean }) {
+  return (
+    <svg className="w-[16px] h-[16px]" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M12 20.15c-.36 0-.7-.13-.98-.36-3.78-3.09-7.52-6.18-7.52-10.02 0-2.83 2.13-4.97 4.78-4.97 1.62 0 3.04.83 3.72 2.1.68-1.27 2.1-2.1 3.72-2.1 2.65 0 4.78 2.14 4.78 4.97 0 3.84-3.74 6.93-7.52 10.02-.28.23-.62.36-.98.36Z"
+        fill={filled ? 'currentColor' : 'none'}
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 function PrevIcon() {
   return (
-    <svg className="w-[17px] h-[17px]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d="M6.5 6.5a1 1 0 0 1 1 1v9a1 1 0 1 1-2 0v-9a1 1 0 0 1 1-1Zm11.1.9c.7-.45 1.65.05 1.65.88v7.44c0 .83-.95 1.33-1.65.88l-6.15-3.72a1.02 1.02 0 0 1 0-1.76l6.15-3.72Z" />
+    <svg className="w-[19px] h-[19px]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M11.65 7.45c.72-.45 1.65.06 1.65.91v2.4l6.25-3.31c.72-.38 1.6.14 1.6.96v7.18c0 .82-.88 1.34-1.6.96L13.3 13.24v2.4c0 .85-.93 1.36-1.65.91l-7.25-3.64a1.02 1.02 0 0 1 0-1.82l7.25-3.64Z" />
     </svg>
   );
 }
 
 function NextIcon() {
   return (
-    <svg className="w-[17px] h-[17px]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d="M17.5 6.5a1 1 0 0 1 1 1v9a1 1 0 1 1-2 0v-9a1 1 0 0 1 1-1Zm-11.1.9 6.15 3.72c.65.4.65 1.36 0 1.76L6.4 16.6c-.7.45-1.65-.05-1.65-.88V8.28c0-.83.95-1.33 1.65-.88Z" />
+    <svg className="w-[19px] h-[19px]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M12.35 7.45c-.72-.45-1.65.06-1.65.91v2.4L4.45 7.45c-.72-.38-1.6.14-1.6.96v7.18c0 .82.88 1.34 1.6.96l6.25-3.31v2.4c0 .85.93 1.36 1.65.91l7.25-3.64a1.02 1.02 0 0 0 0-1.82l-7.25-3.64Z" />
     </svg>
   );
 }
 
 function PlayIcon() {
   return (
-    <svg className="w-[17px] h-[17px] ml-0.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d="M8 6.4c0-1.1 1.2-1.78 2.15-1.22l8.6 5.1c.92.54.92 1.88 0 2.42l-8.6 5.1C9.2 18.36 8 17.68 8 16.58V6.4Z" />
+    <svg className="w-[17px] h-[17px]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M6.55 6.54c0-1.08 1.18-1.74 2.11-1.18l9.12 5.45c.9.54.9 1.84 0 2.38l-9.12 5.45c-.93.56-2.11-.1-2.11-1.18V6.54Z" />
     </svg>
   );
 }
@@ -235,8 +244,80 @@ function PlayIcon() {
 function PauseIcon() {
   return (
     <svg className="w-[16px] h-[16px]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <rect x="6.5" y="5.5" width="4" height="13" rx="1.4" />
-      <rect x="13.5" y="5.5" width="4" height="13" rx="1.4" />
+      <rect x="6.5" y="5.2" width="4.1" height="13.6" rx="1.6" />
+      <rect x="13.4" y="5.2" width="4.1" height="13.6" rx="1.6" />
+    </svg>
+  );
+}
+
+function DockShuffleIcon() {
+  return (
+    <svg className="w-[16px] h-[16px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3.5 7.2h2.7c1.6 0 2.9.8 3.9 2.1l3.8 5.4c1 1.3 2.3 2.1 3.9 2.1h2.4" />
+      <path d="M18.1 4.8 20.5 7.2 18.1 9.6" />
+      <path d="M18.1 14.4 20.5 16.8 18.1 19.2" />
+      <path d="M3.5 16.8h2.7c1.4 0 2.6-.6 3.5-1.7" />
+      <path d="M14.2 8.9c.9-1.1 2.1-1.7 3.6-1.7h2.4" />
+    </svg>
+  );
+}
+
+function DockRepeatIcon({ single = false }: { single?: boolean }) {
+  return (
+    <svg className="w-[16px] h-[16px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M17.5 4.8 20 7.2 17.5 9.6" />
+      <path d="M4.2 11.4v-.5A3.7 3.7 0 0 1 7.9 7.2h11.8" />
+      <path d="M6.5 19.2 4 16.8l2.5-2.4" />
+      <path d="M19.8 12.6v.5a3.7 3.7 0 0 1-3.7 3.7H4.3" />
+      {single && (
+        <path d="M12.2 14.2V9.9l-1.3.9" strokeWidth="1.65" />
+      )}
+    </svg>
+  );
+}
+
+function DockLyricsBubbleIcon({ active }: { active: boolean }) {
+  return (
+    <svg className="w-[16px] h-[16px]" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M6.6 4.6h10.8a2.8 2.8 0 0 1 2.8 2.8v7.6a2.8 2.8 0 0 1-2.8 2.8h-5.1l-3.4 2.55c-.58.44-1.4.02-1.4-.71V17.8H6.6a2.8 2.8 0 0 1-2.8-2.8V7.4a2.8 2.8 0 0 1 2.8-2.8Z"
+        fill={active ? 'currentColor' : 'none'}
+        fillOpacity={active ? 0.16 : 0}
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M9.6 10.6h.01M14.4 10.6h.01"
+        stroke="currentColor"
+        strokeWidth="2.3"
+        strokeLinecap="round"
+      />
+      <path
+        d="M9.6 10.8c0 1.25-.45 2.05-1.2 2.55M14.4 10.8c0 1.25-.45 2.05-1.2 2.55"
+        stroke="currentColor"
+        strokeWidth="1.55"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/** Apple Music 风格待播队列图标（左上圆润播放三角 + 三道等距圆角横线） */
+export function DockQueueIcon({ className = 'w-[16px] h-[16px]' }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M4.2 4.75c0-.66.72-1.07 1.29-.73l3.2 1.88c.56.33.56 1.13 0 1.46l-3.2 1.88c-.57.34-1.29-.07-1.29-.73V4.75Z"
+        fill="currentColor"
+      />
+      <path
+        d="M11.6 6.65h8M4.4 12.1h15.2M4.4 17.55h15.2"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }
@@ -258,7 +339,6 @@ export function FloatingDock() {
 
   const queueOpen = useUiStore((s) => s.queueOpen);
   const lyricsOpen = useUiStore((s) => s.lyricsOpen);
-  const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
   const ambientColors = useUiStore((s) => s.ambientColors);
   const ambientGlow = useUiStore((s) => s.settings.ambientGlow);
   const desktopLyricsEnabled = useUiStore((s) => s.settings.desktopLyricsEnabled);
@@ -299,7 +379,7 @@ export function FloatingDock() {
   const isSpecialPlayMode = playMode !== 'list';
   const desktopLyricsTitle = desktopLyricsEnabled
     ? desktopLyricsLocked
-      ? '桌面歌词已锁定，右键托盘或在设置中解锁'
+      ? '桌面歌词已锁定，请在设置的「歌词」页解锁'
       : '关闭桌面歌词'
     : '开启桌面歌词';
 
@@ -314,57 +394,55 @@ export function FloatingDock() {
 
   return (
     <div
-      className="qianli-dock-positioner pointer-events-none fixed right-0 bottom-3.5 z-20 flex justify-center px-4 lg:px-5"
-      style={{
-        left: sidebarCollapsed ? 68 : 232
-      }}
+      data-lyrics-open={lyricsOpen && Boolean(currentTrack) ? 'true' : 'false'}
+      onClick={handleDockClick}
+      title={currentTrack ? '点击底栏展开沉浸歌词' : undefined}
+      className={`qianli-dock-shell group/dock absolute inset-x-4 lg:inset-x-5 bottom-3.5 mx-auto z-20 max-w-[804px] rounded-[18px] ${
+        currentTrack ? 'cursor-pointer' : ''
+      }`}
     >
+      {/* 单独模糊底板，避免裁切音质、音效等弹层 */}
       <div
-        data-lyrics-open={lyricsOpen && Boolean(currentTrack) ? 'true' : 'false'}
-        onClick={handleDockClick}
-        title={currentTrack ? '点击底栏展开沉浸歌词' : undefined}
-        className={`qianli-dock-shell group/dock pointer-events-auto relative w-full max-w-[780px] rounded-[20px] backdrop-blur-2xl ${
-          currentTrack ? 'cursor-pointer' : ''
-        }`}
+        className="am-glass-vibrancy pointer-events-none absolute inset-0 rounded-[inherit]"
         style={{
           background: 'var(--dock-surface-grad)',
           border: '1px solid var(--dock-border)',
           boxShadow: 'var(--shadow-dock), inset 0 1px 0 var(--dock-specular)'
         }}
-      >
-        {/* 极轻封面氛围微光底衬（独立裁切容器，不裁切顶部浮窗） */}
-        {ambientGlow && (
+        aria-hidden="true"
+      />
+      {/* 极轻封面氛围微光底衬（独立裁切容器，不裁切顶部浮窗） */}
+      {ambientGlow && (
+        <div
+          className="pointer-events-none absolute inset-0 rounded-[inherit] overflow-hidden"
+          aria-hidden="true"
+        >
           <div
-            className="pointer-events-none absolute inset-0 rounded-2xl overflow-hidden"
-            aria-hidden="true"
-          >
-            <div
-              className="absolute -left-10 -bottom-14 w-[320px] h-[150px] rounded-full blur-[56px] transition-colors duration-1000"
-              style={{
-                background: ambientColors[0],
-                opacity: isDark ? 0.16 : 0.12
-              }}
-            />
-            <div
-              className="absolute right-12 -top-14 w-[280px] h-[140px] rounded-full blur-[56px] transition-colors duration-1000"
-              style={{
-                background: ambientColors[1],
-                opacity: isDark ? 0.13 : 0.10
-              }}
-            />
-          </div>
-        )}
+            className="absolute -left-10 -bottom-14 w-[320px] h-[150px] rounded-full blur-[56px] transition-colors duration-1000"
+            style={{
+              background: ambientColors[0],
+              opacity: isDark ? 0.14 : 0.09
+            }}
+          />
+          <div
+            className="absolute right-12 -top-14 w-[280px] h-[140px] rounded-full blur-[56px] transition-colors duration-1000"
+            style={{
+              background: ambientColors[1],
+              opacity: isDark ? 0.11 : 0.08
+            }}
+          />
+        </div>
+      )}
 
-        {/* 顶置纤细流光进度线（独立订阅进度，不触发整个 Dock 重渲染） */}
-        <DockTopProgressBar
-          currentTrackUid={currentTrack?.uid ?? null}
-          trackDurationMs={currentTrack?.durationMs ?? 0}
-          ambientColors={ambientColors}
-          isDark={isDark}
-        />
+      {/* 顶置纤细流光进度线（独立订阅进度，不触发整个 Dock 重渲染） */}
+      <DockTopProgressBar
+        currentTrackUid={currentTrack?.uid ?? null}
+        trackDurationMs={currentTrack?.durationMs ?? 0}
+        ambientColors={ambientColors}
+        isDark={isDark}
+      />
 
-        {/* B1+ 主体：居中悬浮玻璃胶囊 */}
-        <div className="relative z-10 h-[62px] px-3.5 lg:px-4 flex items-center justify-between gap-2 lg:gap-3">
+      <div className="relative z-10 h-[62px] px-3.5 lg:px-4 flex items-center justify-between gap-2 lg:gap-3">
           {/* 左区：封面 + 紧凑文字紧贴红心/收藏 */}
           <div className="flex-1 min-w-0 flex items-center gap-2.5 lg:gap-3">
             <button
@@ -372,15 +450,9 @@ export function FloatingDock() {
               disabled={!currentTrack}
               onClick={() => currentTrack && setLyricsOpen(true)}
               title={currentTrack ? '展开沉浸歌词页' : '暂无播放曲目'}
-              className="qianli-press relative w-[44px] h-[44px] lg:w-[46px] lg:h-[46px] rounded-[12px] overflow-hidden shrink-0 flex items-center justify-center disabled:cursor-default cursor-pointer"
+              className="qianli-press am-artwork-ring relative w-[44px] h-[44px] lg:w-[46px] lg:h-[46px] rounded-[8px] overflow-hidden shrink-0 flex items-center justify-center disabled:cursor-default cursor-pointer"
               style={{
-                background: 'var(--surface-2)',
-                border: isDark
-                  ? '1px solid rgba(255, 255, 255, 0.14)'
-                  : '1px solid rgba(255, 255, 255, 0.85)',
-                boxShadow: isPlaying
-                  ? `0 6px 18px color-mix(in srgb, ${ambientColors[0]} 20%, transparent)`
-                  : '0 4px 12px rgba(0, 0, 0, 0.18)'
+                background: 'var(--surface-2)'
               }}
             >
               {showCover && currentTrack ? (
@@ -462,15 +534,12 @@ export function FloatingDock() {
                       aria-pressed={isLiked}
                       className="qianli-press-icon qianli-ripple w-8 h-8 rounded-full flex items-center justify-center acrylic-hover disabled:opacity-50 cursor-pointer"
                       style={{
-                        color: isLiked ? (isDark ? '#fb7185' : '#e11d48') : 'var(--text-secondary)'
+                        color: isLiked ? 'var(--heart-red)' : 'var(--text-secondary)'
                       }}
                     >
-                      <Heart
-                        className={`w-[15px] h-[15px] transition-transform ${
-                          isLiked ? 'fill-current scale-105 qianli-heart-pop' : ''
-                        }`}
-                        strokeWidth={1.85}
-                      />
+                      <span className={isLiked ? 'inline-flex qianli-heart-pop' : 'inline-flex'}>
+                        <DockHeartIcon filled={isLiked} />
+                      </span>
                     </button>
                     <CollectPlaylistButton track={currentTrack} align="left" />
                   </div>
@@ -488,10 +557,10 @@ export function FloatingDock() {
             )}
           </div>
 
-          {/* 中区：圆润实心 Apple 风格播控 */}
+          {/* 中区：Apple Music 双三角切歌 + 圆润主播控 */}
           <div
             data-dock-control="true"
-            className="flex items-center justify-center gap-2.5 lg:gap-3.5 shrink-0 cursor-default"
+            className="flex items-center justify-center gap-2 lg:gap-3 shrink-0 cursor-default"
           >
             <button
               type="button"
@@ -512,13 +581,13 @@ export function FloatingDock() {
               title={isPlaying ? '暂停' : '播放'}
               aria-label={isPlaying ? '暂停' : '播放'}
               data-ripple="accent"
-              className="qianli-press-icon qianli-ripple w-9 h-9 rounded-full flex items-center justify-center hover:scale-[1.05] disabled:opacity-40 cursor-pointer"
+              className="qianli-press-icon qianli-ripple w-[38px] h-[38px] rounded-full flex items-center justify-center hover:scale-[1.04] disabled:opacity-40 cursor-pointer"
               style={{
                 background: 'var(--accent-btn-bg)',
                 color: 'var(--accent-btn-text)',
                 boxShadow: isDark
-                  ? '0 6px 18px rgba(0, 0, 0, 0.36)'
-                  : '0 6px 16px rgba(15, 23, 42, 0.18)'
+                  ? '0 4px 14px rgba(6, 14, 26, 0.26)'
+                  : '0 5px 14px rgba(0, 0, 0, 0.16)'
               }}
             >
               {isLoadingStream ? (
@@ -543,10 +612,10 @@ export function FloatingDock() {
             </button>
           </div>
 
-          {/* 右区：音质 · 循环 · 音量 · 队列（窄屏自适应收缩避免挤压左侧曲目信息） */}
+          {/* 右区：音质 · 循环 · 桌面歌词 · 音效 · 音量 · 队列（去冗余底框，统一 Apple Music 轻盈激活态） */}
           <div
             data-dock-control="true"
-            className="shrink-0 lg:flex-1 min-w-0 flex items-center justify-end gap-1 lg:gap-1.5 cursor-default"
+            className="shrink-0 lg:flex-1 min-w-min flex items-center justify-end gap-0.5 lg:gap-1 cursor-default"
           >
             <QualityPicker
               isDark={isDark}
@@ -557,7 +626,7 @@ export function FloatingDock() {
             />
 
             <span
-              className="w-[1px] h-3.5 mx-0.5 shrink-0 opacity-70"
+              className="w-[1px] h-3.5 mx-1 shrink-0 opacity-70"
               style={{ background: 'var(--divider)' }}
               aria-hidden="true"
             />
@@ -567,20 +636,22 @@ export function FloatingDock() {
               onClick={cyclePlayMode}
               title={playModeTitle}
               aria-label={playModeTitle}
-              className="qianli-press-icon qianli-ripple relative w-8 h-8 rounded-full flex items-center justify-center acrylic-hover shrink-0 cursor-pointer"
-              style={{ color: isSpecialPlayMode ? 'var(--text-primary)' : 'var(--text-secondary)' }}
+              className="qianli-press-icon qianli-ripple relative w-[30px] h-[30px] lg:w-8 lg:h-8 rounded-full flex items-center justify-center acrylic-hover shrink-0 cursor-pointer"
+              style={{
+                color: isSpecialPlayMode ? 'var(--am-accent-text)' : 'var(--text-secondary)'
+              }}
             >
               {playMode === 'shuffle' ? (
-                <Shuffle className="w-[15px] h-[15px]" strokeWidth={1.8} />
+                <DockShuffleIcon />
               ) : playMode === 'repeat-one' ? (
-                <Repeat1 className="w-[15px] h-[15px]" strokeWidth={1.8} />
+                <DockRepeatIcon single />
               ) : (
-                <Repeat className="w-[15px] h-[15px]" strokeWidth={1.8} />
+                <DockRepeatIcon />
               )}
               {isSpecialPlayMode && (
                 <span
-                  className="w-1 h-1 rounded-full absolute bottom-1"
-                  style={{ background: 'var(--text-primary)' }}
+                  className="w-[3.5px] h-[3.5px] rounded-full absolute bottom-[2.5px]"
+                  style={{ background: 'var(--am-accent)' }}
                 />
               )}
             </button>
@@ -591,17 +662,18 @@ export function FloatingDock() {
               title={desktopLyricsTitle}
               aria-label={desktopLyricsTitle}
               aria-pressed={desktopLyricsEnabled}
-              className="qianli-press-icon qianli-ripple relative w-7 h-7 lg:w-8 lg:h-8 rounded-full flex items-center justify-center acrylic-hover shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+              className="qianli-press-icon qianli-ripple relative w-[30px] h-[30px] lg:w-8 lg:h-8 rounded-full flex items-center justify-center acrylic-hover shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               style={{
-                background: desktopLyricsEnabled ? 'var(--pill-active-bg)' : 'transparent',
-                color: desktopLyricsEnabled ? 'var(--pill-active-text)' : 'var(--text-secondary)'
+                color: desktopLyricsEnabled ? 'var(--am-accent-text)' : 'var(--text-secondary)'
               }}
             >
-              <span className="text-[12px] font-semibold leading-none">词</span>
-              {desktopLyricsEnabled && desktopLyricsLocked && (
+              <DockLyricsBubbleIcon active={desktopLyricsEnabled} />
+              {desktopLyricsEnabled && (
                 <span
-                  className="w-1.5 h-1.5 rounded-full absolute top-1 right-1"
-                  style={{ background: 'var(--status-warning)' }}
+                  className="w-[3.5px] h-[3.5px] rounded-full absolute bottom-[2.5px]"
+                  style={{
+                    background: desktopLyricsLocked ? 'var(--status-warning)' : 'var(--am-accent)'
+                  }}
                   aria-hidden="true"
                 />
               )}
@@ -613,7 +685,8 @@ export function FloatingDock() {
               volume={volume}
               isDark={isDark}
               onChange={setVolume}
-              className="w-[64px] lg:w-[86px] xl:w-[106px]"
+              className="w-[88px] lg:w-auto lg:flex-1 lg:min-w-[52px] lg:max-w-[104px] xl:max-w-[118px] ml-0.5"
+              muteButtonClassName="w-7 h-7 rounded-full"
             />
 
             <button
@@ -622,27 +695,22 @@ export function FloatingDock() {
               title={queueButtonTitle}
               aria-label={queueButtonTitle}
               aria-expanded={queueOpen}
-              className="qianli-press qianli-ripple h-8 px-2 lg:px-2.5 rounded-full flex items-center gap-1 acrylic-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] cursor-pointer shrink-0"
+              className="qianli-press qianli-ripple h-[30px] lg:h-8 px-2 rounded-full flex items-center gap-1.5 acrylic-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] cursor-pointer shrink-0"
               style={{
-                background: queueOpen ? 'var(--pill-active-bg)' : 'transparent',
-                color: queueOpen ? 'var(--pill-active-text)' : 'var(--text-primary)'
+                background: queueOpen ? 'var(--surface-2)' : 'transparent',
+                color: queueOpen ? 'var(--am-accent-text)' : 'var(--text-secondary)'
               }}
             >
-              <ListMusic
-                className="w-[15px] h-[15px] transition-transform duration-200"
-                strokeWidth={1.85}
-                style={{ transform: queueOpen ? 'scale(1.06)' : 'scale(1)' }}
-              />
+              <DockQueueIcon />
               <span
                 className="text-[11px] font-medium tabular-nums"
-                style={{ opacity: queueOpen ? 1 : 0.72 }}
+                style={{ opacity: queueOpen ? 1 : 0.82 }}
               >
                 {visibleQueueItems.length}
               </span>
             </button>
           </div>
         </div>
-      </div>
     </div>
   );
 }

@@ -1,8 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import { isWindowMaterial } from '@shared/types';
 import {
   IPC_CHANNELS,
   type MediaAction,
   type QianliAPI,
+  type TrayMenuCommand,
+  type TrayMenuState,
   type TrayPlaybackState
 } from '@shared/ipc-channels';
 import type {
@@ -10,6 +13,7 @@ import type {
   AuthStatus,
   DesktopLyricsCommand,
   DesktopLyricsPayload,
+  DesktopLyricsResizeEdge,
   DesktopLyricsSettingsPatch,
   InitialWindowAppearance,
   OnlineProviderId,
@@ -30,15 +34,16 @@ function readInitialAppearance(): InitialWindowAppearance {
   for (const arg of argv) {
     if (arg === '--qianli-theme=light') theme = 'light';
     else if (arg === '--qianli-theme=dark') theme = 'dark';
-    else if (arg === '--qianli-material=acrylic') windowMaterial = 'acrylic';
-    else if (arg === '--qianli-material=mica') windowMaterial = 'mica';
-    else if (arg === '--qianli-material=tabbed') windowMaterial = 'tabbed';
-    else if (arg === '--qianli-material=solid') windowMaterial = 'solid';
+    else if (arg.startsWith('--qianli-material=')) {
+      const material = arg.slice('--qianli-material='.length);
+      if (isWindowMaterial(material)) windowMaterial = material;
+    }
   }
   return { theme, windowMaterial };
 }
 
 const initialAppearance = readInitialAppearance();
+const coverPort = Number(process.argv.find(arg => arg.startsWith('--qianli-cover-port='))?.split('=')[1]);
 
 // 预加载阶段常驻缓冲最新桌面歌词状态，避免 did-finish-load 早于动态 import() 与 React 订阅导致首帧丢失
 let latestDesktopLyricsState: DesktopLyricsPayload | null = null;
@@ -54,10 +59,26 @@ ipcRenderer.on(
   }
 );
 
+// 预加载阶段缓冲最新托盘弹窗状态，避免 did-finish-load 早于 React 挂载导致首帧空白
+let latestTrayMenuState: TrayMenuState | null = null;
+const trayMenuStateListeners = new Set<(state: TrayMenuState) => void>();
+
+ipcRenderer.on(
+  IPC_CHANNELS.EVENT_TRAY_MENU_STATE,
+  (_e: Electron.IpcRendererEvent, state: TrayMenuState) => {
+    latestTrayMenuState = state;
+    for (const listener of trayMenuStateListeners) {
+      listener(state);
+    }
+  }
+);
+
 const api: QianliAPI = {
+  localCoverPort: Number.isInteger(coverPort) && coverPort > 0 && coverPort <= 65535 ? coverPort : undefined,
   initialAppearance,
   minimizeWindow: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_MINIMIZE),
   toggleMaximizeWindow: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE),
+  quitAfterSleep: () => ipcRenderer.invoke(IPC_CHANNELS.SLEEP_QUIT),
   closeWindow: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_CLOSE),
   getWindowState: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_GET_STATE),
   setTheme: (theme: ThemeMode) => ipcRenderer.invoke(IPC_CHANNELS.THEME_SET, theme),
@@ -122,16 +143,33 @@ const api: QianliAPI = {
   loadState: () => ipcRenderer.invoke(IPC_CHANNELS.STATE_LOAD),
   saveState: (state: PersistedPlayerState) => ipcRenderer.invoke(IPC_CHANNELS.STATE_SAVE, state),
   saveStateSync: (state: PersistedPlayerState) => {
-    ipcRenderer.sendSync(IPC_CHANNELS.STATE_SAVE_SYNC, state);
+    return ipcRenderer.sendSync(IPC_CHANNELS.STATE_SAVE_SYNC, state);
   },
   updateTrayPlaybackState: (payload: TrayPlaybackState) => {
     ipcRenderer.send(IPC_CHANNELS.TRAY_UPDATE_STATE, payload);
+  },
+  onTrayMenuState: (cb: (state: TrayMenuState) => void) => {
+    trayMenuStateListeners.add(cb);
+    if (latestTrayMenuState !== null) {
+      cb(latestTrayMenuState);
+    }
+    return () => {
+      trayMenuStateListeners.delete(cb);
+    };
+  },
+  sendTrayMenuCommand: (cmd: TrayMenuCommand) => {
+    ipcRenderer.send(IPC_CHANNELS.TRAY_MENU_COMMAND, cmd);
   },
 
   onMediaAction: (cb: (action: MediaAction) => void) => {
     const listener = (_e: Electron.IpcRendererEvent, action: MediaAction) => cb(action);
     ipcRenderer.on(IPC_CHANNELS.EVENT_MEDIA_ACTION, listener);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_MEDIA_ACTION, listener);
+  },
+  onMediaSeek: (cb: (timeMs: number) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, timeMs: number) => cb(timeMs);
+    ipcRenderer.on(IPC_CHANNELS.EVENT_MEDIA_SEEK, listener);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_MEDIA_SEEK, listener);
   },
   onAuthUpdated: (cb: (status: AuthStatus) => void) => {
     const listener = (_e: Electron.IpcRendererEvent, status: AuthStatus) => cb(status);
@@ -142,6 +180,11 @@ const api: QianliAPI = {
     const listener = (_e: Electron.IpcRendererEvent, theme: ThemeMode) => cb(theme);
     ipcRenderer.on(IPC_CHANNELS.EVENT_SYSTEM_THEME_UPDATED, listener);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_SYSTEM_THEME_UPDATED, listener);
+  },
+  onNavigate: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, direction: 'back' | 'forward') => cb(direction);
+    ipcRenderer.on(IPC_CHANNELS.EVENT_NAVIGATE, listener);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_NAVIGATE, listener);
   },
   onWindowStateChanged: (cb: (state: WindowStateSnapshot) => void) => {
     const listener = (_e: Electron.IpcRendererEvent, state: WindowStateSnapshot) => cb(state);
@@ -171,6 +214,10 @@ const api: QianliAPI = {
   moveDesktopLyricsBy: (dx: number, dy: number) => {
     ipcRenderer.send(IPC_CHANNELS.DESKTOP_LYRICS_MOVE_BY, dx, dy);
   },
+  resizeDesktopLyricsBy: (edge: DesktopLyricsResizeEdge, dx: number, dy: number) => {
+    ipcRenderer.send(IPC_CHANNELS.DESKTOP_LYRICS_RESIZE_BY, edge, dx, dy);
+  },
+  resetDesktopLyricsBounds: () => ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_LYRICS_RESET_BOUNDS),
   onDesktopLyricsSettingsChanged: (cb: (patch: DesktopLyricsSettingsPatch) => void) => {
     const listener = (_e: Electron.IpcRendererEvent, patch: DesktopLyricsSettingsPatch) => cb(patch);
     ipcRenderer.on(IPC_CHANNELS.EVENT_DESKTOP_LYRICS_SETTINGS, listener);

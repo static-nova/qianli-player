@@ -1,8 +1,35 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Lock, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react';
-import type { DesktopLyricsCommand, DesktopLyricsPayload, LyricWord } from '@shared/types';
+import {
+  DESKTOP_LYRICS_DEFAULT_HEIGHT,
+  DESKTOP_LYRICS_DEFAULT_WIDTH,
+  DESKTOP_LYRICS_FONT_SIZE_MAX,
+  DESKTOP_LYRICS_FONT_SIZE_MIN
+} from '@shared/settings';
+import type {
+  DesktopLyricsCommand,
+  DesktopLyricsPayload,
+  DesktopLyricsResizeEdge,
+  LyricWord
+} from '@shared/types';
 
 const KARAOKE_RAF_MAX_DRIFT_MS = 350;
+const WHEEL_ZOOM_THROTTLE_MS = 70;
+
+const RESIZE_HANDLES: ReadonlyArray<{
+  edge: DesktopLyricsResizeEdge;
+  className: string;
+  label: string;
+}> = [
+  { edge: 'n', className: 'top-0 left-3 right-3 h-1.5 z-20 cursor-ns-resize', label: '向上调整桌面歌词高度' },
+  { edge: 's', className: 'bottom-0 left-3 right-3 h-1.5 z-20 cursor-ns-resize', label: '向下调整桌面歌词高度' },
+  { edge: 'w', className: 'left-0 top-3 bottom-3 w-1.5 z-20 cursor-ew-resize', label: '向左调整桌面歌词宽度' },
+  { edge: 'e', className: 'right-0 top-3 bottom-3 w-1.5 z-20 cursor-ew-resize', label: '向右调整桌面歌词宽度' },
+  { edge: 'nw', className: 'top-0 left-0 w-3 h-3 z-30 cursor-nwse-resize', label: '左上角调整桌面歌词大小' },
+  { edge: 'ne', className: 'top-0 right-0 w-3 h-3 z-30 cursor-nesw-resize', label: '右上角调整桌面歌词大小' },
+  { edge: 'sw', className: 'bottom-0 left-0 w-3 h-3 z-30 cursor-nesw-resize', label: '左下角调整桌面歌词大小' },
+  { edge: 'se', className: 'bottom-0 right-0 w-3 h-3 z-30 cursor-nwse-resize', label: '右下角调整桌面歌词大小' }
+];
 
 const DEFAULT_PAYLOAD: DesktopLyricsPayload = {
   trackTitle: '',
@@ -20,6 +47,7 @@ const DEFAULT_PAYLOAD: DesktopLyricsPayload = {
 
 interface DesktopKaraokeLineProps {
   words: LyricWord[];
+  playbackRate: number;
   currentTimeMs: number;
   updatedAt: number;
   isPlaying: boolean;
@@ -32,6 +60,7 @@ interface DesktopKaraokeLineProps {
  */
 const DesktopKaraokeLine = memo(function DesktopKaraokeLine({
   words,
+  playbackRate,
   currentTimeMs,
   updatedAt,
   isPlaying
@@ -49,7 +78,7 @@ const DesktopKaraokeLine = memo(function DesktopKaraokeLine({
   useLayoutEffect(() => {
     const nowPerf = performance.now();
     const ipcLagMs = updatedAt > 0 ? Math.max(0, Math.min(120, Date.now() - updatedAt)) : 0;
-    const baseMs = currentTimeMs + (isPlaying ? ipcLagMs : 0);
+    const baseMs = currentTimeMs + (isPlaying ? ipcLagMs * playbackRate : 0);
     anchorRef.current = {
       effectiveBaseMs: baseMs,
       anchorPerf: nowPerf,
@@ -110,7 +139,7 @@ const DesktopKaraokeLine = memo(function DesktopKaraokeLine({
         0,
         Math.min(KARAOKE_RAF_MAX_DRIFT_MS, performance.now() - anchor.anchorPerf)
       );
-      paintAt(anchor.effectiveBaseMs + elapsed);
+      paintAt(anchor.effectiveBaseMs + elapsed * playbackRate);
       rafId = window.requestAnimationFrame(tick);
     };
 
@@ -120,7 +149,7 @@ const DesktopKaraokeLine = memo(function DesktopKaraokeLine({
         window.cancelAnimationFrame(rafId);
       }
     };
-  }, [words, currentTimeMs, updatedAt, isPlaying]);
+  }, [words, currentTimeMs, updatedAt, isPlaying, playbackRate]);
 
   return (
     <span className="desktop-lyrics-karaoke-line">
@@ -142,11 +171,23 @@ const DesktopKaraokeLine = memo(function DesktopKaraokeLine({
 export function DesktopLyricsApp() {
   const [payload, setPayload] = useState<DesktopLyricsPayload>(DEFAULT_PAYLOAD);
   const [isDragging, setIsDragging] = useState(false);
+  const [resizingEdge, setResizingEdge] = useState<DesktopLyricsResizeEdge | null>(null);
+  const [winSize, setWinSize] = useState(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : DESKTOP_LYRICS_DEFAULT_WIDTH,
+    height: typeof window !== 'undefined' ? window.innerHeight : DESKTOP_LYRICS_DEFAULT_HEIGHT
+  }));
   const dragStateRef = useRef<{
     pointerId: number;
     lastScreenX: number;
     lastScreenY: number;
   } | null>(null);
+  const resizeStateRef = useRef<{
+    edge: DesktopLyricsResizeEdge;
+    pointerId: number;
+    lastScreenX: number;
+    lastScreenY: number;
+  } | null>(null);
+  const lastWheelZoomAtRef = useRef(0);
 
   useEffect(() => {
     const off = window.qianliAPI?.onDesktopLyricsState?.((next) => {
@@ -158,13 +199,29 @@ export function DesktopLyricsApp() {
   }, []);
 
   useEffect(() => {
+    const handleResize = () => {
+      setWinSize({ width: window.innerWidth, height: window.innerHeight });
+    };
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+    };
+  }, []);
+
+  useEffect(() => {
     document.documentElement.setAttribute('data-theme', payload.theme);
   }, [payload.theme]);
 
   useEffect(() => {
-    if (payload.locked && dragStateRef.current) {
-      dragStateRef.current = null;
-      setIsDragging(false);
+    if (payload.locked) {
+      if (dragStateRef.current) {
+        dragStateRef.current = null;
+        setIsDragging(false);
+      }
+      if (resizeStateRef.current) {
+        resizeStateRef.current = null;
+        setResizingEdge(null);
+      }
     }
   }, [payload.locked]);
 
@@ -188,10 +245,27 @@ export function DesktopLyricsApp() {
     }
   };
 
+  const endPointerResize = (target?: EventTarget | null, pointerId?: number) => {
+    if (!resizeStateRef.current) return;
+    if (pointerId !== undefined && resizeStateRef.current.pointerId !== pointerId) return;
+    const activeId = resizeStateRef.current.pointerId;
+    resizeStateRef.current = null;
+    setResizingEdge(null);
+    const el = target as HTMLElement | null;
+    try {
+      if (el && typeof el.hasPointerCapture === 'function' && el.hasPointerCapture(activeId)) {
+        el.releasePointerCapture(activeId);
+      }
+    } catch {
+      // 忽略释放指针捕获异常
+    }
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (payload.locked || e.button !== 0) return;
+    if (payload.locked || e.button !== 0 || resizeStateRef.current) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('button, [data-no-drag="true"]')) return;
+    sendCommand('drag-start');
     dragStateRef.current = {
       pointerId: e.pointerId,
       lastScreenX: e.screenX,
@@ -214,6 +288,47 @@ export function DesktopLyricsApp() {
     drag.lastScreenX += dx;
     drag.lastScreenY += dy;
     window.qianliAPI?.moveDesktopLyricsBy?.(dx, dy);
+  };
+
+  const handleResizePointerDown = (
+    edge: DesktopLyricsResizeEdge,
+    e: React.PointerEvent<HTMLDivElement>
+  ) => {
+    if (payload.locked || e.button !== 0) return;
+    e.stopPropagation();
+    resizeStateRef.current = {
+      edge,
+      pointerId: e.pointerId,
+      lastScreenX: e.screenX,
+      lastScreenY: e.screenY
+    };
+    setResizingEdge(edge);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // 忽略合成事件不支持 pointer capture
+    }
+  };
+
+  const handleResizePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const resize = resizeStateRef.current;
+    if (!resize || resize.pointerId !== e.pointerId || payload.locked) return;
+    e.stopPropagation();
+    const dx = Math.round(e.screenX - resize.lastScreenX);
+    const dy = Math.round(e.screenY - resize.lastScreenY);
+    if (dx === 0 && dy === 0) return;
+    resize.lastScreenX += dx;
+    resize.lastScreenY += dy;
+    window.qianliAPI?.resizeDesktopLyricsBy?.(resize.edge, dx, dy);
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (payload.locked || !e.ctrlKey || e.deltaY === 0) return;
+    e.preventDefault();
+    const now = Date.now();
+    if (now - lastWheelZoomAtRef.current < WHEEL_ZOOM_THROTTLE_MS) return;
+    lastWheelZoomAtRef.current = now;
+    sendCommand(e.deltaY < 0 ? 'font-up' : 'font-down');
   };
 
   const {
@@ -247,46 +362,106 @@ export function DesktopLyricsApp() {
     ? 'hover:bg-rose-500/25 hover:text-rose-300'
     : 'hover:bg-rose-500/15 hover:text-rose-600';
 
+  const isInteracting = isDragging || resizingEdge !== null;
+  const canDecreaseFont = fontSize > DESKTOP_LYRICS_FONT_SIZE_MIN;
+  const canIncreaseFont = fontSize < DESKTOP_LYRICS_FONT_SIZE_MAX;
+  const cornerStrokeColor = isDark ? 'rgba(248, 250, 252, 0.56)' : 'rgba(15, 23, 42, 0.44)';
+
   return (
     <div
       data-locked={locked ? 'true' : 'false'}
       data-dragging={isDragging ? 'true' : 'false'}
+      data-resizing={resizingEdge ?? ''}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={(e) => endPointerDrag(e.currentTarget, e.pointerId)}
       onPointerCancel={(e) => endPointerDrag(e.currentTarget, e.pointerId)}
       onLostPointerCapture={(e) => endPointerDrag(e.currentTarget, e.pointerId)}
-      className={`desktop-lyrics-root group relative w-full h-full flex flex-col items-center justify-center px-4 py-2 overflow-hidden select-none ${
+      onWheel={handleWheel}
+      className={`desktop-lyrics-root group relative w-full h-full flex flex-col items-center justify-center px-3.5 py-1.5 overflow-hidden select-none ${
         locked ? 'pointer-events-none' : isDragging ? 'cursor-grabbing' : 'cursor-grab'
       }`}
     >
-      {/* 非锁定态悬停磨砂底衬与迷你播控工具栏；不使用 -webkit-app-region: drag 以保留 Windows 原生 :hover */}
+      {/* 非锁定态悬停磨砂底衬与四角缩放视觉提示；不使用 -webkit-app-region: drag 以保留 Windows 原生 :hover */}
       {!locked && (
         <div
-          className={`desktop-lyrics-hover-bg pointer-events-none absolute inset-1 rounded-2xl transition-opacity duration-150 ${
-            isDragging
+          className={`desktop-lyrics-hover-bg pointer-events-none absolute inset-0.5 rounded-xl transition-opacity duration-150 ${
+            isInteracting
               ? 'opacity-100'
               : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
           }`}
           style={{
-            background: isDark ? 'rgba(14, 18, 28, 0.58)' : 'rgba(248, 250, 254, 0.72)',
+            background: isDark ? 'rgba(14, 18, 28, 0.56)' : 'rgba(248, 250, 254, 0.70)',
             border: isDark
               ? '1px solid rgba(255, 255, 255, 0.16)'
               : '1px solid rgba(15, 23, 42, 0.12)',
-            backdropFilter: 'blur(16px)',
+            backdropFilter: 'blur(14px)',
             boxShadow: isDark
-              ? '0 10px 30px rgba(0, 0, 0, 0.34)'
-              : '0 10px 28px rgba(15, 23, 42, 0.14)'
+              ? '0 8px 24px rgba(0, 0, 0, 0.30)'
+              : '0 8px 22px rgba(15, 23, 42, 0.12)'
           }}
           aria-hidden="true"
-        />
+        >
+          {/* 四角极简缩放指示角标 */}
+          <span
+            className="absolute top-1 left-1 w-2 h-2 rounded-tl border-t-[1.5px] border-l-[1.5px]"
+            style={{ borderColor: cornerStrokeColor }}
+          />
+          <span
+            className="absolute top-1 right-1 w-2 h-2 rounded-tr border-t-[1.5px] border-r-[1.5px]"
+            style={{ borderColor: cornerStrokeColor }}
+          />
+          <span
+            className="absolute bottom-1 left-1 w-2 h-2 rounded-bl border-b-[1.5px] border-l-[1.5px]"
+            style={{ borderColor: cornerStrokeColor }}
+          />
+          <span
+            className="absolute bottom-1 right-1 w-2.5 h-2.5 rounded-br border-b-2 border-r-2"
+            style={{ borderColor: cornerStrokeColor }}
+          />
+        </div>
+      )}
+
+      {/* 8 方向透明边缘/角点缩放热区（替代 Windows 透明无边框窗缺失的原生 WS_THICKFRAME） */}
+      {!locked &&
+        RESIZE_HANDLES.map((handle) => (
+          <div
+            key={handle.edge}
+            data-no-drag="true"
+            data-resize-edge={handle.edge}
+            aria-label={handle.label}
+            title="拖拽边缘或角点调整窗口大小"
+            onPointerDown={(e) => handleResizePointerDown(handle.edge, e)}
+            onPointerMove={handleResizePointerMove}
+            onPointerUp={(e) => endPointerResize(e.currentTarget, e.pointerId)}
+            onPointerCancel={(e) => endPointerResize(e.currentTarget, e.pointerId)}
+            onLostPointerCapture={(e) => endPointerResize(e.currentTarget, e.pointerId)}
+            className={`absolute ${handle.className}`}
+          />
+        ))}
+
+      {/* 缩放进行中的实时窗口尺寸胶囊提示 */}
+      {!locked && resizingEdge && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute bottom-1.5 left-2.5 z-40 px-1.5 py-0.5 rounded-full text-[10px] font-medium tabular-nums"
+          style={{
+            background: isDark ? 'rgba(24, 29, 44, 0.86)' : 'rgba(255, 255, 255, 0.90)',
+            border: isDark
+              ? '1px solid rgba(255, 255, 255, 0.14)'
+              : '1px solid rgba(15, 23, 42, 0.10)',
+            color: isDark ? 'rgba(248, 250, 252, 0.92)' : 'rgba(18, 23, 34, 0.86)'
+          }}
+        >
+          {winSize.width} × {winSize.height}
+        </div>
       )}
 
       {!locked && (
         <div
           data-no-drag="true"
-          className={`absolute top-2 right-3 z-20 flex items-center gap-0.5 px-1.5 py-0.5 rounded-full transition-opacity duration-150 ${
-            isDragging
+          className={`absolute top-1.5 right-2 z-40 flex items-center gap-0.5 px-1 py-0.5 rounded-full transition-opacity duration-150 ${
+            isInteracting
               ? 'opacity-100'
               : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
           }`}
@@ -296,7 +471,7 @@ export function DesktopLyricsApp() {
               ? '1px solid rgba(255, 255, 255, 0.14)'
               : '1px solid rgba(15, 23, 42, 0.10)',
             color: isDark ? 'rgba(248, 250, 252, 0.92)' : 'rgba(18, 23, 34, 0.88)',
-            boxShadow: '0 4px 12px rgba(0, 0, 0, 0.22)'
+            boxShadow: '0 4px 10px rgba(0, 0, 0, 0.20)'
           }}
         >
           <button
@@ -304,30 +479,55 @@ export function DesktopLyricsApp() {
             onClick={() => sendCommand('prev')}
             title="上一首"
             aria-label="上一首"
-            className={`w-6 h-6 rounded-full flex items-center justify-center ${toolbarBtnHoverClass} cursor-pointer transition-colors`}
+            className={`w-5 h-5 rounded-full flex items-center justify-center ${toolbarBtnHoverClass} cursor-pointer transition-colors`}
           >
-            <SkipBack className="w-3.5 h-3.5" />
+            <SkipBack className="w-3 h-3" />
           </button>
           <button
             type="button"
             onClick={() => sendCommand('play-pause')}
             title={isPlaying ? '暂停' : '播放'}
             aria-label={isPlaying ? '暂停' : '播放'}
-            className={`w-6 h-6 rounded-full flex items-center justify-center ${toolbarBtnHoverClass} cursor-pointer transition-colors`}
+            className={`w-5 h-5 rounded-full flex items-center justify-center ${toolbarBtnHoverClass} cursor-pointer transition-colors`}
           >
-            {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
+            {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3 ml-0.5" />}
           </button>
           <button
             type="button"
             onClick={() => sendCommand('next')}
             title="下一首"
             aria-label="下一首"
-            className={`w-6 h-6 rounded-full flex items-center justify-center ${toolbarBtnHoverClass} cursor-pointer transition-colors`}
+            className={`w-5 h-5 rounded-full flex items-center justify-center ${toolbarBtnHoverClass} cursor-pointer transition-colors`}
           >
-            <SkipForward className="w-3.5 h-3.5" />
+            <SkipForward className="w-3 h-3" />
           </button>
           <span
-            className="w-[1px] h-3 mx-0.5 opacity-25"
+            className="w-[1px] h-2.5 mx-0.5 opacity-25"
+            style={{ background: 'currentColor' }}
+            aria-hidden="true"
+          />
+          <button
+            type="button"
+            disabled={!canDecreaseFont}
+            onClick={() => sendCommand('font-down')}
+            title={`缩小字号（当前 ${fontSize}px，也可 Ctrl + 滚轮调节）`}
+            aria-label="缩小桌面歌词字号"
+            className={`h-5 px-1 rounded-full flex items-center justify-center text-[10px] font-semibold leading-none ${toolbarBtnHoverClass} cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-colors`}
+          >
+            A-
+          </button>
+          <button
+            type="button"
+            disabled={!canIncreaseFont}
+            onClick={() => sendCommand('font-up')}
+            title={`放大字号（当前 ${fontSize}px，也可 Ctrl + 滚轮调节）`}
+            aria-label="放大桌面歌词字号"
+            className={`h-5 px-1 rounded-full flex items-center justify-center text-[10px] font-semibold leading-none ${toolbarBtnHoverClass} cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-colors`}
+          >
+            A+
+          </button>
+          <span
+            className="w-[1px] h-2.5 mx-0.5 opacity-25"
             style={{ background: 'currentColor' }}
             aria-hidden="true"
           />
@@ -336,18 +536,18 @@ export function DesktopLyricsApp() {
             onClick={() => sendCommand('toggle-lock')}
             title="锁定桌面歌词（鼠标穿透）"
             aria-label="锁定桌面歌词"
-            className={`w-6 h-6 rounded-full flex items-center justify-center ${toolbarBtnHoverClass} cursor-pointer transition-colors`}
+            className={`w-5 h-5 rounded-full flex items-center justify-center ${toolbarBtnHoverClass} cursor-pointer transition-colors`}
           >
-            <Lock className="w-3.5 h-3.5" />
+            <Lock className="w-3 h-3" />
           </button>
           <button
             type="button"
             onClick={() => sendCommand('close')}
             title="关闭桌面歌词"
             aria-label="关闭桌面歌词"
-            className={`w-6 h-6 rounded-full flex items-center justify-center ${closeBtnHoverClass} cursor-pointer transition-colors`}
+            className={`w-5 h-5 rounded-full flex items-center justify-center ${closeBtnHoverClass} cursor-pointer transition-colors`}
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-3 h-3" />
           </button>
         </div>
       )}
@@ -364,6 +564,7 @@ export function DesktopLyricsApp() {
           {hasWords && words ? (
             <DesktopKaraokeLine
               words={words}
+              playbackRate={payload.playbackRate ?? 1}
               currentTimeMs={currentTimeMs}
               updatedAt={updatedAt}
               isPlaying={isPlaying}

@@ -1,3 +1,4 @@
+import { useUiStore } from '@renderer/stores/ui-store';
 import {
   useCallback,
   useEffect,
@@ -42,6 +43,7 @@ interface SuggestEntry {
   categoryLabel: string;
   query: string;
   targetType?: SearchType;
+  albumId?: string;
 }
 
 const SEARCH_TABS: Array<{ key: SearchType; label: string }> = [
@@ -49,6 +51,89 @@ const SEARCH_TABS: Array<{ key: SearchType; label: string }> = [
   { key: 'playlist', label: '歌单' },
   { key: 'album', label: '专辑' },
   { key: 'artist', label: '歌手' }
+];
+
+const BROWSE_CATEGORIES: ReadonlyArray<{
+  id: string;
+  title: string;
+  subtitle: string;
+  query: string;
+  targetType: SearchType;
+  gradient: string;
+  glow: string;
+}> = [
+  {
+    id: 'cpop',
+    title: '华语流行',
+    subtitle: 'Mandopop',
+    query: '华语流行',
+    targetType: 'playlist',
+    gradient: 'linear-gradient(135deg, rgba(14, 165, 233, 0.78) 0%, rgba(2, 132, 199, 0.90) 100%)',
+    glow: 'rgba(56, 189, 248, 0.28)'
+  },
+  {
+    id: 'pop',
+    title: '欧美流行',
+    subtitle: 'Pop Hits',
+    query: '欧美流行',
+    targetType: 'playlist',
+    gradient: 'linear-gradient(135deg, rgba(99, 102, 241, 0.80) 0%, rgba(79, 70, 229, 0.92) 100%)',
+    glow: 'rgba(129, 140, 248, 0.28)'
+  },
+  {
+    id: 'rnb',
+    title: 'R&B / 灵魂',
+    subtitle: 'Soul & Groove',
+    query: 'R&B',
+    targetType: 'playlist',
+    gradient: 'linear-gradient(135deg, rgba(236, 72, 153, 0.76) 0%, rgba(190, 24, 93, 0.88) 100%)',
+    glow: 'rgba(244, 114, 182, 0.26)'
+  },
+  {
+    id: 'jpop',
+    title: '日系 / ACG',
+    subtitle: 'J-Pop & Anime',
+    query: '日语',
+    targetType: 'playlist',
+    gradient: 'linear-gradient(135deg, rgba(20, 184, 166, 0.78) 0%, rgba(15, 118, 110, 0.90) 100%)',
+    glow: 'rgba(45, 212, 191, 0.26)'
+  },
+  {
+    id: 'kpop',
+    title: '韩流 K-Pop',
+    subtitle: 'Seoul Pulse',
+    query: '韩语流行',
+    targetType: 'playlist',
+    gradient: 'linear-gradient(135deg, rgba(168, 85, 247, 0.78) 0%, rgba(126, 34, 206, 0.90) 100%)',
+    glow: 'rgba(192, 132, 252, 0.26)'
+  },
+  {
+    id: 'electronic',
+    title: '电子 / 氛围',
+    subtitle: 'Electronic',
+    query: '电子',
+    targetType: 'playlist',
+    gradient: 'linear-gradient(135deg, rgba(6, 182, 212, 0.78) 0%, rgba(14, 116, 144, 0.90) 100%)',
+    glow: 'rgba(34, 211, 238, 0.26)'
+  },
+  {
+    id: 'chill',
+    title: '专注 / 轻音乐',
+    subtitle: 'Focus & Chill',
+    query: '纯音乐 专注',
+    targetType: 'playlist',
+    gradient: 'linear-gradient(135deg, rgba(59, 130, 246, 0.76) 0%, rgba(29, 78, 216, 0.88) 100%)',
+    glow: 'rgba(96, 165, 250, 0.26)'
+  },
+  {
+    id: 'classic',
+    title: '经典怀旧',
+    subtitle: 'Timeless',
+    query: '经典老歌',
+    targetType: 'playlist',
+    gradient: 'linear-gradient(135deg, rgba(245, 158, 11, 0.76) 0%, rgba(180, 83, 9, 0.90) 100%)',
+    glow: 'rgba(251, 191, 36, 0.26)'
+  }
 ];
 
 function formatCompactCount(count?: number): string {
@@ -127,7 +212,12 @@ export function SearchView({ focusSeq }: SearchViewProps) {
     void fetchHotSearches();
   }, [fetchHotSearches]);
 
+  const lastFocus = useRef<number | null>(null);
   useEffect(() => {
+    const ui = useUiStore.getState();
+    const restoring = lastFocus.current === null && ui.navHistory[ui.navIndex].snapshot;
+    lastFocus.current = focusSeq;
+    if (restoring) return;
     inputRef.current?.focus();
     inputRef.current?.select();
   }, [focusSeq]);
@@ -183,6 +273,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
       });
     }
     for (const album of searchSuggest.albums.slice(0, 3)) {
+      const safeAlbumId = album.id?.trim() ?? '';
       items.push({
         key: `album:${album.id}`,
         label: album.name,
@@ -190,7 +281,8 @@ export function SearchView({ focusSeq }: SearchViewProps) {
         category: 'album',
         categoryLabel: '专辑',
         query: album.name,
-        targetType: 'album'
+        targetType: 'album',
+        ...(safeAlbumId && safeAlbumId !== '0' ? { albumId: safeAlbumId } : {})
       });
     }
     for (const pl of searchSuggest.playlists.slice(0, 3)) {
@@ -234,6 +326,19 @@ export function SearchView({ focusSeq }: SearchViewProps) {
     [executeSearch]
   );
 
+  const handleSelectSuggestion = useCallback(
+    (item: SuggestEntry) => {
+      setSuggestOpen(false);
+      setActiveSuggestIdx(-1);
+      if (item.category === 'album' && item.albumId) {
+        void openAlbum(item.albumId);
+        return;
+      }
+      triggerKeywordSearch(item.query, item.targetType);
+    },
+    [openAlbum, triggerKeywordSearch]
+  );
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setSuggestOpen(false);
@@ -263,7 +368,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
     } else if (e.key === 'Enter' && activeSuggestIdx >= 0 && flatSuggestions[activeSuggestIdx]) {
       e.preventDefault();
       const picked = flatSuggestions[activeSuggestIdx];
-      triggerKeywordSearch(picked.query, picked.targetType);
+      handleSelectSuggestion(picked);
     }
   };
 
@@ -366,20 +471,43 @@ export function SearchView({ focusSeq }: SearchViewProps) {
   };
 
   return (
-    <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-[112px]">
+    <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-7">
       <div className="w-full max-w-[1440px] mx-auto">
-        <div className="px-6 xl:px-10 pt-3 pb-3 space-y-3.5">
-          {/* 磨砂搜索栏 + 联想建议浮层 */}
+        <div className="px-6 xl:px-10 pt-3 pb-4 space-y-4">
+          {/* Apple Music 风格大标题 + 一体化磨砂搜索栏 */}
+          <div className="flex items-end justify-between gap-4">
+            <h1
+              className="am-display-title text-[28px] xl:text-[32px] font-bold leading-none"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              搜索
+            </h1>
+            {!trimmedKeyword && !resolvedShare && (
+              <span className="text-[12px] hidden sm:inline" style={{ color: 'var(--text-muted)' }}>
+                支持歌曲、歌手、专辑、歌单与分享链接直达
+              </span>
+            )}
+          </div>
+
+          {/* 一体化磨砂搜索栏 + 联想建议浮层 */}
           <div ref={searchBoxRef} className="relative">
-            <form onSubmit={handleSubmit} className="flex items-center gap-2.5">
+            <form onSubmit={handleSubmit}>
               <div
-                className="flex-1 h-11 px-3.5 rounded-2xl flex items-center gap-2.5 transition-colors min-w-0"
+                className="h-11 pl-3.5 pr-1.5 rounded-[12px] flex items-center gap-2.5 transition-all min-w-0"
                 style={{
-                  background: 'var(--surface-2)',
-                  border: '1px solid var(--divider)'
+                  background: inputFocused ? 'var(--surface-2)' : 'var(--surface-1)',
+                  border: inputFocused
+                    ? '1px solid var(--am-accent-border)'
+                    : '1px solid var(--border-subtle)',
+                  boxShadow: inputFocused
+                    ? '0 0 0 3px var(--am-accent-soft), inset 0 1px 0 rgba(255, 255, 255, 0.08)'
+                    : 'inset 0 1px 0 rgba(255, 255, 255, 0.05)'
                 }}
               >
-                <Search className="w-4 h-4 shrink-0" style={{ color: 'var(--text-secondary)' }} />
+                <Search
+                  className="w-4 h-4 shrink-0 transition-colors"
+                  style={{ color: inputFocused ? 'var(--am-accent-text)' : 'var(--text-muted)' }}
+                />
                 <input
                   ref={inputRef}
                   type="text"
@@ -398,7 +526,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                     setSuggestOpen(Boolean(val.trim()));
                     if (resolvedShare) clearResolvedShare();
                   }}
-                  placeholder="搜索网易云歌曲、歌单、专辑、歌手，或粘贴分享链接直达…"
+                  placeholder="歌曲、歌手、专辑、歌单或分享链接"
                   className="flex-1 min-w-0 bg-transparent border-none outline-none text-[13.5px]"
                   style={{ color: 'var(--text-primary)' }}
                 />
@@ -414,26 +542,23 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                       inputRef.current?.focus();
                     }}
                     aria-label="清空搜索"
-                    className="qianli-press-icon qianli-ripple p-1 rounded-full acrylic-hover cursor-pointer shrink-0"
+                    className="qianli-press-icon qianli-ripple p-1.5 rounded-full acrylic-hover cursor-pointer shrink-0"
                     style={{ color: 'var(--text-muted)' }}
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
                 )}
+                {trimmedKeyword && (
+                  <button
+                    type="submit"
+                    disabled={searching}
+                    data-ripple="accent"
+                    className="am-btn-primary qianli-ripple h-8 px-3.5 rounded-[8px] text-[12.5px] font-semibold disabled:opacity-45 cursor-pointer shrink-0"
+                  >
+                    {searching ? '检索中…' : detectedShare ? '解析直达' : '搜索'}
+                  </button>
+                )}
               </div>
-
-              <button
-                type="submit"
-                disabled={searching || !trimmedKeyword}
-                data-ripple="accent"
-                className="qianli-press qianli-ripple h-11 px-5 rounded-2xl text-[13px] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer shrink-0"
-                style={{
-                  background: 'var(--accent-btn-bg)',
-                  color: 'var(--accent-btn-text)'
-                }}
-              >
-                {searching ? '检索中…' : detectedShare ? '解析直达' : '搜索'}
-              </button>
             </form>
 
             {/* 联想建议浮层 */}
@@ -441,11 +566,11 @@ export function SearchView({ focusSeq }: SearchViewProps) {
               <div
                 role="listbox"
                 aria-label="搜索联想建议"
-                className="absolute left-0 right-0 top-[calc(100%+8px)] z-30 rounded-2xl py-1.5 backdrop-blur-2xl overflow-hidden animate-fade-soft"
+                className="am-glass-vibrancy absolute left-0 right-0 top-[calc(100%+8px)] z-30 rounded-[14px] py-1.5 overflow-hidden animate-fade-soft"
                 style={{
                   background: 'var(--modal-bg)',
-                  border: '1px solid var(--border-subtle)',
-                  boxShadow: 'var(--shadow-dock)'
+                  border: '1px solid var(--dock-border)',
+                  boxShadow: 'var(--shadow-dock), inset 0 1px 0 var(--dock-specular)'
                 }}
               >
                 {flatSuggestions.map((item, idx) => {
@@ -461,7 +586,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                         e.preventDefault();
                       }}
                       onMouseEnter={() => setActiveSuggestIdx(idx)}
-                      onClick={() => triggerKeywordSearch(item.query, item.targetType)}
+                      onClick={() => handleSelectSuggestion(item)}
                       className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left transition-colors cursor-pointer"
                       style={{
                         background: isActive ? 'var(--surface-hover)' : 'transparent'
@@ -687,13 +812,13 @@ export function SearchView({ focusSeq }: SearchViewProps) {
             </div>
           )}
 
-          {/* 多分类结果 Tab 栏 */}
+          {/* 多分类结果 macOS 分段 Tab 栏 */}
           {trimmedKeyword && !detectedShare && !resolvedShare && (
             <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
               <div
                 role="tablist"
                 aria-label="搜索结果分类"
-                className="inline-flex items-center gap-1 p-1 rounded-xl"
+                className="inline-flex items-center gap-0.5 p-[3px] rounded-[10px]"
                 style={{
                   background: 'var(--surface-1)',
                   border: '1px solid var(--divider)'
@@ -706,19 +831,13 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                       key={tab.key}
                       type="button"
                       role="tab"
+                      data-active={active ? 'true' : 'false'}
                       aria-selected={active}
                       onClick={() => handleTabSwitch(tab.key)}
-                      className={`qianli-press h-7.5 px-3.5 rounded-lg text-[12.5px] font-medium transition-colors cursor-pointer ${
+                      className={`am-segmented-item qianli-press h-7 px-3.5 rounded-[7px] text-[12.5px] font-medium transition-colors cursor-pointer ${
                         active ? '' : 'acrylic-hover'
                       }`}
-                      style={
-                        active
-                          ? {
-                              background: 'var(--pill-active-bg)',
-                              color: 'var(--pill-active-text)'
-                            }
-                          : { color: 'var(--text-secondary)' }
-                      }
+                      style={active ? undefined : { color: 'var(--text-secondary)' }}
                     >
                       {tab.label}
                     </button>
@@ -735,31 +854,31 @@ export function SearchView({ focusSeq }: SearchViewProps) {
           )}
         </div>
 
-        {/* 主体区域：空搜索词态（历史 + 热搜）或结果态 */}
+        {/* 主体区域：空搜索词态（最近搜索 + 浏览分类 + 热搜榜）或结果态 */}
         <div className="px-6 xl:px-10">
           {!trimmedKeyword && !resolvedShare ? (
-            <div className="space-y-6 pt-1 animate-fade-soft">
-              {/* 搜索历史 */}
+            <div className="space-y-7 pt-1 animate-fade-soft">
+              {/* 最近搜索 */}
               {searchHistory.length > 0 && (
-                <section className="space-y-2.5">
+                <section className="space-y-3">
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5" style={{ color: 'var(--text-secondary)' }} />
+                    <div className="flex items-center gap-2">
+                      <Clock className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
                       <h2
-                        className="text-[13.5px] font-semibold"
+                        className="text-[15px] font-bold tracking-[-0.01em]"
                         style={{ color: 'var(--text-primary)' }}
                       >
-                        搜索历史
+                        最近搜索
                       </h2>
                     </div>
                     <button
                       type="button"
                       onClick={() => clearSearchHistory()}
-                      className="qianli-press inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11.5px] acrylic-hover cursor-pointer"
-                      style={{ color: 'var(--text-muted)' }}
+                      className="qianli-press inline-flex items-center gap-1 px-2 py-1 rounded-[8px] text-[12px] font-medium acrylic-hover cursor-pointer"
+                      style={{ color: 'var(--am-accent-text)' }}
                     >
                       <Trash2 className="w-3 h-3" />
-                      <span>清空</span>
+                      <span>清除</span>
                     </button>
                   </div>
 
@@ -767,16 +886,16 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                     {searchHistory.map((word) => (
                       <div
                         key={word}
-                        className="group inline-flex items-center max-w-[240px] rounded-full transition-colors"
+                        className="group inline-flex items-center max-w-[240px] rounded-[9px] transition-colors acrylic-hover"
                         style={{
                           background: 'var(--surface-1)',
-                          border: '1px solid var(--divider)'
+                          border: '1px solid var(--border-subtle)'
                         }}
                       >
                         <button
                           type="button"
                           onClick={() => triggerKeywordSearch(word)}
-                          className="qianli-press pl-3 pr-1.5 py-1.5 text-[12px] truncate cursor-pointer"
+                          className="qianli-press pl-3 pr-1.5 py-1.5 text-[12.5px] font-medium truncate cursor-pointer"
                           style={{ color: 'var(--text-primary)' }}
                         >
                           {word}
@@ -788,7 +907,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                             removeSearchHistoryItem(word);
                           }}
                           aria-label={`删除历史 ${word}`}
-                          className="pr-2 pl-0.5 py-1.5 opacity-60 hover:opacity-100 cursor-pointer shrink-0"
+                          className="pr-2 pl-0.5 py-1.5 opacity-50 hover:opacity-100 cursor-pointer shrink-0"
                           style={{ color: 'var(--text-muted)' }}
                         >
                           <X className="w-3 h-3" />
@@ -799,30 +918,81 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                 </section>
               )}
 
-              {/* 热搜榜 */}
-              <section className="space-y-2.5">
-                <div className="flex items-center gap-1.5">
-                  <Flame className="w-4 h-4" style={{ color: 'var(--badge-netease-text)' }} />
-                  <h2
-                    className="text-[13.5px] font-semibold"
-                    style={{ color: 'var(--text-primary)' }}
-                  >
-                    热搜榜
-                  </h2>
+              {/* Apple Music 风格浏览分类卡片网格 */}
+              <section className="space-y-3">
+                <h2
+                  className="text-[15px] font-bold tracking-[-0.01em]"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  浏览分类
+                </h2>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {BROWSE_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => triggerKeywordSearch(cat.query, cat.targetType)}
+                      className="qianli-card-lift qianli-ripple relative h-[86px] xl:h-[94px] rounded-[13px] p-3.5 text-left overflow-hidden flex flex-col justify-between cursor-pointer group"
+                      style={{
+                        background: cat.gradient,
+                        boxShadow: `0 8px 22px ${cat.glow}, inset 0 1px 0 rgba(255, 255, 255, 0.24)`
+                      }}
+                    >
+                      <span
+                        className="text-[10px] font-semibold uppercase tracking-[0.06em]"
+                        style={{ color: 'rgba(255, 255, 255, 0.78)' }}
+                      >
+                        {cat.subtitle}
+                      </span>
+                      <span className="text-[15px] xl:text-[16px] font-bold tracking-[-0.015em] text-white relative z-10">
+                        {cat.title}
+                      </span>
+                      <Music2
+                        className="w-12 h-12 absolute -right-2 -bottom-2 rotate-[-14deg] transition-transform duration-300 group-hover:scale-110 group-hover:rotate-[-8deg] pointer-events-none"
+                        style={{ color: 'rgba(255, 255, 255, 0.18)' }}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              {/* 热搜榜（Apple Music 磨砂分栏卡片） */}
+              <section className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Flame className="w-4 h-4" style={{ color: 'var(--badge-netease-text)' }} />
+                    <h2
+                      className="text-[15px] font-bold tracking-[-0.01em]"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      热搜榜
+                    </h2>
+                  </div>
+                  <span className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                    实时热门检索
+                  </span>
                 </div>
 
                 {loadingHotSearches && hotSearches.length === 0 ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {Array.from({ length: 8 }).map((_, idx) => (
                       <div
                         key={idx}
-                        className="h-12 rounded-xl animate-pulse"
+                        className="h-12 rounded-[11px] animate-pulse"
                         style={{ background: 'var(--surface-1)' }}
                       />
                     ))}
                   </div>
                 ) : hotSearches.length > 0 ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  <div
+                    className="rounded-[16px] p-2.5 grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-0.5"
+                    style={{
+                      background: 'var(--surface-1)',
+                      border: '1px solid var(--border-subtle)',
+                      boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.05)'
+                    }}
+                  >
                     {hotSearches.slice(0, 20).map((item, idx) => {
                       const rank = idx + 1;
                       const isTop = rank <= 3;
@@ -832,7 +1002,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                           key={`${item.searchWord}-${idx}`}
                           type="button"
                           onClick={() => triggerKeywordSearch(item.searchWord)}
-                          className="qianli-press-row qianli-ripple px-3 py-2.5 rounded-xl flex items-center gap-3 text-left acrylic-hover cursor-pointer min-w-0"
+                          className="qianli-press-row qianli-ripple px-3 py-2.5 rounded-[10px] flex items-center gap-3 text-left acrylic-hover cursor-pointer min-w-0"
                         >
                           <span
                             className={`w-5 text-center text-[13px] tabular-nums shrink-0 ${
@@ -854,7 +1024,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                               </span>
                               {item.iconType === 1 && (
                                 <span
-                                  className="text-[9.5px] px-1 py-[1px] rounded font-semibold shrink-0"
+                                  className="text-[9.5px] px-1.5 py-[1px] rounded-[5px] font-semibold shrink-0"
                                   style={{
                                     background: 'var(--badge-netease-bg)',
                                     color: 'var(--badge-netease-text)'
@@ -959,10 +1129,9 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                         className="qianli-card-lift group cursor-pointer min-w-0"
                       >
                         <div
-                          className="relative aspect-square rounded-[14px] overflow-hidden mb-2 flex items-center justify-center shadow-md"
+                          className="am-artwork-ring relative aspect-square rounded-[10px] overflow-hidden mb-2 flex items-center justify-center"
                           style={{
-                            background: 'var(--surface-2)',
-                            border: '1px solid var(--border-subtle)'
+                            background: 'var(--surface-2)'
                           }}
                         >
                           {showImg ? (
@@ -971,7 +1140,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                               alt={pl.name}
                               loading="lazy"
                               onError={() => markBroken(`pl:${pl.uid}`)}
-                              className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+                              className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
                             />
                           ) : (
                             <Disc3
@@ -993,14 +1162,9 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                             title={`立即播放 ${pl.name}`}
                             aria-label={`立即播放 ${pl.name}`}
                             data-ripple="accent"
-                            className="qianli-card-fab qianli-ripple absolute bottom-2.5 right-2.5 w-9 h-9 rounded-full flex items-center justify-center shadow-lg cursor-pointer"
-                            style={{
-                              background: 'var(--accent-btn-bg)',
-                              color: 'var(--accent-btn-text)',
-                              boxShadow: '0 6px 18px rgba(0, 0, 0, 0.28)'
-                            }}
+                            className="qianli-card-fab qianli-ripple absolute bottom-2.5 right-2.5 w-8 h-8 rounded-full flex items-center justify-center shadow-lg cursor-pointer"
                           >
-                            <Play className="w-4 h-4 fill-current ml-0.5" />
+                            <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
                           </button>
                         </div>
                         <div
@@ -1027,19 +1191,30 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                   {searchAlbums.map((album) => {
                     const showImg = Boolean(album.coverUrl) && !brokenCovers[`al:${album.uid}`];
                     const year = formatYear(album.publishTime);
+                    const albumId = album.id?.trim() ?? '';
+                    const handleOpenAlbumCard = () =>
+                      albumId && albumId !== '0'
+                        ? void openAlbum(albumId)
+                        : triggerKeywordSearch(album.name, 'song');
                     return (
                       <div
                         key={album.uid}
-                        onClick={() =>
-                          album.id ? void openAlbum(album.id) : triggerKeywordSearch(album.name, 'song')
-                        }
-                        className="qianli-card-lift group cursor-pointer min-w-0"
+                        role="button"
+                        tabIndex={0}
+                        onClick={handleOpenAlbumCard}
+                        onKeyDown={(e) => {
+                          if (e.target !== e.currentTarget) return;
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleOpenAlbumCard();
+                          }
+                        }}
+                        className="qianli-card-lift group cursor-pointer min-w-0 rounded-[10px]"
                       >
                         <div
-                          className="relative aspect-square rounded-[14px] overflow-hidden mb-2 flex items-center justify-center shadow-md"
+                          className="am-artwork-ring relative aspect-square rounded-[10px] overflow-hidden mb-2 flex items-center justify-center"
                           style={{
-                            background: 'var(--surface-2)',
-                            border: '1px solid var(--border-subtle)'
+                            background: 'var(--surface-2)'
                           }}
                         >
                           {showImg ? (

@@ -9,7 +9,6 @@ import type {
   RecentTrackEntry,
   SearchPageResult,
   SearchSuggestResult,
-  ToplistItem,
   UnifiedAlbum,
   UnifiedArtist,
   UnifiedPlaylist,
@@ -17,7 +16,7 @@ import type {
 } from '@shared/types';
 import { extractAmbientColors } from '@renderer/audio/cover-palette';
 import { useAuthStore } from '@renderer/stores/auth-store';
-import { filterPlaylistTracks, PLAYLIST_PAGE_SIZE, useLibraryStore } from '@renderer/stores/library-store';
+import { playPagedTrack, filterPlaylistTracks, PLAYLIST_PAGE_SIZE, useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 
@@ -102,8 +101,8 @@ function createMockApi(overrides: Partial<QianliAPI> = {}): QianliAPI {
     getTrackStream: vi.fn(async () => ({ ok: false })),
     getTrackLyrics: vi.fn(async () => ({ ok: true, data: [] })),
     loadState: vi.fn(async () => ({ ok: true, data: null })),
-    saveState: vi.fn(async () => {}),
-    saveStateSync: vi.fn(() => {}),
+    saveState: vi.fn(async () => ({ ok: true })),
+    saveStateSync: vi.fn(() => true),
     onMediaAction: vi.fn(() => () => {}),
     onAuthUpdated: vi.fn(() => () => {}),
     ...overrides
@@ -113,6 +112,7 @@ function createMockApi(overrides: Partial<QianliAPI> = {}): QianliAPI {
 describe('library-store', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    usePlayerStore.setState({ playTrack: usePlayerStore.getInitialState().playTrack });
     vi.unstubAllGlobals();
     useLibraryStore.setState({
       playlists: { netease: [] },
@@ -126,6 +126,7 @@ describe('library-store', () => {
       loadingTracks: false,
       loadingMoreTracks: false,
       homeDiscover: null,
+      homePreview: null,
       loadingHome: false,
       activeArtist: null,
       loadingArtist: false,
@@ -163,6 +164,8 @@ describe('library-store', () => {
     });
     useUiStore.setState({
       activeView: 'home',
+      navHistory: [{ view: 'home' }],
+      navIndex: 0,
       authModalProvider: null,
       toast: null
     });
@@ -174,6 +177,143 @@ describe('library-store', () => {
       isLoadingStream: false,
       hasLoadedCurrentTrack: false
     });
+  });
+
+
+  it('联网刷新与 IPC 过期事件只清理一次私有曲库，离线时予以保留', async () => {
+    const auth = useAuthStore.getState();
+    const expired = { provider: 'netease' as const, loggedIn: false, expired: true };
+    let offline = true;
+    vi.stubGlobal('window', { qianliAPI: createMockApi({
+      getAllAuthStatus: async () => ({ ok: true, data: {
+        netease: offline ? { provider: 'netease', loggedIn: false, offline: true } : expired
+      } })
+    }) });
+    auth.updateStatus({ provider: 'netease', loggedIn: true });
+    useLibraryStore.setState({ activePlaylist: makePlaylist('1'), activeTracks: [makeTrack('1')],
+      cloudTracks: [makeTrack('2')] });
+    const epoch = useLibraryStore.getState().accountEpoch;
+    await auth.refreshAll();
+    expect(useLibraryStore.getState().cloudTracks).toHaveLength(1);
+    offline = false;
+    await auth.refreshAll();
+    expect(useLibraryStore.getState()).toMatchObject({ activePlaylist: null, activeTracks: [], cloudTracks: [] });
+    auth.updateStatus(expired);
+    expect(useLibraryStore.getState().accountEpoch).toBe(epoch + 1);
+  });
+
+  it('云盘整页重复或过滤无效项时按原始偏移取到末页', async () => {
+    const first = Array.from({ length: 50 }, (_, i) => makeTrack(String(i)));
+    const offsets: number[] = [];
+    vi.stubGlobal('window', { qianliAPI: createMockApi({
+      getUserCloud: async (_n, offset = 0) => {
+        offsets.push(offset);
+        return { ok: true, data: {
+          tracks: offset < 100 ? first : offset === 100 ? [] : [makeTrack('last')],
+          nextOffset: offset < 150 ? offset + 50 : 151, count: 151,
+          sizeBytes: 0, maxSizeBytes: 0, hasMore: offset < 150
+        } };
+      }
+    }) });
+    await useLibraryStore.getState().fetchUserCloud();
+    await useLibraryStore.getState().loadAllCloudTracks();
+    expect(offsets).toEqual([0, 50, 100, 150]);
+    expect(useLibraryStore.getState().cloudTracks.map(t => t.id)).toEqual([...first.map(t => t.id), 'last']);
+    expect(useLibraryStore.getState().cloudMeta.hasMore).toBe(false);
+  });
+
+  it('云盘空页无进展时停止自动翻页并保留重试入口', async () => {
+    vi.stubGlobal('window', { qianliAPI: createMockApi({
+      getUserCloud: async (_n, offset = 0) => ({ ok: true, data: {
+        tracks: offset ? [] : [makeTrack('1')], count: 3, sizeBytes: 0, maxSizeBytes: 0, hasMore: true
+      } })
+    }) });
+    await useLibraryStore.getState().fetchUserCloud();
+    await useLibraryStore.getState().loadAllCloudTracks();
+    expect(useLibraryStore.getState().cloudMeta.hasMore).toBe(true);
+    expect(useUiStore.getState().toast?.message).toContain('重试');
+  });
+
+  it('首页换一批在接口连续返回相同内容时轮换首屏，保留完整列表', async () => {
+    const tracks = Array.from({ length: 9 }, (_, i) => makeTrack(String(i)));
+    const lists = Array.from({ length: 12 }, (_, i) => makePlaylist(String(i)));
+    const data = {
+      dailyTracks: tracks, dailyIsPersonalized: true,
+      recommendPlaylists: lists, curatedPlaylists: lists, updatedAt: Date.now()
+    };
+    vi.stubGlobal('window', { qianliAPI: createMockApi({ getHomeDiscover: async () => ({ ok: true, data }) }) });
+    useLibraryStore.setState({ homeDiscover: data });
+    useUiStore.setState({ sidebarCollapsed: false });
+    const lib = useLibraryStore.getState();
+    for (const start of [3, 6, 0]) {
+      const pending = lib.fetchHomeDiscover('next');
+      expect(useLibraryStore.getState().homePreview?.dailyTracks[0]).toEqual(tracks[start]);
+      await pending;
+      const batch = useLibraryStore.getState().homePreview!;
+      expect(batch.dailyTracks[0]).toEqual(tracks[start]);
+      expect(batch.dailyTracks).toHaveLength(9);
+      expect(useLibraryStore.getState().homeDiscover?.dailyTracks).toEqual(tracks);
+      if (start === 3) {
+        expect(batch.recommendPlaylists.slice(0, 5)).toEqual(lists.slice(5, 10));
+        expect(batch.curatedPlaylists.slice(0, 5)).toEqual(lists.slice(5, 10));
+      }
+    }
+  });
+
+  it('首页换一批优先展示新曲目，未返回的歌单分区仍可用', async () => {
+    const data = {
+      dailyTracks: [makeTrack('1'), makeTrack('2')], dailyIsPersonalized: false,
+      recommendPlaylists: [makePlaylist('10')], curatedPlaylists: [], updatedAt: Date.now()
+    };
+    useLibraryStore.setState({ homeDiscover: data });
+    const updated = { ...data, dailyTracks: [...data.dailyTracks, makeTrack('3')], recommendPlaylists: [] };
+    vi.stubGlobal('window', { qianliAPI: createMockApi({ getHomeDiscover: async () => ({ ok: true, data: updated }) }) });
+    await useLibraryStore.getState().fetchHomeDiscover('next');
+    const batch = useLibraryStore.getState().homePreview!;
+    expect(batch.dailyTracks[0].id).toBe('3');
+    expect(batch.recommendPlaylists).toEqual(data.recommendPlaylists);
+  });
+
+  it('换一批没有可替换内容时保留原推荐并提示', async () => {
+    const data = {
+      dailyTracks: [makeTrack('1')], dailyIsPersonalized: true,
+      recommendPlaylists: [], curatedPlaylists: [], updatedAt: Date.now()
+    };
+    vi.stubGlobal('window', { qianliAPI: createMockApi() });
+    useLibraryStore.setState({ homeDiscover: data });
+    await useLibraryStore.getState().fetchHomeDiscover('next');
+    expect(useLibraryStore.getState().homeDiscover?.dailyTracks).toEqual(data.dailyTracks);
+    expect(useUiStore.getState().toast?.message).toContain('暂无更多推荐');
+  });
+
+  it('私人 FM 手动换一批遇到相同歌曲时切换展示曲目', async () => {
+    const tracks = [makeTrack('1'), makeTrack('2'), makeTrack('3')];
+    vi.stubGlobal('window', { qianliAPI: createMockApi({ getPersonalFm: async () => ({ ok: true, data: tracks }) }) });
+    useLibraryStore.setState({ fmTracks: tracks });
+    await useLibraryStore.getState().fetchPersonalFm(false);
+    expect(useLibraryStore.getState().fmTracks[0].id).toBe('2');
+  });
+
+  it('账号清理后旧的取消喜欢请求不能回滚', async () => {
+    const api = createMockApi({ toggleLikeTrack: async () => ({ ok: false }) });
+    vi.stubGlobal('window', { qianliAPI: api });
+    useLibraryStore.setState({ likedIds: { netease: ['1'] } });
+    const lib = useLibraryStore.getState();
+    const pending = lib.toggleLikeTrack(makeTrack('1'));
+    lib.clearPrivateLibrary();
+    await pending;
+    expect(useLibraryStore.getState().likedIds.netease).toEqual([]);
+  });
+
+  it('全量加载等待当前分页请求并继续追加', async () => {
+    const api = createMockApi({ getPlaylistTracks: async (_, __, limit, offset = 0) => ({
+      ok: true, data: Array.from({ length: Math.min(limit!, 430 - offset) }, (_, i) => makeTrack(String(i + offset)))
+    }) });
+    vi.stubGlobal('window', { qianliAPI: api });
+    const lib = useLibraryStore.getState();
+    await lib.selectPlaylist(makePlaylist('1', { trackCount: 430 }));
+    await Promise.all([lib.loadMorePlaylistTracks(), lib.loadAllActivePlaylistTracks()]);
+    expect(useLibraryStore.getState().activeTracks).toHaveLength(430);
   });
 
   it('clearPrivateLibrary 清空私密歌单与红心状态，并丢弃退出前在途的过期响应', async () => {
@@ -223,6 +363,82 @@ describe('library-store', () => {
 
     expect(useLibraryStore.getState().playlists.netease).toEqual([]);
     expect(useLibraryStore.getState().likedIds.netease).toEqual([]);
+  });
+
+  it('同类歌单间后退和前进恢复对应内容，退出后清理旧歌单历史', async () => {
+    vi.stubGlobal('window', { qianliAPI: createMockApi() });
+    const lib = useLibraryStore.getState();
+    const ui = useUiStore.getState();
+    ui.setActiveView('home');
+    await lib.selectPlaylist(makePlaylist('11'));
+    await lib.selectPlaylist(makePlaylist('22'));
+    ui.goBack();
+    expect(useLibraryStore.getState().activePlaylist?.id).toBe('11');
+    ui.goForward();
+    expect(useLibraryStore.getState().activePlaylist?.id).toBe('22');
+    lib.clearPrivateLibrary();
+    ui.goBack();
+    ui.goForward();
+    expect(useLibraryStore.getState().activePlaylist).toBeNull();
+  });
+
+  it('睡眠计时结束后旧的歌单请求不能起播', async () => {
+    vi.useFakeTimers();
+    try {
+      const api = createMockApi({ getPlaylistTracks: async () => ({ ok: true, data: [makeTrack('5')] }) });
+      vi.stubGlobal('window', { qianliAPI: api });
+      const play = vi.spyOn(usePlayerStore.getState(), 'playTrack').mockResolvedValue(undefined);
+      usePlayerStore.getState().setSleepTimer(1);
+      const pending = useLibraryStore.getState().playPlaylistDirect(makePlaylist('5'));
+      vi.advanceTimersByTime(60000);
+      await pending;
+      expect(play).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('点歌时保留已载入曲目并自动补全后续页', async () => {
+    const tracks = Array.from({ length: 201 }, (_, i) => makeTrack(String(i)));
+    let finish!: () => void;
+    const wait = new Promise<void>(resolve => { finish = resolve; });
+    vi.stubGlobal('window', { qianliAPI: createMockApi({ getPlaylistTracks: async (_, __, limit, offset = 0) => {
+      if (offset) await wait;
+      return { ok:true, data: tracks.slice(offset, offset + limit!) };
+    } }) });
+    const lib = useLibraryStore.getState();
+    await lib.selectPlaylist(makePlaylist('8', { trackCount: 201 }));
+    const list = useLibraryStore.getState().activeTracks;
+    vi.spyOn(usePlayerStore.getState(), 'playTrack').mockImplementation(async (_, queue) => {
+      usePlayerStore.setState({ queue: queue ?? [], currentIndex: 199 });
+    });
+    playPagedTrack(list[199], list);
+    expect(usePlayerStore.getState().queue).toHaveLength(200);
+    finish();
+    await lib.loadAllActivePlaylistTracks();
+    expect(usePlayerStore.getState().queue).toHaveLength(201);
+  });
+
+  it('歌单列表数量过期时采用详情分页总数', async () => {
+    const tracks = Array.from({ length: 201 }, (_, i) => makeTrack(String(i)));
+    vi.stubGlobal('window', { qianliAPI: createMockApi({ getPlaylistTracks: async (_, __, limit, offset = 0) => ({
+      ok: true, total: tracks.length, data: tracks.slice(offset, offset + limit!)
+    }) }) });
+    const lib = useLibraryStore.getState();
+    await lib.selectPlaylist(makePlaylist('8', { trackCount: 200 }));
+    await lib.loadAllActivePlaylistTracks();
+    expect(useLibraryStore.getState().activeTracks).toHaveLength(201);
+  });
+
+  it('直接播放长歌单时包含后续分页', async () => {
+    const tracks = Array.from({ length: 230 }, (_, i) => makeTrack(String(i)));
+    const api = createMockApi({ getPlaylistTracks: async (_, __, limit, offset = 0) => ({
+      ok: true, data: tracks.slice(offset, offset + limit!)
+    }) });
+    vi.stubGlobal('window', { qianliAPI: api });
+    const play = vi.spyOn(usePlayerStore.getState(), 'playTrack').mockResolvedValue(undefined);
+    await useLibraryStore.getState().playPlaylistDirect(makePlaylist('8', { trackCount: 230 }));
+    expect(play.mock.calls[0][1]).toHaveLength(230);
   });
 
   it('playPlaylistDirect 使用序号门控，慢响应歌单不会劫持后点击歌单的播放', async () => {
@@ -318,6 +534,27 @@ describe('library-store', () => {
     expect(useUiStore.getState().toast?.message).toBe('不支持的分享链接');
   });
 
+  it('中间页全重复或为空时仍加载后续歌曲', async () => {
+    const getPlaylistTracks = vi.fn(async (_p, _id, _limit, offset) => ({
+      ok: true as const, data: offset === 400 ? [] : [makeTrack(offset === 600 ? '2' : '1')]
+    }));
+    vi.stubGlobal('window', { qianliAPI: createMockApi({ getPlaylistTracks }) });
+    await useLibraryStore.getState().selectPlaylist(makePlaylist('888', { trackCount: 601 }));
+    await useLibraryStore.getState().loadAllActivePlaylistTracks();
+    expect(useLibraryStore.getState().activeTracks.map(t => t.id)).toEqual(['1', '2']);
+    expect(getPlaylistTracks).toHaveBeenCalledTimes(4);
+  });
+
+  it('直接播放也跨过无新增曲目的中间页', async () => {
+    const api = createMockApi({ getPlaylistTracks: async (_, __, ___, offset) => ({
+      ok: true, data: [makeTrack(offset === 400 ? '2' : '1')]
+    }) });
+    vi.stubGlobal('window', { qianliAPI: api });
+    const play = vi.spyOn(usePlayerStore.getState(), 'playTrack').mockResolvedValue(undefined);
+    await useLibraryStore.getState().playPlaylistDirect(makePlaylist('888', { trackCount: 401 }));
+    expect(play.mock.calls[0][1]?.map(t => t.id)).toEqual(['1', '2']);
+  });
+
   it('支持大型歌单分页加载并去重追加曲目', async () => {
     const page1 = Array.from({ length: PLAYLIST_PAGE_SIZE }, (_, i) => makeTrack(String(i + 1)));
     const page2 = [
@@ -326,10 +563,13 @@ describe('library-store', () => {
       makeTrack(String(PLAYLIST_PAGE_SIZE + 2))
     ];
 
+    let finishPage!: () => void;
     const getPlaylistTracks = vi
       .fn()
       .mockResolvedValueOnce({ ok: true, data: page1 })
-      .mockResolvedValueOnce({ ok: true, data: page2 });
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        finishPage = () => resolve({ ok: true, data: page2 });
+      }));
     vi.stubGlobal('window', { qianliAPI: createMockApi({ getPlaylistTracks }) });
 
     const bigPl = makePlaylist('888', { trackCount: PLAYLIST_PAGE_SIZE + 2 });
@@ -337,9 +577,10 @@ describe('library-store', () => {
 
     expect(getPlaylistTracks).toHaveBeenNthCalledWith(1, 'netease', '888', PLAYLIST_PAGE_SIZE, 0);
     expect(useLibraryStore.getState().activeTracks).toHaveLength(PLAYLIST_PAGE_SIZE);
-    expect(useLibraryStore.getState().activePlaylistHasMore).toBe(true);
-
-    await useLibraryStore.getState().loadMorePlaylistTracks();
+    expect(useLibraryStore.getState().loadingMoreTracks).toBe(true);
+    finishPage();
+    await useLibraryStore.getState().loadAllActivePlaylistTracks();
+    expect(getPlaylistTracks).toHaveBeenCalledTimes(2);
 
     expect(getPlaylistTracks).toHaveBeenNthCalledWith(
       2,
@@ -393,8 +634,6 @@ describe('library-store', () => {
 
     const likedPl = makePlaylist('520', { isLiked: true, trackCount: PLAYLIST_PAGE_SIZE * 2 + 1 });
     await useLibraryStore.getState().selectPlaylist(likedPl);
-    expect(useLibraryStore.getState().activeTracks).toHaveLength(PLAYLIST_PAGE_SIZE);
-
     await useLibraryStore.getState().loadAllActivePlaylistTracks();
     expect(getPlaylistTracks).toHaveBeenCalledTimes(3);
     expect(useLibraryStore.getState().activeTracks).toHaveLength(PLAYLIST_PAGE_SIZE * 2 + 1);
@@ -677,6 +916,21 @@ describe('library-store', () => {
     expect(useLibraryStore.getState().activeAlbum?.album.id).toBe('22');
   });
 
+  it('最近播放重建本地封面地址，不复用旧端口或改写在线封面', async () => {
+    const id = '1234567890abcdef12345678';
+    const local = { ...makeTrack(id), uid: 'local:' + id, provider: 'local',
+      coverUrl: 'http://127.0.0.1:10200/cover/' + 'a'.repeat(32) };
+    const online = { ...makeTrack('1'), coverUrl: 'https://example.com/cover.jpg' };
+    vi.stubGlobal('localStorage', { getItem: () => JSON.stringify([
+      { track: local, playedAt: 2 }, { track: online, playedAt: 1 }
+    ]) });
+    vi.stubGlobal('window', { qianliAPI: { ...createMockApi(), localCoverPort: 30200 } });
+    await useLibraryStore.getState().fetchRecentPlayed();
+    expect(useLibraryStore.getState().recentTracks.map(entry => entry.track.coverUrl)).toEqual([
+      'http://127.0.0.1:30200/cover/' + id, online.coverUrl
+    ]);
+  });
+
   it('recordLocalRecent 去重上限 100 条并在已登录时与云端 recent 合并按时间倒序', async () => {
     const storageMap = new Map<string, string>();
     vi.stubGlobal('localStorage', {
@@ -812,6 +1066,74 @@ describe('library-store', () => {
     expect(useUiStore.getState().activeView).toBe('home');
   });
 
+  it.each([false, true])('满 200 首后新增歌曲能继续加载下一页，不抢回当前视图 (红心=%s)', async (isLiked) => {
+    const pl = makePlaylist('21', { trackCount: 200, isLiked });
+    const rows = Array.from({ length: 201 }, (_, i) => makeTrack(String(i + 1)));
+    vi.stubGlobal('window', { qianliAPI: createMockApi({
+      getPlaylistTracks: async (_p, _id, limit = 200, offset = 0) =>
+        ({ ok: true, data: rows.slice(offset, offset + limit) })
+    }) });
+    useLibraryStore.setState({ activePlaylist: pl, activeTracks: rows.slice(0, 200) });
+    useUiStore.getState().goHome();
+    if (isLiked) await useLibraryStore.getState().toggleLikeTrack(rows[200]);
+    else await useLibraryStore.getState().addTrackToPlaylist(pl, rows[200]);
+    await useLibraryStore.getState().loadAllActivePlaylistTracks();
+    expect(useLibraryStore.getState().activeTracks).toHaveLength(201);
+    expect(useUiStore.getState().activeView).toBe('home');
+  });
+
+  it('分页完成后删除才失败，回滚时仍有快照的最后一首', async () => {
+    const pl = makePlaylist('23', { trackCount: 601 });
+    const rows = Array.from({ length: 601 }, (_, i) => makeTrack(String(i + 1)));
+    let releasePage!: () => void;
+    let failRemove!: () => void;
+    vi.stubGlobal('window', { qianliAPI: createMockApi({
+      getPlaylistTracks: async (_p, _id, limit = 200, offset = 0) => {
+        if (offset === 200) await new Promise<void>((resolve) => { releasePage = resolve; });
+        return { ok: true, data: rows.slice(offset, offset + limit) };
+      },
+      removeTrackFromPlaylist: () => new Promise((resolve) => {
+        failRemove = () => resolve({ ok: false });
+      })
+    }) });
+    const library = useLibraryStore.getState();
+    await library.selectPlaylist(pl);
+    const removal = library.removeTrackFromPlaylist(pl, rows[0]);
+    releasePage();
+    await library.loadAllActivePlaylistTracks();
+    failRemove();
+    expect(await removal).toBe(false);
+    expect(useLibraryStore.getState().activeTracks.map(t => t.id)).toEqual(rows.map(t => t.id));
+  });
+
+  it('后台分页中移出第一首后按新歌单重新分页，忽略迟到的旧页', async () => {
+    const pl = makePlaylist('23', { trackCount: 601 });
+    const rows = Array.from({ length: 601 }, (_, i) => makeTrack(String(i + 1)));
+    let release!: () => void;
+    vi.stubGlobal('window', { qianliAPI: createMockApi({
+      getPlaylistTracks: async (_p, _id, limit = 200, offset = 0) => {
+        const data = rows.slice(offset, offset + limit);
+        if (offset === 200 && rows.length === 601) {
+          await new Promise<void>((resolve) => { release = resolve; });
+        }
+        return { ok: true, data };
+      },
+      removeTrackFromPlaylist: async () => {
+        rows.shift();
+        return { ok: true, data: true };
+      }
+    }) });
+    const library = useLibraryStore.getState();
+    await library.selectPlaylist(pl);
+    await library.removeTrackFromPlaylist(pl, rows[0]);
+    release();
+    await library.loadAllActivePlaylistTracks();
+    const { activeTracks, activePlaylistHasMore } = useLibraryStore.getState();
+    expect(activeTracks).toHaveLength(600);
+    expect(activeTracks.map(t => t.id)).toEqual(rows.map(t => t.id));
+    expect(activePlaylistHasMore).toBe(false);
+  });
+
   it('Task 8: removeTrackFromPlaylist 支持乐观移出、失败精确回滚及 toggleSubscribePlaylist 刷新列表', async () => {
     const myPl = makePlaylist('20', { name: '自建歌单', isMine: true, isLiked: false, trackCount: 3 });
     const otherPl = makePlaylist('99', { name: '他人精选', isMine: false, isLiked: false, trackCount: 15 });
@@ -942,8 +1264,8 @@ describe('extractAmbientColors', () => {
     ac.abort();
     const res1 = await extractAmbientColors('https://p1.music.126.net/a.jpg?param=400y400', ac.signal);
     const res2 = await extractAmbientColors('');
-    expect(res1).toEqual(['#fb7185', '#6366f1']);
-    expect(res2).toEqual(['#fb7185', '#6366f1']);
+    expect(res1).toEqual(['#38bdf8', '#0284c7']);
+    expect(res2).toEqual(['#38bdf8', '#0284c7']);
   });
 
   it('为网易云封面改写 param=120y120 避开非 CORS 缓存，并返回 #rrggbb 十六进制色值与清理 Image', async () => {

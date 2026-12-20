@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { restoredLocalCoverUrl } from '@shared/local-cover';
 import type {
   AlbumDetailData,
   ArtistDetailData,
@@ -16,8 +17,8 @@ import type {
   UnifiedTrack
 } from '@shared/types';
 import { useAuthStore } from './auth-store';
-import { usePlayerStore } from './player-store';
-import { useUiStore } from './ui-store';
+import { capturePlayback, usePlayerStore } from './player-store';
+import { useUiStore, type NavigationEntry } from './ui-store';
 
 export const PLAYLIST_PAGE_SIZE = 200;
 export const SEARCH_PAGE_SIZE = 30;
@@ -28,6 +29,7 @@ export const SEARCH_HISTORY_STORAGE_KEY = 'qianli:search-history';
 export const RECENT_PLAYS_STORAGE_KEY = 'qianli:recent-plays';
 
 interface LibraryStore {
+  accountEpoch: number;
   playlists: Record<OnlineProviderId, UnifiedPlaylist[]>;
   likedIds: Record<OnlineProviderId, string[]>;
   likingTrackUid: string | null;
@@ -40,10 +42,12 @@ interface LibraryStore {
   loadingMoreTracks: boolean;
 
   localFolders: string[];
+  offlineFolders: string[];
   localTracks: UnifiedTrack[];
   loadingLocal: boolean;
 
   homeDiscover: HomeDiscoverData | null;
+  homePreview: HomeDiscoverData | null;
   loadingHome: boolean;
 
   activeArtist: ArtistDetailData | null;
@@ -81,7 +85,7 @@ interface LibraryStore {
 
   fetchPlaylists(provider: OnlineProviderId): Promise<void>;
   fetchLikedIds(provider: OnlineProviderId): Promise<void>;
-  fetchHomeDiscover(force?: boolean): Promise<void>;
+  fetchHomeDiscover(force?: boolean | 'next'): Promise<void>;
   clearPrivateLibrary(provider?: OnlineProviderId): void;
   toggleLikeTrack(track: UnifiedTrack): Promise<boolean>;
   addTrackToPlaylist(playlist: UnifiedPlaylist, track: UnifiedTrack): Promise<boolean>;
@@ -91,6 +95,7 @@ interface LibraryStore {
   removeTrackFromPlaylist(playlist: UnifiedPlaylist, track: UnifiedTrack): Promise<boolean>;
   toggleSubscribePlaylist(playlist: UnifiedPlaylist, subscribe: boolean): Promise<boolean>;
   selectPlaylist(playlist: UnifiedPlaylist): Promise<void>;
+  loadPlaylistTracks(playlist: UnifiedPlaylist, background?: boolean): Promise<void>;
   loadMorePlaylistTracks(): Promise<void>;
   loadAllActivePlaylistTracks(): Promise<void>;
   playPlaylistDirect(playlist: UnifiedPlaylist): Promise<void>;
@@ -112,6 +117,7 @@ interface LibraryStore {
   trashFmTrack(trackId: string): Promise<void>;
   fetchUserCloud(reset?: boolean): Promise<void>;
   loadMoreCloudTracks(): Promise<void>;
+  loadAllCloudTracks(): Promise<void>;
   fetchRecentPlayed(): Promise<void>;
   recordLocalRecent(track: UnifiedTrack): void;
 
@@ -124,7 +130,9 @@ interface LibraryStore {
 let playlistsListReqSeq = 0;
 let likedReqSeq = 0;
 let playlistReqSeq = 0;
-let loadAllActiveSeq = 0;
+let playlistOffset = 0;
+// 分页按首屏快照的总数推进，乐观移除只改变界面计数，成功后再刷新快照。
+let playlistSnapshotCount = 0;
 let directPlayReqSeq = 0;
 let searchReqSeq = 0;
 let searchMoreReqSeq = 0;
@@ -139,9 +147,14 @@ let fmAppendSeq = 0;
 let fmAppendPromise: Promise<void> | null = null;
 const trashedFmIds = new Set<string>();
 let cloudReqSeq = 0;
+let cloudOffset = 0;
 let recentReqSeq = 0;
 let localReqSeq = 0;
 let activeSearchKeyword = '';
+let playlistRevision = 0;
+let loadedPlaylistRevision = -1;
+let loadedPlaylistId = '';
+const HISTORY_CACHE_MS = 5 * 60_000;
 
 const MAX_PLAYLIST_AUTO_PAGES = 50;
 
@@ -204,6 +217,10 @@ function loadLocalRecentTracks(): RecentTrackEntry[] {
           ? Math.floor(entry.playedAt)
           : 0;
       seen.add(track.uid);
+      if (track.provider === 'local' && track.coverUrl) {
+        const port = typeof window === 'undefined' ? undefined : window.qianliAPI?.localCoverPort;
+        track.coverUrl = restoredLocalCoverUrl(track.id, port);
+      }
       result.push({ track, playedAt });
       if (result.length >= MAX_RECENT_TRACKS) break;
     }
@@ -279,7 +296,99 @@ function mergeUniqueTracks(existing: UnifiedTrack[], incoming: UnifiedTrack[]): 
   return mergeUniqueByUid(existing, incoming);
 }
 
+// 分页偏移按服务端请求范围前进，避免缺失或重复曲目导致后续页错位。
+function hasPlaylistPage(count: number, offset: number, received: number): boolean {
+  return count > 0 ? offset < count : received >= PLAYLIST_PAGE_SIZE;
+}
+
+// 新内容优先，重复返回同一批时按上一次的展示顺序翻页。
+function nextBatch<T extends { uid: string }>(previous: T[], incoming: T[], size: number): T[] {
+  const pool = incoming.length ? incoming : previous;
+  const remaining = new Map(pool.map((item) => [item.uid, item]));
+  const known: T[] = [];
+  for (const { uid } of previous) {
+    const item = remaining.get(uid);
+    if (item) {
+      known.push(item);
+      remaining.delete(uid);
+    }
+  }
+  const step = known.length > size ? size : 1;
+  return [...remaining.values(), ...known.slice(step), ...known.slice(0, step)];
+}
+
+function nextHomeBatch(previous: HomeDiscoverData, incoming: HomeDiscoverData): HomeDiscoverData {
+  const columns = useUiStore.getState().sidebarCollapsed ? 6 : 5;
+  return {
+    ...incoming,
+    dailyIsPersonalized: incoming.dailyTracks.length ? incoming.dailyIsPersonalized : previous.dailyIsPersonalized,
+    dailyTracks: nextBatch(previous.dailyTracks, incoming.dailyTracks, 3),
+    recommendPlaylists: nextBatch(previous.recommendPlaylists, incoming.recommendPlaylists, columns),
+    curatedPlaylists: nextBatch(previous.curatedPlaylists, incoming.curatedPlaylists, columns)
+  };
+}
+
+// 只给原队列追加后续页。手动重排、清空或改播其他列表后，不再修改队列。
+export function playPagedTrack(track: UnifiedTrack, tracks: UnifiedTrack[], cloud = false) {
+  const library = useLibraryStore.getState();
+  const revision = cloud ? cloudReqSeq : playlistReqSeq;
+  void usePlayerStore.getState().playTrack(track, tracks);
+  if (!(cloud ? library.cloudMeta.hasMore : library.activePlaylistHasMore)) return;
+  let queue = usePlayerStore.getState().queue;
+  let seen = tracks.length;
+  const unsubscribe = useLibraryStore.subscribe(next => {
+    if (revision !== (cloud ? cloudReqSeq : playlistReqSeq) || queue !== usePlayerStore.getState().queue) {
+      unsubscribe();
+      return;
+    }
+    const list = cloud ? next.cloudTracks : next.activeTracks;
+    if (list.length > seen) {
+      const extra = list.slice(seen);
+      seen = list.length;
+      usePlayerStore.getState().appendQueuePage(extra);
+      queue = usePlayerStore.getState().queue;
+    }
+  });
+  const load = cloud ? library.loadAllCloudTracks : library.loadAllActivePlaylistTracks;
+  void load().finally(unsubscribe);
+}
+
+export function beginListPlayback() {
+  const seq = ++directPlayReqSeq;
+  const current = capturePlayback();
+  return () => seq === directPlayReqSeq && current();
+}
+
+async function completePages(
+  current: () => boolean,
+  pending: (state: LibraryStore) => boolean,
+  more: (state: LibraryStore) => boolean,
+  size: (state: LibraryStore) => number,
+  load: () => Promise<void>
+) {
+  // 每页必须推进游标，云盘页较小，不能共用歌单的 50 页上限。
+  for (let page = 0; page < 2000 && current(); page++) {
+    const state = useLibraryStore.getState();
+    if (!more(state)) break;
+    const previousSize = size(state);
+    if (pending(state)) {
+      await new Promise<void>((resolve) => {
+        const unsubscribe = useLibraryStore.subscribe((next) => {
+          if (!pending(next) || !current()) {
+            unsubscribe();
+            resolve();
+          }
+        });
+      });
+    } else {
+      await load();
+    }
+    if (size(useLibraryStore.getState()) <= previousSize) break;
+  }
+}
+
 export const useLibraryStore = create<LibraryStore>((set, get) => ({
+  accountEpoch: 0,
   playlists: { netease: [] },
   likedIds: { netease: [] },
   likingTrackUid: null,
@@ -292,10 +401,12 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   loadingMoreTracks: false,
 
   localFolders: [],
+  offlineFolders: [],
   localTracks: [],
   loadingLocal: false,
 
   homeDiscover: null,
+  homePreview: null,
   loadingHome: false,
 
   activeArtist: null,
@@ -350,24 +461,45 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     }
   },
 
-  async fetchHomeDiscover(force = false) {
-    const existing = get().homeDiscover;
+  async fetchHomeDiscover(force: boolean | 'next' = false) {
+    const original = get().homeDiscover;
+    const existing = get().homePreview ?? original;
     if (!force && existing && Date.now() - existing.updatedAt < 5 * 60_000) {
       return;
     }
     const mySeq = ++homeReqSeq;
-    set({ loadingHome: true });
+    const manual = force === 'next';
+    set({
+      loadingHome: true,
+      homePreview: manual && existing ? nextHomeBatch(existing, existing) : existing
+    });
     try {
       const res = await window.qianliAPI.getHomeDiscover();
       if (mySeq !== homeReqSeq) return;
       if (res.ok && res.data) {
-        set({ homeDiscover: res.data, loadingHome: false });
+        const batch = manual && existing ? nextHomeBatch(existing, res.data) : res.data;
+        // 首页轮换仅改变展示顺序，日推页面和播放队列使用接口原序。
+        const homeDiscover = manual && original ? {
+          ...res.data,
+          dailyIsPersonalized: batch.dailyIsPersonalized,
+          dailyTracks: res.data.dailyTracks.length ? res.data.dailyTracks : original.dailyTracks,
+          recommendPlaylists: res.data.recommendPlaylists.length ? res.data.recommendPlaylists : original.recommendPlaylists,
+          curatedPlaylists: res.data.curatedPlaylists.length ? res.data.curatedPlaylists : original.curatedPlaylists
+        } : res.data;
+        set({ homeDiscover, homePreview: batch, loadingHome: false });
+        if (manual && batch.dailyTracks[0]?.uid === existing?.dailyTracks[0]?.uid &&
+            batch.recommendPlaylists[0]?.uid === existing?.recommendPlaylists[0]?.uid &&
+            batch.curatedPlaylists[0]?.uid === existing?.curatedPlaylists[0]?.uid) {
+          useUiStore.getState().showToast('暂无更多推荐，请稍后再试');
+        }
       } else {
         set({ loadingHome: false });
+        if (manual) useUiStore.getState().showToast('推荐刷新失败，请稍后重试');
       }
     } catch {
       if (mySeq !== homeReqSeq) return;
       set({ loadingHome: false });
+      if (manual) useUiStore.getState().showToast('推荐刷新失败，请稍后重试');
     }
   },
 
@@ -387,6 +519,9 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   },
 
   clearPrivateLibrary(provider = 'netease') {
+    useUiStore.getState().forgetPlaylists();
+    homeReqSeq++;
+    directPlayReqSeq++;
     playlistsListReqSeq++;
     likedReqSeq++;
     playlistReqSeq++;
@@ -395,11 +530,16 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     fmAppendPromise = null;
     trashedFmIds.clear();
     cloudReqSeq++;
+    cloudOffset = 0;
     recentReqSeq++;
     usePlayerStore.getState().setFmQueueMode(false);
     set((s) => {
       const shouldClearActive = !s.activePlaylist || s.activePlaylist.provider === provider;
       return {
+        accountEpoch: s.accountEpoch + 1,
+        homeDiscover: null,
+        homePreview: null,
+        loadingHome: false,
         playlists: { ...s.playlists, [provider]: [] },
         likedIds: { ...s.likedIds, [provider]: [] },
         loadingPlaylists: { ...s.loadingPlaylists, [provider]: false },
@@ -427,6 +567,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   },
 
   async toggleLikeTrack(track) {
+    playlistRevision++;
     if (track.provider !== 'netease') {
       useUiStore.getState().showToast('本地曲目暂不支持云端红心收藏');
       return false;
@@ -464,8 +605,10 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       });
     };
 
+    const epoch = get().accountEpoch;
     try {
       const res = await window.qianliAPI.toggleLikeTrack(provider, track.id, nextLiked);
+      if (epoch !== get().accountEpoch) return false;
       if (res.ok) {
         set((s) => ({
           likingTrackUid: s.likingTrackUid === track.uid ? null : s.likingTrackUid
@@ -476,7 +619,10 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
         void get().fetchPlaylists(provider);
         const activePl = get().activePlaylist;
         if (activePl?.provider === provider && activePl.isLiked) {
-          void get().selectPlaylist(activePl);
+          await get().loadPlaylistTracks({
+            ...activePl,
+            trackCount: activePl.trackCount > 0 ? activePl.trackCount + (nextLiked ? 1 : -1) : 0
+          });
         }
         return true;
       }
@@ -485,6 +631,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       useUiStore.getState().showToast(res.error?.message ?? '更新喜欢状态失败');
       return false;
     } catch {
+      if (epoch !== get().accountEpoch) return false;
       rollbackCurrentTrack();
       useUiStore.getState().showToast('更新喜欢状态失败');
       return false;
@@ -492,6 +639,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   },
 
   async addTrackToPlaylist(playlist, track) {
+    playlistRevision++;
     if (track.provider !== 'netease') {
       useUiStore.getState().showToast('本地曲目暂不支持收藏到网易云歌单');
       return false;
@@ -501,22 +649,29 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       return false;
     }
     set({ collectingTrackUid: track.uid });
+    const epoch = get().accountEpoch;
     try {
       const res = await window.qianliAPI.addTrackToPlaylist(track.provider, playlist.id, track.id);
+      if (epoch !== get().accountEpoch) return false;
       set((s) => ({
         collectingTrackUid: s.collectingTrackUid === track.uid ? null : s.collectingTrackUid
       }));
       if (res.ok) {
         useUiStore.getState().showToast(`已收藏到「${playlist.name}」`);
         void get().fetchPlaylists(track.provider);
-        if (get().activePlaylist?.uid === playlist.uid) {
-          void get().selectPlaylist(playlist);
+        const active = get().activePlaylist;
+        if (active?.uid === playlist.uid) {
+          await get().loadPlaylistTracks({
+            ...active,
+            trackCount: active.trackCount > 0 ? active.trackCount + 1 : 0
+          });
         }
         return true;
       }
       useUiStore.getState().showToast(res.error?.message ?? '收藏到歌单失败');
       return false;
     } catch {
+      if (epoch !== get().accountEpoch) return false;
       set((s) => ({
         collectingTrackUid: s.collectingTrackUid === track.uid ? null : s.collectingTrackUid
       }));
@@ -540,22 +695,27 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       useUiStore.getState().showToast('当前版本暂不支持新建歌单');
       return null;
     }
+    const epoch = get().accountEpoch;
     try {
       const res = await api(cleanName, privacy);
+      if (epoch !== get().accountEpoch) return null;
       if (res.ok && res.data) {
         await get().fetchPlaylists('netease');
+        if (epoch !== get().accountEpoch) return null;
         useUiStore.getState().showToast(`已创建歌单「${res.data.name}」`);
         return res.data;
       }
       useUiStore.getState().showToast(res.error?.message ?? '新建歌单失败');
       return null;
     } catch {
+      if (epoch !== get().accountEpoch) return null;
       useUiStore.getState().showToast('新建歌单失败');
       return null;
     }
   },
 
   async renamePlaylist(playlistId, name) {
+    playlistRevision++;
     const target =
       get().playlists.netease.find((pl) => pl.id === playlistId) ??
       (get().activePlaylist?.id === playlistId ? get().activePlaylist : null);
@@ -577,8 +737,10 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       useUiStore.getState().showToast('当前版本暂不支持重命名歌单');
       return false;
     }
+    const epoch = get().accountEpoch;
     try {
       const res = await api(playlistId, cleanName);
+      if (epoch !== get().accountEpoch) return false;
       if (res.ok) {
         set((s) => ({
           playlists: {
@@ -598,6 +760,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       useUiStore.getState().showToast(res.error?.message ?? '重命名歌单失败');
       return false;
     } catch {
+      if (epoch !== get().accountEpoch) return false;
       useUiStore.getState().showToast('重命名歌单失败');
       return false;
     }
@@ -616,9 +779,12 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       useUiStore.getState().showToast('当前版本暂不支持删除歌单');
       return false;
     }
+    const epoch = get().accountEpoch;
     try {
       const res = await api(playlistId);
+      if (epoch !== get().accountEpoch) return false;
       if (res.ok) {
+        useUiStore.getState().forgetPlaylists(playlistId);
         const deletedActive = get().activePlaylist?.id === playlistId;
         if (deletedActive) {
           playlistReqSeq++;
@@ -638,7 +804,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
               }
             : {})
         }));
-        if (deletedActive) {
+        if (deletedActive && useUiStore.getState().activeView === 'playlist') {
           useUiStore.getState().setActiveView('home');
         }
         useUiStore
@@ -649,12 +815,14 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       useUiStore.getState().showToast(res.error?.message ?? '删除歌单失败');
       return false;
     } catch {
+      if (epoch !== get().accountEpoch) return false;
       useUiStore.getState().showToast('删除歌单失败');
       return false;
     }
   },
 
   async removeTrackFromPlaylist(playlist, track) {
+    playlistRevision++;
     const api = window.qianliAPI.removeTrackFromPlaylist;
     if (!api) {
       useUiStore.getState().showToast('当前版本暂不支持移出歌单曲目');
@@ -663,6 +831,8 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
 
     const stateBefore = get();
     const isViewingTarget = stateBefore.activePlaylist?.uid === playlist.uid;
+    const wasPaging = stateBefore.activePlaylistHasMore || stateBefore.loadingTracks;
+    const originalRequest = playlistReqSeq;
     const removedIndex = isViewingTarget
       ? stateBefore.activeTracks.findIndex((t) => t.uid === track.uid)
       : -1;
@@ -702,10 +872,18 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       });
     };
 
+    const epoch = get().accountEpoch;
     try {
       const res = await api(playlist.id, track.id);
+      if (epoch !== get().accountEpoch) return false;
       if (res.ok) {
         useUiStore.getState().showToast(`已从「${playlist.name}」移出 · ${track.title}`);
+        // 删除会使服务端 ID 列表整体前移。丢弃旧页并从新快照的首行开始。
+        const active = get().activePlaylist;
+        if (active?.uid === playlist.uid && (wasPaging || originalRequest !== playlistReqSeq)) {
+          await get().loadPlaylistTracks(active);
+        }
+        if (epoch !== get().accountEpoch) return true;
         await get().fetchPlaylists(playlist.provider);
         return true;
       }
@@ -713,6 +891,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       useUiStore.getState().showToast(res.error?.message ?? '从歌单移除曲目失败');
       return false;
     } catch {
+      if (epoch !== get().accountEpoch) return false;
       rollbackTrack();
       useUiStore.getState().showToast('从歌单移除曲目失败');
       return false;
@@ -720,15 +899,19 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   },
 
   async toggleSubscribePlaylist(playlist, subscribe) {
+    playlistRevision++;
     const api = window.qianliAPI.toggleSubscribePlaylist;
     if (!api) {
       useUiStore.getState().showToast('当前版本暂不支持收藏歌单');
       return false;
     }
+    const epoch = get().accountEpoch;
     try {
       const res = await api(playlist.id, subscribe);
+      if (epoch !== get().accountEpoch) return false;
       if (res.ok) {
         await get().fetchPlaylists('netease');
+        if (epoch !== get().accountEpoch) return false;
         useUiStore
           .getState()
           .showToast(
@@ -741,19 +924,30 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
         .showToast(res.error?.message ?? (subscribe ? '收藏歌单失败' : '取消收藏歌单失败'));
       return false;
     } catch {
+      if (epoch !== get().accountEpoch) return false;
       useUiStore.getState().showToast(subscribe ? '收藏歌单失败' : '取消收藏歌单失败');
       return false;
     }
   },
 
   async selectPlaylist(playlist) {
+    useUiStore.getState().setActiveView('playlist', playlist.id, () => {
+      const updated = get().playlists[playlist.provider].find((item) => item.uid === playlist.uid);
+      void get().selectPlaylist(updated ?? playlist);
+    });
+    await get().loadPlaylistTracks(playlist);
+  },
+
+  async loadPlaylistTracks(playlist, background = false) {
+    loadedPlaylistId = '';
+    const revision = playlistRevision;
     const mySeq = ++playlistReqSeq;
-    useUiStore.getState().setActiveView('playlist');
+    playlistSnapshotCount = playlist.trackCount;
     set({
       activePlaylist: playlist,
-      loadingTracks: true,
+      loadingTracks: !background,
       loadingMoreTracks: false,
-      activeTracks: [],
+      activeTracks: background ? get().activeTracks : [],
       activePlaylistHasMore: false
     });
     try {
@@ -765,14 +959,22 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       );
       if (mySeq !== playlistReqSeq) return;
       if (res.ok && res.data) {
-        const hasMore =
-          res.data.length >= PLAYLIST_PAGE_SIZE &&
-          (playlist.trackCount <= 0 || res.data.length < playlist.trackCount);
+        loadedPlaylistRevision = revision;
+        loadedPlaylistId = playlist.id;
+        playlistSnapshotCount = res.total ?? playlistSnapshotCount;
+        playlistOffset = PLAYLIST_PAGE_SIZE;
+        const hasMore = hasPlaylistPage(playlistSnapshotCount, playlistOffset, res.data.length);
         set({
           activeTracks: res.data,
+          activePlaylist: res.total !== undefined && res.total !== playlist.trackCount
+            ? { ...playlist, trackCount: res.total } : playlist,
           activePlaylistHasMore: hasMore,
           loadingTracks: false
         });
+        // 首屏渲染完成后，后台静默补全剩余分页曲目（切换歌单时由 playlistReqSeq 自动中断）
+        if (hasMore) {
+          void get().loadAllActivePlaylistTracks();
+        }
       } else {
         set({ loadingTracks: false, activePlaylistHasMore: false });
         useUiStore.getState().showToast(res.error?.message ?? '加载歌单曲目失败');
@@ -785,13 +987,13 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   },
 
   async loadMorePlaylistTracks() {
-    const { activePlaylist, activeTracks, loadingTracks, loadingMoreTracks, activePlaylistHasMore } =
+    const { activePlaylist, loadingTracks, loadingMoreTracks, activePlaylistHasMore } =
       get();
     if (!activePlaylist || loadingTracks || loadingMoreTracks || !activePlaylistHasMore) {
       return;
     }
     const mySeq = playlistReqSeq;
-    const offset = activeTracks.length;
+    const offset = playlistOffset;
     set({ loadingMoreTracks: true });
     try {
       const res = await window.qianliAPI.getPlaylistTracks(
@@ -802,11 +1004,10 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       );
       if (mySeq !== playlistReqSeq) return;
       if (res.ok && res.data) {
-        const { merged, addedCount } = mergeUniqueTracks(get().activeTracks, res.data);
-        const hasMore =
-          addedCount > 0 &&
-          res.data.length >= PLAYLIST_PAGE_SIZE &&
-          (activePlaylist.trackCount <= 0 || merged.length < activePlaylist.trackCount);
+        const { merged } = mergeUniqueTracks(get().activeTracks, res.data);
+        playlistSnapshotCount = res.total ?? playlistSnapshotCount;
+        playlistOffset = offset + PLAYLIST_PAGE_SIZE;
+        const hasMore = hasPlaylistPage(playlistSnapshotCount, playlistOffset, res.data.length);
         set({
           activeTracks: merged,
           activePlaylistHasMore: hasMore,
@@ -826,51 +1027,53 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   async loadAllActivePlaylistTracks() {
     const mySeq = playlistReqSeq;
     if (!get().activePlaylist || !get().activePlaylistHasMore) return;
-    if (loadAllActiveSeq === mySeq) return;
-    loadAllActiveSeq = mySeq;
+    await completePages(
+      () => mySeq === playlistReqSeq, (s) => s.loadingMoreTracks, (s) => s.activePlaylistHasMore,
+      () => playlistOffset, get().loadMorePlaylistTracks
+    );
+  },
 
-    try {
-      let pages = 0;
-      while (
-        pages < MAX_PLAYLIST_AUTO_PAGES &&
-        mySeq === playlistReqSeq &&
-        get().activePlaylistHasMore
-      ) {
-        const prevCount = get().activeTracks.length;
-        await get().loadMorePlaylistTracks();
-        if (mySeq !== playlistReqSeq) break;
-        if (get().activeTracks.length <= prevCount) break;
-        pages++;
-      }
-    } finally {
-      if (loadAllActiveSeq === mySeq) {
-        loadAllActiveSeq = 0;
-      }
-    }
+  async loadAllCloudTracks() {
+    const mySeq = cloudReqSeq;
+    await completePages(
+      () => mySeq === cloudReqSeq, (s) => s.loadingMoreCloud, (s) => s.cloudMeta.hasMore,
+      () => cloudOffset, get().loadMoreCloudTracks
+    );
   },
 
   async playPlaylistDirect(playlist) {
-    const mySeq = ++directPlayReqSeq;
+    const current = beginListPlayback();
+    const mySeq = directPlayReqSeq;
     try {
-      const res = await window.qianliAPI.getPlaylistTracks(
-        playlist.provider,
-        playlist.id,
-        PLAYLIST_PAGE_SIZE,
-        0
-      );
-      if (mySeq !== directPlayReqSeq) return;
-      if (res.ok && res.data && res.data.length > 0) {
-        const playable = res.data.filter((t) => t.playable);
-        const list = playable.length > 0 ? playable : res.data;
-        await usePlayerStore.getState().playTrack(list[0], list);
-        if (mySeq !== directPlayReqSeq) return;
-        useUiStore.getState().showToast(`正在播放 · ${playlist.name}`);
-      } else {
-        useUiStore.getState().showToast(res.error?.message ?? '该歌单暂无可播放曲目');
+      let tracks: UnifiedTrack[] = [];
+      for (let page = 0; page < MAX_PLAYLIST_AUTO_PAGES; page++) {
+        const offset = page * PLAYLIST_PAGE_SIZE;
+        const res = await window.qianliAPI.getPlaylistTracks(
+          playlist.provider, playlist.id, PLAYLIST_PAGE_SIZE, offset
+        );
+        if (!current()) return;
+        if (!res.ok || !res.data) {
+          useUiStore.getState().showToast(res.error?.message ?? '加载歌单失败');
+          return;
+        }
+        const { merged } = mergeUniqueTracks(tracks, res.data);
+        tracks = merged;
+        if (!hasPlaylistPage(res.total ?? playlist.trackCount, offset + PLAYLIST_PAGE_SIZE, res.data.length)) break;
+        if (page + 1 === MAX_PLAYLIST_AUTO_PAGES) {
+          useUiStore.getState().showToast('歌单过大，请打开歌单分段播放');
+          return;
+        }
       }
+      if (!tracks.length) {
+        useUiStore.getState().showToast('该歌单暂无可播放曲目');
+        return;
+      }
+      const playable = tracks.filter((t) => t.playable);
+      const list = playable.length ? playable : tracks;
+      await usePlayerStore.getState().playTrack(list[0], list);
+
     } catch {
-      if (mySeq !== directPlayReqSeq) return;
-      useUiStore.getState().showToast('播放歌单失败');
+      if (mySeq === directPlayReqSeq) useUiStore.getState().showToast('播放歌单失败');
     }
   },
 
@@ -923,6 +1126,15 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     const activeType = overrideType ?? get().searchType;
     const rawKeyword = explicitKeyword ?? get().searchKeyword;
     const keyword = rawKeyword.trim();
+    const ui = useUiStore.getState();
+    if (ui.activeView === 'search') {
+      const entry = ui.navHistory[ui.navIndex];
+      if (keyword && entry.submitted && entry.submitted.keyword !== keyword) {
+        ui.pushSearch();
+      }
+      const current = useUiStore.getState();
+      current.navHistory[current.navIndex].submitted = keyword ? { keyword, type: activeType } : undefined;
+    }
 
     if (!keyword) {
       activeSearchKeyword = '';
@@ -1161,7 +1373,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     const id = artistId.trim();
     if (!id) return;
     const mySeq = ++artistReqSeq;
-    useUiStore.getState().setActiveView('artist');
+    useUiStore.getState().setActiveView('artist', id, () => void get().openArtist(id));
     set((s) => ({
       activeArtist: s.activeArtist?.artist.id === id ? s.activeArtist : null,
       loadingArtist: true
@@ -1186,7 +1398,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     const id = albumId.trim();
     if (!id) return;
     const mySeq = ++albumReqSeq;
-    useUiStore.getState().setActiveView('album');
+    useUiStore.getState().setActiveView('album', id, () => void get().openAlbum(id));
     set((s) => ({
       activeAlbum: s.activeAlbum?.album.id === id ? s.activeAlbum : null,
       loadingAlbum: true
@@ -1248,7 +1460,18 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
           const incoming = append
             ? res.data.filter((track) => !trashedFmIds.has(track.id))
             : res.data;
-          const nextFm = append ? mergeUniqueTracks(get().fmTracks, incoming).merged : incoming;
+          const previous = get().fmTracks;
+          let nextFm = append ? mergeUniqueTracks(previous, incoming).merged : incoming;
+          if (!append && previous.length) {
+            nextFm = nextBatch(previous, incoming, 1);
+            const player = usePlayerStore.getState();
+            const current = player.queue[player.currentIndex]?.uid;
+            // FM 卡片会优先定位正在播放的歌曲，换批时别让它重新占据首位。
+            if (current && nextFm.length > 1) nextFm = nextFm.filter((t) => t.uid !== current);
+            if (nextFm[0]?.uid === previous[0]?.uid && nextFm.length === 1) {
+              useUiStore.getState().showToast('暂无更多 FM 推荐');
+            }
+          }
           set({ fmTracks: nextFm, loadingFm: false });
           if (append && incoming.length > 0 && usePlayerStore.getState().isFmQueue) {
             usePlayerStore.getState().appendFmTracks(incoming);
@@ -1281,6 +1504,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   },
 
   async trashFmTrack(trackId) {
+    const epoch = get().accountEpoch;
     trashedFmIds.add(trackId);
     const prevTracks = get().fmTracks;
     const trashedTrack = prevTracks.find((t) => t.id === trackId) ?? null;
@@ -1318,6 +1542,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       usePlayerStore.getState().removeFromQueue(trashedUid, { preserveFmQueue: true });
     }
 
+    const current = capturePlayback();
     try {
       const res = await window.qianliAPI.trashPersonalFm(trackId);
       if (!res.ok) {
@@ -1327,6 +1552,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       useUiStore.getState().showToast('操作失败');
     }
 
+    if (epoch !== get().accountEpoch) return;
     const latestPlayer = usePlayerStore.getState();
     const remainingPlayable =
       latestPlayer.isFmQueue && latestPlayer.currentIndex >= 0
@@ -1341,6 +1567,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       const replenishTask = get().fetchPersonalFm(true);
       if (needPlayAfterReplenish) {
         await replenishTask;
+        if (epoch !== get().accountEpoch || !current()) return;
         const afterPlayer = usePlayerStore.getState();
         if (afterPlayer.isFmQueue && !afterPlayer.isPlaying && !afterPlayer.isLoadingStream) {
           const targetTrack =
@@ -1362,6 +1589,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
 
   async fetchUserCloud(reset = true) {
     const mySeq = ++cloudReqSeq;
+    if (reset) cloudOffset = 0;
     set({
       loadingCloud: true,
       loadingMoreCloud: false,
@@ -1376,8 +1604,9 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       const res = await window.qianliAPI.getUserCloud(CLOUD_PAGE_SIZE, 0);
       if (mySeq !== cloudReqSeq) return;
       if (res.ok && res.data) {
+        cloudOffset = res.data.nextOffset ?? res.data.tracks.length;
         set({
-          cloudTracks: res.data.tracks,
+          cloudTracks: mergeUniqueTracks([], res.data.tracks).merged,
           cloudMeta: {
             count: res.data.count,
             sizeBytes: res.data.sizeBytes,
@@ -1403,19 +1632,27 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     const { loadingCloud, loadingMoreCloud, cloudMeta, cloudTracks } = get();
     if (loadingCloud || loadingMoreCloud || !cloudMeta.hasMore) return;
     const mySeq = cloudReqSeq;
+    const offset = cloudOffset;
     set({ loadingMoreCloud: true });
     try {
-      const res = await window.qianliAPI.getUserCloud(CLOUD_PAGE_SIZE, cloudTracks.length);
+      const res = await window.qianliAPI.getUserCloud(CLOUD_PAGE_SIZE, offset);
       if (mySeq !== cloudReqSeq) return;
       if (res.ok && res.data) {
-        const { merged, addedCount } = mergeUniqueTracks(get().cloudTracks, res.data.tracks);
+        const next = res.data.nextOffset ?? offset + res.data.tracks.length;
+        if (next <= offset && res.data.hasMore) {
+          set({ loadingMoreCloud: false });
+          useUiStore.getState().showToast('云盘分页未返回数据，请稍后重试');
+          return;
+        }
+        cloudOffset = next;
+        const { merged } = mergeUniqueTracks(cloudTracks, res.data.tracks);
         set({
           cloudTracks: merged,
           cloudMeta: {
             count: res.data.count,
             sizeBytes: res.data.sizeBytes,
             maxSizeBytes: res.data.maxSizeBytes,
-            hasMore: res.data.hasMore && addedCount > 0
+            hasMore: res.data.hasMore
           },
           loadingMoreCloud: false
         });
@@ -1492,6 +1729,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       if (res.ok && res.data) {
         set({
           localFolders: res.data.folders,
+          offlineFolders: res.data.offlineFolders ?? [],
           localTracks: res.data.tracks,
           loadingLocal: false
         });
@@ -1518,6 +1756,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       if (res.ok && res.data) {
         set({
           localFolders: res.data.folders,
+          offlineFolders: res.data.offlineFolders ?? [],
           localTracks: res.data.tracks,
           loadingLocal: false
         });
@@ -1546,6 +1785,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       if (res.ok && res.data) {
         set({
           localFolders: res.data.folders,
+          offlineFolders: res.data.offlineFolders ?? [],
           localTracks: res.data.tracks,
           loadingLocal: false
         });
@@ -1572,6 +1812,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       if (res.ok && res.data) {
         set({
           localFolders: res.data.folders,
+          offlineFolders: res.data.offlineFolders ?? [],
           localTracks: res.data.tracks,
           loadingLocal: false
         });
@@ -1587,3 +1828,86 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     }
   }
 }));
+
+// 主动联网校验和 IPC 推送都经过同一个过期转换，离线不清空本地视图。
+useAuthStore.subscribe((state, prev) => {
+  const status = state.statuses.netease;
+  if (status.expired && !status.offline && !prev.statuses.netease.expired) {
+    useLibraryStore.getState().clearPrivateLibrary(status.provider);
+  }
+});
+
+
+// Only the bounded navigation history retains these snapshots. Keep immutable
+// result arrays by reference and discard stale responses on restoration.
+function capturePage(entry: NavigationEntry) {
+  const { getState, setState } = useLibraryStore;
+  const s = getState();
+  const epoch = s.accountEpoch;
+  const expires = Date.now() + HISTORY_CACHE_MS;
+  const sameAccount = () => epoch === getState().accountEpoch;
+  if (entry.view === 'search') {
+    const { searchResults, searchPlaylists, searchArtists,
+      searchAlbums, searchTotal, searchHasMore, resolvedShare, searching } = s;
+    const searchKeyword = entry.submitted?.keyword ?? s.searchKeyword;
+    const searchType = entry.submitted?.type ?? s.searchType;
+    const committed = activeSearchKeyword;
+    entry.snapshot = () => {
+      searchReqSeq++;
+      searchMoreReqSeq++;
+      searchSuggestReqSeq++;
+      activeSearchKeyword = committed;
+      if (searching || epoch !== getState().accountEpoch) {
+        void getState().executeSearch(searchKeyword, searchType);
+      } else {
+        setState({ searchKeyword, searchType, searchResults, searchPlaylists, searchArtists,
+          searchAlbums, searchTotal, searchHasMore, resolvedShare, searching: false,
+          loadingMoreSearch: false, searchSuggest: null });
+      }
+      return true;
+    };
+  } else if (entry.view === 'playlist') {
+    entry.snapshot = undefined;
+    const { activePlaylist, activeTracks, activePlaylistHasMore } = s;
+    if (!activePlaylist || activePlaylist.id !== entry.key || loadedPlaylistId !== entry.key ||
+        s.loadingTracks || activePlaylistHasMore || loadedPlaylistRevision !== playlistRevision) return;
+    const revision = playlistRevision;
+    const offset = playlistOffset;
+    const count = playlistSnapshotCount;
+    entry.snapshot = () => {
+      if (!sameAccount() || revision !== playlistRevision) return false;
+      playlistReqSeq++;
+      playlistOffset = offset;
+      playlistSnapshotCount = count;
+      loadedPlaylistId = activePlaylist.id;
+      loadedPlaylistRevision = revision;
+      setState({ activePlaylist, activeTracks, activePlaylistHasMore: false,
+        loadingTracks: false, loadingMoreTracks: false });
+      if (Date.now() >= expires) void getState().loadPlaylistTracks(activePlaylist, true);
+      return true;
+    };
+  } else if (entry.view === 'artist') {
+    const { activeArtist } = s;
+    entry.snapshot = () => {
+      if (!sameAccount() || !activeArtist || activeArtist.artist.id !== entry.key) return false;
+      artistReqSeq++;
+      setState({ activeArtist, loadingArtist: false });
+      return Date.now() < expires;
+    };
+  } else if (entry.view === 'album') {
+    const { activeAlbum } = s;
+    entry.snapshot = () => {
+      if (!sameAccount() || !activeAlbum || activeAlbum.album.id !== entry.key) return false;
+      albumReqSeq++;
+      setState({ activeAlbum, loadingAlbum: false });
+      return Date.now() < expires;
+    };
+  }
+}
+
+useUiStore.subscribe((next, prev) => {
+  const leaving = prev.navHistory[prev.navIndex];
+  if (leaving && leaving !== next.navHistory[next.navIndex] && next.navHistory.includes(leaving)) {
+    capturePage(leaving);
+  }
+});

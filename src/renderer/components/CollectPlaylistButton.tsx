@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Disc3, FolderPlus, Loader2, X } from 'lucide-react';
+import { Disc3, Loader2, X } from 'lucide-react';
 import type { UnifiedTrack } from '@shared/types';
 import { useAuthStore } from '@renderer/stores/auth-store';
 import { useLibraryStore } from '@renderer/stores/library-store';
@@ -7,6 +7,25 @@ import { useUiStore } from '@renderer/stores/ui-store';
 import { usePresence } from '@renderer/utils/use-presence';
 
 const POPOVER_CLOSE_MS = 170;
+
+/** Apple Music 风格添加到歌单图标（三道圆润横线 + 右下角加号，与底栏 1.7px 线宽等重） */
+function DockPlaylistAddIcon() {
+  return (
+    <svg
+      className="w-[16px] h-[16px]"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4.5 7h12.5M4.5 12h12.5M4.5 17h7" />
+      <path d="M17.2 13.8v6.4M14 17h6.4" />
+    </svg>
+  );
+}
 
 interface CollectPlaylistButtonProps {
   track: UnifiedTrack;
@@ -42,6 +61,7 @@ export function CollectPlaylistButton({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
         setOpen(false);
       }
@@ -77,26 +97,26 @@ export function CollectPlaylistButton({
         className="qianli-press-icon qianli-ripple w-8 h-8 rounded-full flex items-center justify-center acrylic-hover disabled:opacity-50 cursor-pointer"
         style={{
           background: open ? 'var(--surface-2)' : 'transparent',
-          color: open ? 'var(--text-primary)' : 'var(--text-secondary)'
+          color: open ? 'var(--am-accent-text)' : 'var(--text-secondary)'
         }}
       >
         {isCollecting ? (
           <Loader2 className="w-[15px] h-[15px] animate-spin" />
         ) : (
-          <FolderPlus className="w-[15px] h-[15px]" strokeWidth={1.8} />
+          <DockPlaylistAddIcon />
         )}
       </button>
 
       {popoverRendered && (
         <div
           data-state={popoverState}
-          className={`am-popover absolute bottom-full mb-3 w-[256px] rounded-2xl overflow-hidden backdrop-blur-2xl z-30 ${
+          className={`am-popover am-glass-vibrancy absolute bottom-full mb-3 w-[256px] rounded-[14px] overflow-hidden z-30 ${
             align === 'left' ? 'left-0' : 'right-0'
           }`}
           style={{
             background: 'var(--modal-bg)',
             border: '1px solid var(--dock-border)',
-            boxShadow: 'var(--shadow-dock)'
+            boxShadow: 'var(--shadow-dock), inset 0 1px 0 var(--dock-specular)'
           }}
         >
           <div

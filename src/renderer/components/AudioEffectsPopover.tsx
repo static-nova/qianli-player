@@ -44,13 +44,38 @@ function computeRemainingMinutes(endAt: number | null, nowMs: number): number | 
   return Math.max(1, Math.ceil(diff / 60_000));
 }
 
+/** Apple Music 风格三段垂直均衡器图标（统一 1.7px 线宽与圆润滑钮） */
+function DockEqIcon() {
+  return (
+    <svg
+      className="w-[16px] h-[16px]"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path d="M6.5 5v4.5M6.5 13.5V19" />
+      <circle cx="6.5" cy="11.5" r="1.9" fill="currentColor" stroke="none" />
+      <path d="M12 5v9.5M12 18.5V19" />
+      <circle cx="12" cy="16.2" r="1.9" fill="currentColor" stroke="none" />
+      <path d="M17.5 5v2.2M17.5 11.2V19" />
+      <circle cx="17.5" cy="9.2" r="1.9" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
   const settings = useUiStore((s) => s.settings);
   const updateSettings = useUiStore((s) => s.updateSettings);
-  const ambientColors = useUiStore((s) => s.ambientColors);
 
   const sleepTimerEndAt = usePlayerStore((s) => s.sleepTimerEndAt);
   const sleepTimerDurationMin = usePlayerStore((s) => s.sleepTimerDurationMin);
+  const boundary = usePlayerStore(s => s.sleepBoundary);
+  const quit = usePlayerStore(s => s.sleepQuit);
+  const fade = usePlayerStore(s => s.sleepFade);
+  const [time, setTime] = useState('');
   const setSleepTimer = usePlayerStore((s) => s.setSleepTimer);
 
   const [open, setOpen] = useState(false);
@@ -129,12 +154,13 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
     settings.eqEnabled ||
     settings.loudnessNormalization ||
     settings.playbackRate !== 1 ||
-    sleepTimerEndAt !== null;
+    boundary !== null || sleepTimerEndAt !== null;
 
   const summaryParts: string[] = [];
   if (settings.eqEnabled) summaryParts.push('均衡器');
   if (settings.loudnessNormalization) summaryParts.push('响度均衡');
   if (settings.playbackRate !== 1) summaryParts.push(formatRateLabel(settings.playbackRate));
+  if (boundary) summaryParts.push(boundary === 'track' ? '播完本首' : '播完队列');
   if (remainingMin !== null) {
     summaryParts.push(remainingMin > 0 ? `定时 ${remainingMin} 分` : '即将暂停');
   }
@@ -175,21 +201,17 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
         title={buttonTitle}
         aria-label="音效与工具"
         aria-expanded={open}
-        className="qianli-press-icon qianli-ripple relative w-7 h-7 lg:w-8 lg:h-8 rounded-full flex items-center justify-center acrylic-hover shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+        className="qianli-press-icon qianli-ripple relative w-[30px] h-[30px] lg:w-8 lg:h-8 rounded-full flex items-center justify-center acrylic-hover shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
         style={{
-          background: open
-            ? isDark
-              ? 'rgba(255, 255, 255, 0.14)'
-              : 'rgba(15, 23, 42, 0.08)'
-            : 'transparent',
-          color: open || hasActiveEffects ? 'var(--text-primary)' : 'var(--text-secondary)'
+          background: open ? 'var(--surface-2)' : 'transparent',
+          color: open || hasActiveEffects ? 'var(--am-accent-text)' : 'var(--text-secondary)'
         }}
       >
-        <SlidersHorizontal className="w-[14px] h-[14px]" strokeWidth={1.85} />
+        <DockEqIcon />
         {hasActiveEffects && (
           <span
-            className="w-1.5 h-1.5 rounded-full absolute top-1 right-1"
-            style={{ background: 'var(--settings-accent)' }}
+            className="w-[3.5px] h-[3.5px] rounded-full absolute bottom-[2.5px]"
+            style={{ background: 'var(--am-accent)' }}
             aria-hidden="true"
           />
         )}
@@ -201,11 +223,11 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
             data-state={popoverState}
             role="dialog"
             aria-label="音效与播放工具"
-            className="am-popover w-[356px] max-w-[calc(100vw-32px)] max-h-[min(460px,calc(100vh-116px))] overflow-y-auto thin-scroll rounded-2xl backdrop-blur-2xl"
+            className="am-popover am-glass-vibrancy w-[356px] max-w-[calc(100vw-32px)] max-h-[min(460px,calc(100vh-116px))] overflow-y-auto thin-scroll rounded-[16px]"
             style={{
               background: 'var(--modal-bg)',
               border: '1px solid var(--dock-border)',
-              boxShadow: 'var(--shadow-dock)'
+              boxShadow: 'var(--shadow-dock), inset 0 1px 0 var(--dock-specular)'
             }}
           >
             {/* 1. 10 段均衡器 */}
@@ -253,17 +275,20 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
                     aria-checked={settings.eqEnabled}
                     aria-label="开启 10 段均衡器"
                     onClick={() => updateSettings({ eqEnabled: !settings.eqEnabled })}
-                    className="qianli-press relative w-9 h-5 rounded-full shrink-0 flex items-center px-0.5 cursor-pointer transition-colors"
+                    className="qianli-press relative w-[36px] h-[20px] rounded-full shrink-0 flex items-center p-[2px] cursor-pointer transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                     style={{
-                      background: settings.eqEnabled ? 'var(--pill-active-bg)' : 'var(--surface-2)',
-                      border: '1px solid var(--border-subtle)'
+                      background: settings.eqEnabled ? 'var(--am-accent)' : 'var(--surface-2)',
+                      boxShadow: settings.eqEnabled
+                        ? 'inset 0 1px 1px rgba(0, 0, 0, 0.14)'
+                        : 'inset 0 0 0 1px var(--border-subtle)'
                     }}
                   >
                     <span
-                      className="block w-3.5 h-3.5 rounded-full shadow-sm transition-transform duration-200"
+                      className="qianli-switch-thumb block w-[16px] h-[16px] rounded-full"
                       style={{
-                        background: settings.eqEnabled ? 'var(--pill-active-text)' : 'var(--text-secondary)',
-                        transform: settings.eqEnabled ? 'translateX(15px)' : 'translateX(0)'
+                        background: '#ffffff',
+                        boxShadow: '0 1px 3px rgba(0, 0, 0, 0.28)',
+                        transform: settings.eqEnabled ? 'translateX(16px)' : 'translateX(0)'
                       }}
                     />
                   </button>
@@ -271,19 +296,23 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
               </div>
 
               {/* 6 档预设胶囊 */}
-              <div className="grid grid-cols-6 gap-1 mb-3">
+              <div
+                className="grid grid-cols-6 gap-0.5 p-[3px] rounded-[9px] mb-3"
+                style={{
+                  background: 'var(--surface-1)',
+                  border: '1px solid var(--divider)'
+                }}
+              >
                 {EQ_PRESETS.map((preset) => {
                   const active = settings.eqPreset === preset.id;
                   return (
                     <button
                       key={preset.id}
                       type="button"
+                      data-active={active ? 'true' : 'false'}
                       onClick={() => handleSelectPreset(preset.id)}
-                      className="qianli-press qianli-ripple h-6 rounded-lg text-[11px] font-medium cursor-pointer transition-colors"
-                      style={{
-                        background: active ? 'var(--pill-active-bg)' : 'var(--pill-bg)',
-                        color: active ? 'var(--pill-active-text)' : 'var(--text-secondary)'
-                      }}
+                      className="am-segmented-item qianli-press qianli-ripple h-6 rounded-[7px] text-[11px] font-medium cursor-pointer transition-colors"
+                      style={active ? undefined : { color: 'var(--text-secondary)' }}
                     >
                       {preset.label}
                     </button>
@@ -332,7 +361,7 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
                               bottom: `${barBottom}%`,
                               height: `${barHeight}%`,
                               background: settings.eqEnabled
-                                ? `linear-gradient(180deg, ${ambientColors[0]}, ${ambientColors[1]})`
+                                ? 'var(--am-accent)'
                                 : 'var(--text-muted)'
                             }}
                           />
@@ -382,19 +411,23 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
                   {formatRateLabel(settings.playbackRate)}
                 </span>
               </div>
-              <div className="grid grid-cols-6 gap-1">
+              <div
+                className="grid grid-cols-6 gap-0.5 p-[3px] rounded-[9px]"
+                style={{
+                  background: 'var(--surface-1)',
+                  border: '1px solid var(--divider)'
+                }}
+              >
                 {PLAYBACK_RATE_OPTIONS.map((rate) => {
                   const active = Math.abs(settings.playbackRate - rate) < 0.001;
                   return (
                     <button
                       key={rate}
                       type="button"
+                      data-active={active ? 'true' : 'false'}
                       onClick={() => updateSettings({ playbackRate: rate })}
-                      className="qianli-press qianli-ripple h-6 rounded-lg text-[11px] font-medium tabular-nums cursor-pointer"
-                      style={{
-                        background: active ? 'var(--pill-active-bg)' : 'var(--pill-bg)',
-                        color: active ? 'var(--pill-active-text)' : 'var(--text-secondary)'
-                      }}
+                      className="am-segmented-item qianli-press qianli-ripple h-6 rounded-[7px] text-[11px] font-medium tabular-nums cursor-pointer"
+                      style={active ? undefined : { color: 'var(--text-secondary)' }}
                     >
                       {formatRateLabel(rate)}
                     </button>
@@ -419,33 +452,63 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
                   }}
                 >
                   {remainingMin === null
-                    ? '未开启'
+                    ? boundary ? (boundary === 'track' ? '本首结束' : '队列结束') + (quit ? '后退出' : '后暂停') : '未开启'
                     : remainingMin > 0
                       ? `剩余 ${remainingMin} 分钟`
-                      : '即将暂停'}
+                      : quit ? '即将退出' : '即将暂停'}
                 </span>
               </div>
-              <div className="grid grid-cols-5 gap-1">
+              <div
+                className="grid grid-cols-5 gap-0.5 p-[3px] rounded-[9px]"
+                style={{
+                  background: 'var(--surface-1)',
+                  border: '1px solid var(--divider)'
+                }}
+              >
                 {SLEEP_TIMER_OPTIONS.map((opt) => {
                   const active =
                     opt.minutes === null
-                      ? sleepTimerEndAt === null
+                      ? sleepTimerEndAt === null && !boundary
                       : sleepTimerEndAt !== null && sleepTimerDurationMin === opt.minutes;
                   return (
                     <button
                       key={opt.label}
                       type="button"
-                      onClick={() => setSleepTimer(opt.minutes)}
-                      className="qianli-press qianli-ripple h-6 rounded-lg text-[11px] font-medium cursor-pointer"
-                      style={{
-                        background: active ? 'var(--pill-active-bg)' : 'var(--pill-bg)',
-                        color: active ? 'var(--pill-active-text)' : 'var(--text-secondary)'
-                      }}
+                      data-active={active ? 'true' : 'false'}
+                      onClick={() => setSleepTimer(opt.minutes, opt.minutes ? quit : false, fade)}
+                      className="am-segmented-item qianli-press qianli-ripple h-6 rounded-[7px] text-[11px] font-medium cursor-pointer"
+                      style={active ? undefined : { color: 'var(--text-secondary)' }}
                     >
                       {opt.label}
                     </button>
                   );
                 })}
+              </div>
+              <div className="flex gap-2 text-xs">
+                {(['track','queue'] as const).map(mode => (
+                  <button key={mode} type="button" className="flex-1 h-7 rounded-lg am-segmented-item acrylic-hover"
+                    data-active={boundary === mode} onClick={() => setSleepTimer(mode, quit, fade)}>
+                    {mode === 'track' ? '播完本首' : '播完队列'}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-2 text-xs">
+                <input type="time" aria-label="结束时间" value={time} onChange={e => setTime(e.target.value)}
+                  className="flex-1 bg-[var(--surface-1)] rounded-lg px-2 h-7"/>
+                <button type="button" disabled={!time} className="px-2 h-7 rounded-lg acrylic-hover disabled:opacity-50"
+                  onClick={() => {
+                    const [hour, minute] = time.split(':').map(Number);
+                    const target = new Date();
+                    target.setHours(hour, minute, 0, 0);
+                    if (+target <= Date.now()) target.setDate(target.getDate()+1);
+                    setSleepTimer((+target-Date.now())/60000, quit, fade);
+                  }}>设为结束时间</button>
+              </div>
+              <div className="flex items-center justify-between text-[11px]">
+                <label className="flex items-center gap-1"><input type="checkbox" checked={fade} disabled={!!boundary}
+                  onChange={e => setSleepTimer(sleepTimerEndAt ? (sleepTimerEndAt-Date.now())/60000 : null, quit, e.target.checked)}/>倒计时最后 15 秒淡出</label>
+                <label className="flex items-center gap-1"><input type="checkbox" checked={quit}
+                  onChange={e => setSleepTimer(boundary ?? (sleepTimerEndAt ? (sleepTimerEndAt-Date.now())/60000 : null), e.target.checked, fade)}/>结束后退出浅璃</label>
               </div>
             </div>
 
@@ -471,21 +534,22 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
                   onClick={() =>
                     updateSettings({ loudnessNormalization: !settings.loudnessNormalization })
                   }
-                  className="qianli-press relative w-9 h-5 rounded-full shrink-0 flex items-center px-0.5 cursor-pointer transition-colors"
+                  className="qianli-press relative w-[36px] h-[20px] rounded-full shrink-0 flex items-center p-[2px] cursor-pointer transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                   style={{
                     background: settings.loudnessNormalization
-                      ? 'var(--pill-active-bg)'
+                      ? 'var(--am-accent)'
                       : 'var(--surface-2)',
-                    border: '1px solid var(--border-subtle)'
+                    boxShadow: settings.loudnessNormalization
+                      ? 'inset 0 1px 1px rgba(0, 0, 0, 0.14)'
+                      : 'inset 0 0 0 1px var(--border-subtle)'
                   }}
                 >
                   <span
-                    className="block w-3.5 h-3.5 rounded-full shadow-sm transition-transform duration-200"
+                    className="qianli-switch-thumb block w-[16px] h-[16px] rounded-full"
                     style={{
-                      background: settings.loudnessNormalization
-                        ? 'var(--pill-active-text)'
-                        : 'var(--text-secondary)',
-                      transform: settings.loudnessNormalization ? 'translateX(15px)' : 'translateX(0)'
+                      background: '#ffffff',
+                      boxShadow: '0 1px 3px rgba(0, 0, 0, 0.28)',
+                      transform: settings.loudnessNormalization ? 'translateX(16px)' : 'translateX(0)'
                     }}
                   />
                 </button>

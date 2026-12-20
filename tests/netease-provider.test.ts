@@ -384,6 +384,36 @@ describe('NeteaseProvider', () => {
       await expect(provider.pollQrLogin('k1')).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
     });
 
+    it('删除前的详情迟到，不会覆盖新一轮分页的 ID 快照', async () => {
+      const provider = new NeteaseProvider(createCredentialStore('MUSIC_U=valid'));
+      const detail = (ids: number[]) => ({ body: { playlist: { trackIds: ids.map(id => ({ id })) } } });
+      let release!: () => void;
+      ncmMocks.playlist_detail.mockReturnValueOnce(new Promise(resolve => {
+        release = () => resolve(detail([1, 2, 3]));
+      })).mockResolvedValueOnce(detail([2, 3]));
+      ncmMocks.song_detail.mockResolvedValue({ body: { songs: [] } });
+      ncmMocks.playlist_tracks.mockResolvedValueOnce({ body: { code: 200 } });
+      const oldPage = provider.getPlaylistTracks('10', 1, 0);
+      await provider.removeTrackFromPlaylist('10', '1');
+      await provider.getPlaylistTracks('10', 1, 0);
+      release();
+      await oldPage;
+      await provider.getPlaylistTracks('10', 1, 1);
+      expect(ncmMocks.song_detail).toHaveBeenLastCalledWith(expect.objectContaining({ ids: '3' }));
+    });
+
+    it('同一轮分页复用歌单 ID，重新打开时刷新', async () => {
+      const provider = new NeteaseProvider(createCredentialStore());
+      ncmMocks.playlist_detail.mockResolvedValue({ body: { playlist: { trackIds: [{ id: 11 }, { id: 12 }] } } });
+      ncmMocks.song_detail.mockResolvedValue({ body: { songs: [] } });
+      await provider.getPlaylistTracks('10', 1, 0);
+      await provider.getPlaylistTracks('10', 1, 1);
+      expect(ncmMocks.playlist_detail).toHaveBeenCalledTimes(1);
+      expect(ncmMocks.song_detail).toHaveBeenLastCalledWith(expect.objectContaining({ ids: '12' }));
+      await provider.getPlaylistTracks('10', 1, 0);
+      expect(ncmMocks.playlist_detail).toHaveBeenCalledTimes(2);
+    });
+
     it('识别 playlist_tracks 双层包装的 301、支持游客匿名 MUSIC_A、空歌单安全与 ProviderRegistry 非法 ID 防护', async () => {
       const provider = new NeteaseProvider(createCredentialStore('MUSIC_U=tok'));
       ncmMocks.playlist_tracks.mockResolvedValueOnce({
@@ -682,6 +712,26 @@ describe('NeteaseProvider', () => {
       });
     });
 
+
+    it('退出后迟到的 301 不再触发账号过期通知', async () => {
+      const provider = new NeteaseProvider(createCredentialStore());
+      ncmMocks.user_playlist.mockResolvedValueOnce({ status: 200, body: { code: 301 } });
+      ncmMocks.user_account.mockResolvedValueOnce({ status: 200, body: { code: 200, profile: { userId: 123 } } });
+      await provider.getAuthStatus();
+      const pending = provider.getUserPlaylists();
+      await provider.logout();
+      await expect(pending).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+    });
+
+    it('失效后的首页重试使用公开推荐', async () => {
+      const provider = new NeteaseProvider(createCredentialStore());
+      ncmMocks.recommend_songs.mockResolvedValueOnce({ status: 200, body: { code: 301 } });
+      await expect(provider.getHomeDiscover()).rejects.toMatchObject({ code: 'AUTH_EXPIRED' });
+      await expect(provider.getHomeDiscover()).resolves.toMatchObject({ dailyIsPersonalized: false });
+      expect(ncmMocks.recommend_songs).toHaveBeenCalledTimes(1);
+      ncmMocks.recommend_songs.mockReset();
+    });
+
     it('通过 vip_info 准确识别黑胶 SVIP，过期或无 redplus 时回退 VIP', async () => {
       const now = 2_000_000_000_000;
       expect(
@@ -911,6 +961,22 @@ describe('NeteaseProvider', () => {
   });
 
   describe('artist, album, toplist, personal FM, cloud, recent & scrobble', () => {
+    it('歌手详情的 301 等待专辑时切换账号，聚合结果不会令新账号过期', async () => {
+      const provider = new NeteaseProvider(createCredentialStore('MUSIC_U=old'));
+      let finish!: () => void;
+      ncmMocks.artist_detail.mockResolvedValueOnce({ body: { code: 301 } });
+      ncmMocks.artist_top_song.mockResolvedValueOnce({ body: { songs: [] } });
+      ncmMocks.artist_album.mockReturnValueOnce(new Promise(resolve => {
+        finish = () => resolve({ body: { hotAlbums: [] } });
+      }));
+      const pending = provider.getArtistDetail('6452');
+      await Promise.resolve();
+      ncmMocks.user_account.mockResolvedValueOnce({ body: { profile: { userId: 42 } } });
+      await provider.setManualCookie('MUSIC_U=new');
+      finish();
+      await expect(pending).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+    });
+
     it('getArtistDetail 并行请求详情/热门50首/专辑并在 artist_detail 失败时兜底 artists', async () => {
       const provider = new NeteaseProvider(createCredentialStore(''));
       ncmMocks.artist_detail.mockResolvedValueOnce({
@@ -1041,6 +1107,14 @@ describe('NeteaseProvider', () => {
       const fallback = await provider.getToplists();
       expect(fallback[0].playlist.name).toBe('热歌榜');
       expect(fallback[0].previewTracks).toEqual([]);
+    });
+
+    it('云盘偏移和剩余页数使用原始记录数，过滤无效歌曲不截断下一页', async () => {
+      ncmMocks.user_cloud.mockResolvedValueOnce({ body: { data: [null, {}], count: 5 } });
+      const provider = new NeteaseProvider(createCredentialStore());
+      await expect(provider.getUserCloud(2, 2)).resolves.toMatchObject({
+        nextOffset: 4, tracks: [], hasMore: true
+      });
     });
 
     it('getPersonalFm / trashPersonalFm / getUserCloud / getRecentPlayed 校验登录态并映射数据', async () => {
@@ -1186,6 +1260,20 @@ describe('NeteaseProvider', () => {
       expect(fromEmpty).toEqual([{ timeMs: 4000, text: '空结果回退' }]);
     });
 
+    it.each(['', 'MUSIC_U=old'])('切换账号后旧歌词请求的 301 不会注销新账号 (%s)', async (cookie) => {
+      const provider = new NeteaseProvider(createCredentialStore(cookie));
+      let finish!: () => void;
+      ncmMocks.lyric_new.mockReturnValueOnce(new Promise((resolve) => {
+        finish = () => resolve({ body: { code: 301 } });
+      }));
+      const pending = provider.getLyrics('888');
+      ncmMocks.user_account.mockResolvedValueOnce({ body: { profile: { userId: 42 } } });
+      await provider.setManualCookie('MUSIC_U=new');
+      finish();
+      await expect(pending).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+      expect(ncmMocks.lyric).not.toHaveBeenCalled();
+    });
+
     it('lyric_new 返回 AUTH_EXPIRED 或 RATE_LIMITED 时直接上抛，不吞掉也不回退 lyric', async () => {
       const provider = new NeteaseProvider(createCredentialStore('MUSIC_U=expired'));
 
@@ -1203,6 +1291,43 @@ describe('NeteaseProvider', () => {
         code: 'RATE_LIMITED',
         provider: 'netease'
       });
+      expect(ncmMocks.lyric).not.toHaveBeenCalled();
+    });
+
+    it('支持歌词 LRU 缓存命中、并发请求去重、nolyric 短路及未登录跳过匿名握手', async () => {
+      const provider = new NeteaseProvider(createCredentialStore(''));
+
+      // 并发请求同一首曲目仅发起一次上游调用，且未登录时跳过 register_anonimous
+      let resolveSlow!: (v: unknown) => void;
+      ncmMocks.lyric_new.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveSlow = resolve;
+        })
+      );
+      const p1 = provider.getLyrics('301');
+      const p2 = provider.getLyrics('301');
+      resolveSlow({
+        status: 200,
+        body: { code: 200, lrc: { lyric: '[00:01.00]缓存歌词' } }
+      });
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect(r1).toEqual([{ timeMs: 1000, text: '缓存歌词' }]);
+      expect(r2).toEqual(r1);
+      expect(ncmMocks.lyric_new).toHaveBeenCalledTimes(1);
+      expect(ncmMocks.register_anonimous).not.toHaveBeenCalled();
+
+      // 再次请求命中缓存，不再请求上游
+      const r3 = await provider.getLyrics('301');
+      expect(r3).toEqual(r1);
+      expect(ncmMocks.lyric_new).toHaveBeenCalledTimes(1);
+
+      // lyric_new 明确返回 nolyric=true 时立即短路，不发起第二次 lyric 回退请求
+      ncmMocks.lyric_new.mockResolvedValueOnce({
+        status: 200,
+        body: { code: 200, nolyric: true, lrc: { lyric: '' } }
+      });
+      const inst = await provider.getLyrics('302');
+      expect(inst).toEqual([]);
       expect(ncmMocks.lyric).not.toHaveBeenCalled();
     });
   });

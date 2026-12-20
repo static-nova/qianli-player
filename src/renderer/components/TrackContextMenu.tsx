@@ -360,13 +360,13 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
         role="menu"
         aria-label={`收藏 ${track.title} 到歌单`}
         onContextMenu={(e) => e.preventDefault()}
-        className="fixed z-[60] w-[236px] rounded-2xl overflow-hidden backdrop-blur-2xl animate-fade-soft"
+        className="fixed z-[60] w-[236px] rounded-[13px] overflow-hidden am-glass-vibrancy animate-fade-soft"
         style={{
           left: position.left,
           top: position.top,
           background: 'var(--modal-bg)',
           border: '1px solid var(--dock-border)',
-          boxShadow: 'var(--shadow-dock)'
+          boxShadow: 'var(--shadow-dock), inset 0 1px 0 var(--dock-specular)'
         }}
       >
         <div
@@ -398,13 +398,13 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
       role="menu"
       aria-label={`${track.title} 操作菜单`}
       onContextMenu={(e) => e.preventDefault()}
-      className="fixed z-[60] w-[212px] rounded-2xl p-1.5 backdrop-blur-2xl animate-fade-soft"
+      className="fixed z-[60] w-[214px] rounded-[13px] p-1.5 am-glass-vibrancy animate-fade-soft"
       style={{
         left: position.left,
         top: position.top,
         background: 'var(--modal-bg)',
         border: '1px solid var(--dock-border)',
-        boxShadow: 'var(--shadow-dock)'
+        boxShadow: 'var(--shadow-dock), inset 0 1px 0 var(--dock-specular)'
       }}
     >
       {/* 曲目标题摘要 */}
@@ -473,7 +473,7 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
                 >
                   <Heart
                     className={`w-3.5 h-3.5 shrink-0 ${isLiked ? 'fill-current' : ''}`}
-                    style={{ color: isLiked ? 'var(--badge-netease-text)' : 'var(--text-secondary)' }}
+                    style={{ color: isLiked ? 'var(--heart-red)' : 'var(--text-secondary)' }}
                   />
                   <span>{isLiked ? '取消喜欢' : '喜欢'}</span>
                 </button>
@@ -505,13 +505,13 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
                       aria-label="选择目标歌单"
                       onMouseEnter={openSubmenu}
                       onMouseLeave={scheduleCloseSubmenu}
-                      className={`absolute w-[228px] rounded-2xl overflow-hidden backdrop-blur-2xl animate-fade-soft ${
+                      className={`absolute w-[228px] rounded-[13px] overflow-hidden am-glass-vibrancy animate-fade-soft ${
                         submenuFlipUp ? 'bottom-0' : 'top-0'
                       } ${submenuFlipLeft ? 'right-full mr-1.5' : 'left-full ml-1.5'}`}
                       style={{
                         background: 'var(--modal-bg)',
                         border: '1px solid var(--dock-border)',
-                        boxShadow: 'var(--shadow-dock)'
+                        boxShadow: 'var(--shadow-dock), inset 0 1px 0 var(--dock-specular)'
                       }}
                     >
                       {renderPlaylistList()}

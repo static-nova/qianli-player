@@ -1,4 +1,5 @@
 import { sanitizeEqBands, sanitizeEqPreset, sanitizePlaybackRate } from './audio-eq';
+import { isWindowMaterial } from './types';
 import type {
   AppSettings,
   CloseAction,
@@ -15,6 +16,12 @@ export const DESKTOP_LYRICS_FONT_SIZE_MIN = 18;
 export const DESKTOP_LYRICS_FONT_SIZE_MAX = 48;
 export const DESKTOP_LYRICS_OPACITY_MIN = 0.35;
 export const DESKTOP_LYRICS_OPACITY_MAX = 1;
+export const DESKTOP_LYRICS_DEFAULT_WIDTH = 560;
+export const DESKTOP_LYRICS_DEFAULT_HEIGHT = 86;
+export const DESKTOP_LYRICS_MIN_WIDTH = 280;
+export const DESKTOP_LYRICS_MIN_HEIGHT = 58;
+export const DESKTOP_LYRICS_MAX_WIDTH = 1040;
+export const DESKTOP_LYRICS_MAX_HEIGHT = 180;
 export const AUDIO_CACHE_MAX_MB_MIN = 0;
 export const AUDIO_CACHE_MAX_MB_MAX = 4096;
 
@@ -51,7 +58,6 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 };
 
 const VALID_THEME_PREFS = new Set<ThemePreference>(['dark', 'light', 'system']);
-const VALID_WINDOW_MATERIALS = new Set<WindowMaterial>(['acrylic', 'mica', 'tabbed', 'solid']);
 const VALID_CLOSE_ACTIONS = new Set<CloseAction>(['tray', 'quit']);
 const VALID_LYRIC_FONT_SIZES = new Set<LyricFontSize>(['sm', 'md', 'lg']);
 const VALID_LYRIC_ALIGNS = new Set<LyricAlign>(['left', 'center']);
@@ -64,9 +70,11 @@ export function sanitizeThemePreference(raw: unknown, fallback: ThemeMode = 'dar
 }
 
 export function sanitizeWindowMaterial(raw: unknown): WindowMaterial {
-  return typeof raw === 'string' && VALID_WINDOW_MATERIALS.has(raw as WindowMaterial)
-    ? (raw as WindowMaterial)
-    : DEFAULT_APP_SETTINGS.windowMaterial;
+  // 兼容旧版播放状态和设置备份，保留原来关闭透明合成的偏好。
+  if (raw === 'mica') return 'aurora';
+  if (raw === 'tabbed') return 'sunset';
+  if (raw === 'solid') return 'satin';
+  return isWindowMaterial(raw) ? raw : DEFAULT_APP_SETTINGS.windowMaterial;
 }
 
 export function sanitizeCloseAction(raw: unknown): CloseAction {
@@ -128,11 +136,21 @@ export function sanitizeDesktopLyricsBounds(raw: unknown): DesktopLyricsBounds |
     return undefined;
   }
   if (width <= 0 || height <= 0) return undefined;
+  // 丢弃旧版本异常膨胀落盘的超大尺寸（如全屏或半屏），自动回退为紧凑默认尺寸与位置
+  if (width > DESKTOP_LYRICS_MAX_WIDTH * 1.15 || height > DESKTOP_LYRICS_MAX_HEIGHT * 1.35) {
+    return undefined;
+  }
   return {
     x: Math.max(-32_768, Math.min(32_768, Math.round(x))),
     y: Math.max(-32_768, Math.min(32_768, Math.round(y))),
-    width: Math.max(360, Math.min(4096, Math.round(width))),
-    height: Math.max(76, Math.min(1080, Math.round(height)))
+    width: Math.max(
+      DESKTOP_LYRICS_MIN_WIDTH,
+      Math.min(DESKTOP_LYRICS_MAX_WIDTH, Math.round(width))
+    ),
+    height: Math.max(
+      DESKTOP_LYRICS_MIN_HEIGHT,
+      Math.min(DESKTOP_LYRICS_MAX_HEIGHT, Math.round(height))
+    )
   };
 }
 

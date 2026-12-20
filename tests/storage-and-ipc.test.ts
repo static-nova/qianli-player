@@ -138,7 +138,18 @@ vi.mock('electron', () => ({
 import { CredentialStore } from '@main/storage/credential-store';
 import { sanitizePersistedState, sanitizeThemeMode, StateStore } from '@main/storage/state-store';
 import { DEFAULT_APP_SETTINGS, sanitizeAppSettings } from '@shared/settings';
-import { isAllowedAppNavigation, normalizeSafeExternalUrl } from '@main/window/main-window';
+import {
+  applyWindowMaterial,
+  isAllowedAppNavigation,
+  normalizeSafeExternalUrl
+} from '@main/window/main-window';
+import {
+  installWin32BackdropGuard,
+  isNcActivateWParamActive,
+  keepWin32BackdropActive,
+  readNativeWindowHandle,
+  WM_NCACTIVATE
+} from '@main/window/win32-backdrop-guard';
 import { createProdCspPlugin, PROD_META_CSP } from '../electron.vite.config';
 import {
   assertAuthorizedSender,
@@ -302,6 +313,21 @@ describe('StateStore & Sanitization', () => {
     expect(sanitizePersistedState([])).toBeNull();
   });
 
+  it('完整保存大队列和随机顺序，拒绝重复索引', () => {
+    const store = new StateStore(tmpDir);
+    const queue = Array.from({ length: 1234 }, (_, i) => ({
+      provider: 'netease' as const, uid: 'netease:'+i, id: String(i), title:'长歌名'.repeat(60),
+      artists:['测试'], album:'', coverUrl:'', durationMs:1000, playable:true
+    }));
+    const shuffleOrder = queue.map((_, i) => queue.length - 1 - i);
+    expect(store.save({ queue, shuffleOrder, currentIndex: 999, playMode:'shuffle', volume:0.5, theme:'dark' })).toBe(true);
+    const restored = new StateStore(tmpDir).load();
+    expect(restored?.queue).toHaveLength(1234);
+    expect(restored?.currentIndex).toBe(999);
+    expect(restored?.shuffleOrder).toEqual(shuffleOrder);
+    expect(sanitizePersistedState({queue, shuffleOrder: shuffleOrder.fill(0)})?.shuffleOrder).toBeUndefined();
+  });
+
   it('saves atomically and backs up corrupted player-state.json to .corrupt', () => {
     const store = new StateStore(tmpDir);
     const saved = store.save({
@@ -354,7 +380,7 @@ describe('StateStore & Sanitization', () => {
     expect(cleanSettings).toEqual({
       ...DEFAULT_APP_SETTINGS,
       themePreference: 'light',
-      windowMaterial: 'mica',
+      windowMaterial: 'aurora',
       closeAction: 'quit',
       lyricFontSize: 'lg',
       lyricAlign: 'center',
@@ -425,7 +451,7 @@ describe('StateStore & Sanitization', () => {
     });
     expect(cleaned?.resumeTimeMs).toBe(86_400_000);
     expect(cleaned?.settings?.themePreference).toBe('system');
-    expect(cleaned?.settings?.windowMaterial).toBe('solid');
+    expect(cleaned?.settings?.windowMaterial).toBe('satin');
     expect(cleaned?.settings?.ambientGlow).toBe(false);
   });
 
@@ -696,7 +722,7 @@ describe('IPC Validation & registerIpcHandlers', () => {
     electronMock.setShouldUseDarkColors(false);
     const goodSysRes = (await applySysHandler(validEvent, {
       themePreference: 'system',
-      windowMaterial: 'mica',
+      windowMaterial: 'sunset',
       closeAction: 'quit',
       launchAtLogin: true,
       startMinimizedToTray: true,
@@ -1236,8 +1262,10 @@ describe('IPC Validation & registerIpcHandlers', () => {
       'https://m7.music.126.net/full.mp3',
       undefined,
       undefined,
-      { cacheKey: 'netease:186016:lossless' }
+      { cacheKey: 'v2:netease:186016:lossless' }
     );
+
+    resolveRawStream.mockResolvedValueOnce({ url: 'https://example.com/a.mp3', bitrate: 128000 });
 
     await streamH(validEvent, 'netease', '186017', 'exhigh');
     expect(registerStream).toHaveBeenNthCalledWith(
@@ -1247,7 +1275,10 @@ describe('IPC Validation & registerIpcHandlers', () => {
       undefined,
       undefined
     );
+    await streamH(validEvent, 'netease', '186018', 'lossless');
+    expect(registerStream.mock.calls[2][3]).toBeUndefined();
   });
+
 
   it('validates Task 8 playlist CRUD IPC channels (sender auth, numeric IDs, 1..80 name, booleans)', async () => {
     const mockWebContents = { send: vi.fn() };
@@ -1404,7 +1435,7 @@ describe('IPC Validation & registerIpcHandlers', () => {
         resolveRawStream: vi.fn(),
         getLyrics: vi.fn()
       } as never,
-      audioProxy: { registerStream: vi.fn(), registerLocalFile } as never,
+      audioProxy: { registerStream: vi.fn(), registerLocalFile, getPort: () => 45678 } as never,
       localLibrary: mockLocalLibrary as never,
       stateStore: new StateStore(tmpDir),
       allowedUrlCheck: (url) => url.startsWith('http://localhost:5173/')
@@ -1418,6 +1449,17 @@ describe('IPC Validation & registerIpcHandlers', () => {
       sender: mockWebContents,
       senderFrame: { url: 'https://evil.example/' }
     };
+
+    const save = electronMock.invokeHandlers.get(IPC_CHANNELS.STATE_SAVE)!;
+    const load = electronMock.invokeHandlers.get(IPC_CHANNELS.STATE_LOAD)!;
+    const local = sampleSnapshot.tracks[0];
+    await save(validEvent, {
+      queue: [{ ...local, coverUrl: 'http://127.0.0.1:33333/cover/' + 'a'.repeat(32) }],
+      currentIndex: 0, volume: 1, theme: 'dark', playMode: 'list'
+    });
+    expect(await load(validEvent)).toMatchObject({
+      data: { queue: [{ coverUrl: 'http://127.0.0.1:45678/cover/' + local.id }] }
+    });
 
     const getLibH = electronMock.invokeHandlers.get(IPC_CHANNELS.LOCAL_GET_LIBRARY)!;
     const pickH = electronMock.invokeHandlers.get(IPC_CHANNELS.LOCAL_PICK_FOLDER)!;
@@ -1584,5 +1626,165 @@ describe('Production Build CSP Meta Injection', () => {
     expect(PROD_META_CSP).toContain("object-src 'none'");
     expect(PROD_META_CSP).toContain("base-uri 'none'");
     expect(PROD_META_CSP).not.toContain('frame-ancestors');
+  });
+});
+
+describe('Window materials', () => {
+  it('preserves acrylic, migrates old preferences and validates live changes separately', () => {
+    expect(DEFAULT_APP_SETTINGS.windowMaterial).toBe('acrylic');
+    for (const [saved, expected] of [
+      ['acrylic', 'acrylic'], ['mica', 'aurora'], ['tabbed', 'sunset'], ['solid', 'satin'],
+      ['unknown', 'acrylic']
+    ]) {
+      expect(sanitizeAppSettings({ windowMaterial: saved }).windowMaterial).toBe(expected);
+      const payload = { ...DEFAULT_APP_SETTINGS, windowMaterial: expected };
+      expect(sanitizeAppSettings(payload).windowMaterial).toBe(expected);
+      expect(assertSystemSettingsPayload(payload).windowMaterial).toBe(expected);
+    }
+    expect(() => assertSystemSettingsPayload({ ...DEFAULT_APP_SETTINGS, windowMaterial: 'unknown' }))
+      .toThrow(ProviderError);
+  });
+
+  it('skips redundant setBackgroundMaterial calls for unchanged transparent material unless forced', () => {
+    const setBackgroundMaterial = vi.fn();
+    const setBackgroundColor = vi.fn();
+    const fakeWin = {
+      setBackgroundMaterial,
+      setBackgroundColor
+    } as unknown as Parameters<typeof applyWindowMaterial>[0];
+
+    applyWindowMaterial(fakeWin, 'acrylic', 'dark');
+    if (process.platform === 'win32') {
+      expect(setBackgroundMaterial).toHaveBeenCalledTimes(1);
+      expect(setBackgroundMaterial).toHaveBeenLastCalledWith('acrylic');
+      expect(setBackgroundColor).toHaveBeenCalledTimes(1);
+
+      // 重复下发同一透明材质时应跳过，避免 Win11 DWM 亚克力材质丢失/闪退
+      applyWindowMaterial(fakeWin, 'acrylic', 'dark');
+      expect(setBackgroundMaterial).toHaveBeenCalledTimes(1);
+      expect(setBackgroundColor).toHaveBeenCalledTimes(1);
+
+      // force: true（如从最小化/托盘恢复）仍应强制重挂材质
+      applyWindowMaterial(fakeWin, 'acrylic', 'dark', { force: true });
+      expect(setBackgroundMaterial).toHaveBeenCalledTimes(2);
+
+      // 同一原生底层上的两种叠色不应重置 DWM。
+      applyWindowMaterial(fakeWin, 'aurora', 'dark');
+      applyWindowMaterial(fakeWin, 'sunset', 'dark');
+      expect(setBackgroundMaterial).toHaveBeenCalledTimes(2);
+
+      applyWindowMaterial(fakeWin, 'satin', 'dark');
+      expect(setBackgroundMaterial).toHaveBeenLastCalledWith('none');
+      expect(setBackgroundColor).toHaveBeenLastCalledWith('#0f1117');
+      applyWindowMaterial(fakeWin, 'aurora', 'light');
+      expect(setBackgroundMaterial).toHaveBeenLastCalledWith('acrylic');
+      expect(setBackgroundColor).toHaveBeenLastCalledWith('#00000000');
+    } else {
+      expect(setBackgroundColor).toHaveBeenCalled();
+    }
+  });
+});
+
+describe('Win32 DWM Backdrop Guard', () => {
+  it('parses 32-bit/64-bit HWND buffers and WM_NCACTIVATE wParam flags safely', () => {
+    const buf64 = Buffer.alloc(8);
+    buf64.writeBigUInt64LE(0x0000000123456789n, 0);
+    expect(readNativeWindowHandle(buf64)).toBe(0x0000000123456789n);
+
+    const buf32 = Buffer.alloc(4);
+    buf32.writeUInt32LE(0x001a2b3c, 0);
+    expect(readNativeWindowHandle(buf32)).toBe(0x001a2b3cn);
+
+    expect(readNativeWindowHandle(Buffer.alloc(8))).toBeNull();
+    expect(readNativeWindowHandle(Buffer.alloc(2))).toBeNull();
+
+    const activeParam = Buffer.alloc(8);
+    activeParam.writeUInt16LE(1, 0);
+    const inactiveParam = Buffer.alloc(8);
+    inactiveParam.writeUInt16LE(0, 0);
+    expect(isNcActivateWParamActive(activeParam)).toBe(true);
+    expect(isNcActivateWParamActive(inactiveParam)).toBe(false);
+  });
+
+  it('posts WM_NCACTIVATE(TRUE) only on deactivation when translucent material is active and window is visible', () => {
+    const hwndBuf = Buffer.alloc(8);
+    hwndBuf.writeBigUInt64LE(0x0000000000778899n, 0);
+
+    let visible = true;
+    let minimized = false;
+    let destroyed = false;
+    let keepActive = true;
+
+    const hookWindowMessage = vi.fn(
+      (_msg: number, _cb: (wParam: Buffer, lParam: Buffer) => void) => {}
+    );
+    const unhookWindowMessage = vi.fn();
+    const isWindowMessageHooked = vi.fn(() => true);
+    const postNcActivate = vi.fn(() => true);
+
+    const fakeWin = {
+      isDestroyed: () => destroyed,
+      isVisible: () => visible,
+      isMinimized: () => minimized,
+      getNativeWindowHandle: () => hwndBuf,
+      hookWindowMessage,
+      unhookWindowMessage,
+      isWindowMessageHooked
+    };
+
+    const dispose = installWin32BackdropGuard(fakeWin, () => keepActive, {
+      platform: 'win32',
+      postNcActivate
+    });
+
+    expect(hookWindowMessage).toHaveBeenCalledTimes(1);
+    expect(hookWindowMessage).toHaveBeenCalledWith(WM_NCACTIVATE, expect.any(Function));
+    const hookedCb = hookWindowMessage.mock.calls[0]?.[1];
+    expect(hookedCb).toBeTypeOf('function');
+
+    const inactiveWParam = Buffer.alloc(8);
+    const activeWParam = Buffer.alloc(8);
+    activeWParam.writeUInt16LE(1, 0);
+    const zeroLParam = Buffer.alloc(8);
+
+    // 激活态消息不应触发补发，避免自激循环
+    hookedCb?.(activeWParam, zeroLParam);
+    expect(postNcActivate).not.toHaveBeenCalled();
+
+    // 失焦消息 + 透明材质 + 可见未最小化 => 立即补发 WM_NCACTIVATE(TRUE)
+    hookedCb?.(inactiveWParam, zeroLParam);
+    expect(postNcActivate).toHaveBeenCalledTimes(1);
+    expect(postNcActivate).toHaveBeenLastCalledWith(0x0000000000778899n);
+
+    // solid 纯色材质下不应补发
+    keepActive = false;
+    hookedCb?.(inactiveWParam, zeroLParam);
+    expect(postNcActivate).toHaveBeenCalledTimes(1);
+
+    // 隐藏或最小化态不应补发
+    keepActive = true;
+    visible = false;
+    hookedCb?.(inactiveWParam, zeroLParam);
+    expect(postNcActivate).toHaveBeenCalledTimes(1);
+
+    visible = true;
+    minimized = true;
+    hookedCb?.(inactiveWParam, zeroLParam);
+    expect(postNcActivate).toHaveBeenCalledTimes(1);
+
+    // 直接调用 keepWin32BackdropActive 也遵守可见与非最小化守卫
+    expect(keepWin32BackdropActive(fakeWin, { platform: 'win32', postNcActivate })).toBe(false);
+    minimized = false;
+    expect(keepWin32BackdropActive(fakeWin, { platform: 'win32', postNcActivate })).toBe(true);
+    expect(postNcActivate).toHaveBeenCalledTimes(2);
+
+    // dispose 后解绑钩子且不再响应
+    dispose();
+    expect(unhookWindowMessage).toHaveBeenCalledWith(WM_NCACTIVATE);
+    hookedCb?.(inactiveWParam, zeroLParam);
+    expect(postNcActivate).toHaveBeenCalledTimes(2);
+
+    destroyed = true;
+    expect(keepWin32BackdropActive(fakeWin, { platform: 'win32', postNcActivate })).toBe(false);
   });
 });

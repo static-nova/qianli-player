@@ -31,14 +31,31 @@ import {
   insertTrackNext,
   recordPlaybackFailure,
   reorderQueue,
-  slicePersistedQueue,
   type NextIndexReason
 } from './queue-logic';
 import { useAuthStore } from './auth-store';
 import { useLibraryStore } from './library-store';
 import { useUiStore } from './ui-store';
 
+export type LyricsLoadStatus = 'idle' | 'loading' | 'ready' | 'error';
+
+import { restoredLocalCoverUrl } from '@shared/local-cover';
+
+export interface QueueSnapshot {
+  queue: UnifiedTrack[];
+  currentIndex: number;
+  currentTimeMs: number;
+  playMode: PlayMode;
+  shuffleOrder: number[];
+}
+
+export function queueSnapshot({queue, currentIndex, currentTimeMs, playMode, shuffleOrder}: QueueSnapshot): QueueSnapshot {
+  return {queue, currentIndex, currentTimeMs, playMode, shuffleOrder};
+}
+
 interface PlayerStore {
+  previousQueue: QueueSnapshot | null;
+  restoreQueue(snapshot: QueueSnapshot): void;
   queue: UnifiedTrack[];
   currentIndex: number;
   isFmQueue: boolean;
@@ -58,6 +75,8 @@ interface PlayerStore {
   previewStartMs: number;
   previewEndMs: number;
   lyrics: LyricLine[];
+  lyricsStatus: LyricsLoadStatus;
+  lyricsTrackUid: string | null;
   consecutiveFailures: number;
   shuffleOrder: number[];
   playHistory: string[];
@@ -71,8 +90,10 @@ interface PlayerStore {
     options?: { isFmQueue?: boolean; skipFmReplenish?: boolean }
   ): Promise<void>;
   playIndex(index: number): Promise<void>;
+  ensureCurrentTrackLyrics(): void;
   addToQueue(track: UnifiedTrack): void;
   appendFmTracks(tracks: UnifiedTrack[]): number;
+  appendQueuePage(tracks: UnifiedTrack[]): number;
   setFmQueueMode(active: boolean): void;
   playNextInQueue(track: UnifiedTrack): void;
   reorderQueueItem(fromIndex: number, toIndex: number): void;
@@ -85,12 +106,20 @@ interface PlayerStore {
   setVolume(volume: number): void;
   setAudioQuality(quality: AudioQuality): Promise<void>;
   cyclePlayMode(): void;
-  setSleepTimer(minutes: number | null): void;
+  sleepBoundary: 'track' | 'queue' | null;
+  sleepQuit: boolean;
+  sleepFade: boolean;
+  setSleepTimer(minutes: number | 'track' | 'queue' | null, quit?: boolean, fade?: boolean): void;
   flushPersist(): void;
 }
 
 const DEFAULT_VOLUME = 0.72;
 const MAX_PLAY_HISTORY = 100;
+const LYRICS_CACHE_MAX = 200;
+const LYRICS_CACHE_TTL_MS = 30 * 60_000;
+const LYRICS_EMPTY_TTL_MS = 5 * 60_000;
+const LOCAL_LYRICS_CACHE_TTL_MS = 30_000;
+const LYRICS_PREFETCH_DELAY_MS = 350;
 
 interface PreloadedNextTrack {
   forSeq: number;
@@ -100,8 +129,16 @@ interface PreloadedNextTrack {
   quality: AudioQuality;
   stream: StreamResolution;
   lyrics: LyricLine[];
+  lyricsResolved: boolean;
   nextShuffleOrder?: number[];
 }
+
+interface LyricsCacheEntry {
+  lines: LyricLine[];
+  expiresAt: number;
+}
+
+type LyricsFetchResult = { ok: boolean; data?: LyricLine[] };
 
 function isValidShuffleOrder(order: number[], length: number): boolean {
   if (order.length !== length) return false;
@@ -198,6 +235,19 @@ function resolveForwardIndex(
 }
 
 let requestSeq = 0;
+let qualityRequestSeq = 0;
+let committedSourceRevision = 0;
+
+let sleepRevision = 0;
+let pauseRevision = 0;
+
+// 睡眠到期也取消等待曲库数据的播放操作，同时保留当前曲目的歌词和听歌计时。
+export function capturePlayback() {
+  const track = requestSeq;
+  const sleep = sleepRevision;
+  const pause = pauseRevision;
+  return () => track === requestSeq && sleep === sleepRevision && pause === pauseRevision;
+}
 let activeStreamQuality: AudioQuality | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubTheme: (() => void) | null = null;
@@ -214,13 +264,116 @@ let scrobbledForSeq = -1;
 let scrobbleTrackSeq = -1;
 let scrobbleAccumulatedMs = 0;
 let scrobbleLastTimeMs: number | null = null;
+let sleepGain = 1;
+let sleepFadeTimer: ReturnType<typeof setInterval> | null = null;
 let sleepTimerHandle: ReturnType<typeof setTimeout> | null = null;
+let lyricsPrefetchTimer: ReturnType<typeof setTimeout> | null = null;
+const lyricsCache = new Map<string, LyricsCacheEntry>();
+const lyricsInFlight = new Map<string, Promise<LyricsFetchResult>>();
+
+function clearLyricsPrefetchTimer() {
+  if (lyricsPrefetchTimer) {
+    clearTimeout(lyricsPrefetchTimer);
+    lyricsPrefetchTimer = null;
+  }
+}
+
+function getCachedLyrics(uid: string): LyricLine[] | null {
+  const entry = lyricsCache.get(uid);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    lyricsCache.delete(uid);
+    return null;
+  }
+  lyricsCache.delete(uid);
+  lyricsCache.set(uid, entry);
+  return entry.lines;
+}
+
+function setCachedLyrics(track: Pick<UnifiedTrack, 'uid' | 'provider'>, lines: LyricLine[]): void {
+  const ttl =
+    track.provider === 'local'
+      ? LOCAL_LYRICS_CACHE_TTL_MS
+      : lines.length > 0
+        ? LYRICS_CACHE_TTL_MS
+        : LYRICS_EMPTY_TTL_MS;
+  if (lyricsCache.has(track.uid)) {
+    lyricsCache.delete(track.uid);
+  } else if (lyricsCache.size >= LYRICS_CACHE_MAX) {
+    const oldestKey = lyricsCache.keys().next().value;
+    if (oldestKey !== undefined) lyricsCache.delete(oldestKey);
+  }
+  lyricsCache.set(track.uid, { lines, expiresAt: Date.now() + ttl });
+}
+
+function fetchTrackLyricsCached(
+  track: Pick<UnifiedTrack, 'uid' | 'provider' | 'id'>
+): Promise<LyricsFetchResult> {
+  const cached = getCachedLyrics(track.uid);
+  if (cached !== null) {
+    return Promise.resolve({ ok: true, data: cached });
+  }
+  const existing = lyricsInFlight.get(track.uid);
+  if (existing) return existing;
+
+  if (typeof window === 'undefined' || !window.qianliAPI?.getTrackLyrics) {
+    return Promise.resolve({ ok: false });
+  }
+
+  const task: Promise<LyricsFetchResult> = Promise.resolve(
+    window.qianliAPI.getTrackLyrics(track.provider, track.id)
+  )
+    .then((res) => {
+      if (res.ok && Array.isArray(res.data)) {
+        if (lyricsInFlight.get(track.uid) === task) setCachedLyrics(track, res.data);
+        return { ok: true, data: res.data };
+      }
+      return { ok: false };
+    })
+    .catch(() => ({ ok: false }))
+    .finally(() => {
+      if (lyricsInFlight.get(track.uid) === task) {
+        lyricsInFlight.delete(track.uid);
+      }
+    });
+
+  lyricsInFlight.set(track.uid, task);
+  return task;
+}
+
+/** 清理渲染层歌词内存缓存与待执行的相邻歌词预取定时器。 */
+export function clearLyricsCache(): void {
+  clearLyricsPrefetchTimer();
+  lyricsCache.clear();
+  lyricsInFlight.clear();
+}
 
 function clearSleepTimerHandle() {
+  if (sleepFadeTimer) clearInterval(sleepFadeTimer);
+  sleepFadeTimer = null;
+  sleepGain = 1;
   if (sleepTimerHandle) {
     clearTimeout(sleepTimerHandle);
     sleepTimerHandle = null;
   }
+}
+
+// 界面和持久化使用滑块比例，音频引擎只接收线性增益。
+function applyVolume(position: number): void {
+  audioEngine.setVolume(position * position * sleepGain);
+}
+
+async function applyOutput(id: string) {
+  const applied = await audioEngine.setOutputDevice(id);
+  const ui = useUiStore.getState();
+  if (applied || !id || ui.settings.audioOutputDeviceId !== id) return;
+  ui.updateSettings({ audioOutputDeviceId: '' });
+  ui.showToast('所选设备不可用，已切回系统默认输出');
+}
+
+function refreshOutput() {
+  const id = useUiStore.getState().settings.audioOutputDeviceId;
+  if (id) void applyOutput(id);
 }
 
 function syncAudioEngineSettings(settings: typeof DEFAULT_APP_SETTINGS) {
@@ -229,7 +382,10 @@ function syncAudioEngineSettings(settings: typeof DEFAULT_APP_SETTINGS) {
   audioEngine.setEq(settings.eqEnabled, settings.eqBands);
   audioEngine.setLoudnessNormalization(settings.loudnessNormalization);
   audioEngine.setPlaybackRate(settings.playbackRate);
-  void audioEngine.setOutputDevice(settings.audioOutputDeviceId);
+  void applyOutput(settings.audioOutputDeviceId);
+  if (typeof navigator !== 'undefined') {
+    navigator.mediaDevices?.addEventListener?.('devicechange', refreshOutput);
+  }
 }
 
 function resetScrobbleCounter(seq: number) {
@@ -282,7 +438,7 @@ function isAtEndOfQueueRound(
 function buildPersistedState(): PersistedPlayerState {
   const state = usePlayerStore.getState();
   const ui = useUiStore.getState();
-  const sliced = slicePersistedQueue(state.queue, state.currentIndex);
+
   const effectiveTimeMs = state.currentTimeMs > 0 ? state.currentTimeMs : pendingRestoreSeekMs;
   const resumeTimeMs =
     ui.settings.rememberProgress && state.currentIndex >= 0 && effectiveTimeMs > 0
@@ -290,8 +446,9 @@ function buildPersistedState(): PersistedPlayerState {
       : undefined;
 
   return {
-    queue: sliced.queue,
-    currentIndex: sliced.currentIndex,
+    queue: state.queue,
+    currentIndex: state.currentIndex,
+    ...(state.playMode === 'shuffle' ? { shuffleOrder: state.shuffleOrder } : {}),
     playMode: state.playMode,
     volume: state.volume,
     theme: ui.theme,
@@ -301,12 +458,25 @@ function buildPersistedState(): PersistedPlayerState {
   };
 }
 
+function reportSaveFailure() {
+  useUiStore.getState().showToast('保存播放器状态失败，请检查磁盘空间和目录权限');
+}
+
+async function persistAsync(payload: PersistedPlayerState) {
+  try {
+    const result = await window.qianliAPI.saveState(payload);
+    if (!result.ok) reportSaveFailure();
+  } catch {
+    reportSaveFailure();
+  }
+}
+
 function schedulePersist() {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     saveTimer = null;
     if (typeof window === 'undefined') return;
-    void window.qianliAPI?.saveState(buildPersistedState());
+    if (window.qianliAPI) void persistAsync(buildPersistedState());
   }, 500);
 }
 
@@ -318,12 +488,147 @@ function abortAmbientExtraction() {
 }
 
 export const usePlayerStore = create<PlayerStore>((set, get) => {
+  function collectAdjacentPrefetchTracks(): UnifiedTrack[] {
+    const state = get();
+    const { queue, currentIndex, playMode, shuffleOrder, playHistory } = state;
+    if (queue.length <= 1 || currentIndex < 0) return [];
+
+    const currentUid = queue[currentIndex]?.uid;
+    const picked: UnifiedTrack[] = [];
+    const seen = new Set<string>(currentUid ? [currentUid] : []);
+    const addCandidate = (idx: number) => {
+      if (idx < 0 || idx >= queue.length) return;
+      const track = queue[idx];
+      if (!track || seen.has(track.uid)) return;
+      seen.add(track.uid);
+      picked.push(track);
+    };
+
+    // 预取后续最多 2 首（顺序 / 随机 / 单曲循环手动下一首均适用）
+    let cursor = currentIndex;
+    let workingOrder = shuffleOrder;
+    for (let step = 0; step < 2; step++) {
+      if (playMode === 'shuffle' && !isValidShuffleOrder(workingOrder, queue.length)) {
+        break;
+      }
+      const forward = resolveForwardIndex(
+        { queue, currentIndex: cursor, playMode, shuffleOrder: workingOrder },
+        'manual'
+      );
+      if (forward.nextIndex < 0 || forward.nextIndex === cursor) break;
+      addCandidate(forward.nextIndex);
+      cursor = forward.nextIndex;
+      workingOrder = forward.nextShuffleOrder;
+    }
+
+    // 预取 1 首上一曲（优先历史栈顶，其次队列前一位）
+    let prevAdded = false;
+    for (let i = playHistory.length - 1; i >= 0; i--) {
+      const uid = playHistory[i];
+      if (uid === currentUid) continue;
+      const foundIdx = queue.findIndex((t) => t.uid === uid);
+      if (foundIdx >= 0) {
+        addCandidate(foundIdx);
+        prevAdded = true;
+        break;
+      }
+    }
+    if (!prevAdded) {
+      if (playMode === 'shuffle' && isValidShuffleOrder(shuffleOrder, queue.length)) {
+        const pos = shuffleOrder.indexOf(currentIndex);
+        if (pos >= 0) {
+          addCandidate(shuffleOrder[(pos - 1 + shuffleOrder.length) % shuffleOrder.length]);
+        }
+      } else {
+        const prevIdx = computeNextIndex(currentIndex, queue.length, playMode, -1, Math.random, 'manual');
+        addCandidate(prevIdx);
+      }
+    }
+
+    return picked;
+  }
+
+  function scheduleLyricsPrefetch() {
+    clearLyricsPrefetchTimer();
+    const capturedSeq = requestSeq;
+    lyricsPrefetchTimer = setTimeout(() => {
+      lyricsPrefetchTimer = null;
+      if (capturedSeq !== requestSeq) return;
+      const candidates = collectAdjacentPrefetchTracks();
+      for (const candidate of candidates) {
+        if (getCachedLyrics(candidate.uid) !== null || lyricsInFlight.has(candidate.uid)) {
+          continue;
+        }
+        void fetchTrackLyricsCached(candidate);
+      }
+    }, LYRICS_PREFETCH_DELAY_MS);
+  }
+
+  function loadLyricsForActiveTrack(track: UnifiedTrack, expectedSeq: number) {
+    const cached = getCachedLyrics(track.uid);
+    if (cached !== null) {
+      if (expectedSeq === requestSeq) {
+        set({
+          lyrics: cached,
+          lyricsStatus: 'ready',
+          lyricsTrackUid: track.uid
+        });
+      }
+      return;
+    }
+
+    void fetchTrackLyricsCached(track).then((lyricsRes) => {
+      if (expectedSeq !== requestSeq) return;
+      if (lyricsRes.ok && Array.isArray(lyricsRes.data)) {
+        set({
+          lyrics: lyricsRes.data,
+          lyricsStatus: 'ready',
+          lyricsTrackUid: track.uid
+        });
+      } else {
+        set({
+          lyrics: [],
+          lyricsStatus: 'error',
+          lyricsTrackUid: track.uid
+        });
+      }
+    });
+  }
+
   function maybeReplenishFmQueue() {
     const state = get();
     if (!state.isFmQueue || state.queue.length === 0 || state.currentIndex < 0) return;
     if (useAuthStore.getState().statuses.netease.expired) return;
     if (getRemainingInQueueRound(state) <= 2) {
       void useLibraryStore.getState().fetchPersonalFm(true);
+    }
+  }
+
+  function stopAtBoundary() {
+    const state = get();
+    return state.sleepBoundary === 'track' || (state.sleepBoundary === 'queue' && isAtEndOfQueueRound(state));
+  }
+
+  function finishSleep() {
+    const state = get();
+    clearSleepTimerHandle();
+    sleepRevision++;
+    qualityRequestSeq++;
+    invalidatePreload();
+    if (state.isLoadingStream && !state.hasLoadedCurrentTrack) requestSeq++;
+    audioEngine.pause(true);
+    if (state.sleepBoundary) audioEngine.seek(0);
+    set({
+      sleepTimerEndAt: null, sleepTimerDurationMin: null, sleepBoundary: null, sleepQuit: false,
+      isLoadingStream: false, isPlaying: false,
+      ...(state.sleepBoundary ? { currentTimeMs: 0 } : {}),
+      ...(!state.hasLoadedCurrentTrack && state.lyricsStatus === 'loading' ? { lyricsStatus: 'idle' as const } : {})
+    });
+    applyVolume(state.volume);
+    useUiStore.getState().showToast('睡眠定时已到，已暂停播放');
+    if (state.sleepQuit) {
+      get().flushPersist();
+      void window.qianliAPI?.quitAfterSleep?.();
     }
   }
 
@@ -335,12 +640,14 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       isAtEndOfQueueRound(curState) &&
       !useAuthStore.getState().statuses.netease.expired
     ) {
-      const capturedSeq = requestSeq;
+      const current = capturePlayback();
       await useLibraryStore.getState().fetchPersonalFm(true);
-      if (capturedSeq !== requestSeq) return;
+      if (!current() || !get().isFmQueue) return;
       curState = get();
     }
-    const { nextIndex: nextIdx, nextShuffleOrder } = resolveForwardIndex(curState, 'ended');
+    const forward = curState.sleepBoundary === 'queue' && curState.playMode === 'repeat-one'
+      ? { ...curState, playMode: 'list' as const } : curState;
+    const { nextIndex: nextIdx, nextShuffleOrder } = resolveForwardIndex(forward, 'ended');
     if (nextIdx >= 0) {
       await playIndexInternal(nextIdx, {
         resetFailures: true,
@@ -396,6 +703,11 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         ? pushPlayHistory(prevState.playHistory, outgoingUid)
         : prevState.playHistory;
 
+    const preloadedLyrics = preloaded.lyricsResolved
+      ? preloaded.lyrics
+      : getCachedLyrics(preloaded.track.uid);
+    const hasResolvedLyrics = preloadedLyrics !== null;
+
     set({
       currentIndex: preloaded.targetIndex,
       currentTimeMs: 0,
@@ -407,11 +719,17 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       isPreviewOnly,
       previewStartMs,
       previewEndMs,
-      lyrics: preloaded.lyrics,
+      lyrics: hasResolvedLyrics ? preloadedLyrics : [],
+      lyricsStatus: hasResolvedLyrics ? 'ready' : 'loading',
+      lyricsTrackUid: preloaded.track.uid,
       consecutiveFailures: 0,
       playHistory: nextHistory,
       ...(preloaded.nextShuffleOrder ? { shuffleOrder: preloaded.nextShuffleOrder } : {})
     });
+    if (!hasResolvedLyrics) {
+      loadLyricsForActiveTrack(preloaded.track, mySeq);
+    }
+    scheduleLyricsPrefetch();
     schedulePersist();
     startAmbientExtraction(preloaded.track.coverUrl, mySeq);
     maybeReplenishFmQueue();
@@ -441,7 +759,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     tailSnapshot?: TailMonitorSnapshot
   ) {
     const uiSettings = useUiStore.getState().settings;
-    if (!uiSettings.smartTransition) return;
+    if (!uiSettings.smartTransition || stopAtBoundary() ||
+        (get().sleepBoundary === 'queue' && get().playMode === 'repeat-one')) return;
     const state = get();
     if (!state.isPlaying || !state.hasLoadedCurrentTrack || state.isLoadingStream) return;
     if (autoTransitionTriggeredForSeq === requestSeq) return;
@@ -538,13 +857,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     const capturedPreloadGen = preloadGeneration;
     preloadInFlightKey = inFlightKey;
 
-    void Promise.all([
-      window.qianliAPI.getTrackStream(nextTrack.provider, nextTrack.id, capturedQuality),
-      window.qianliAPI
-        .getTrackLyrics(nextTrack.provider, nextTrack.id)
-        .catch(() => ({ ok: false as const, data: undefined }))
-    ])
-      .then(([streamRes, lyricsRes]) => {
+    void fetchTrackLyricsCached(nextTrack);
+    void window.qianliAPI.getTrackStream(nextTrack.provider, nextTrack.id, capturedQuality)
+      .then((streamRes) => {
         if (capturedSeq !== requestSeq || capturedPreloadGen !== preloadGeneration) return;
         if (!useUiStore.getState().settings.smartTransition) return;
         if (!streamRes.ok || !streamRes.data) return;
@@ -555,6 +870,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         if (latestState.queue[nextIdx]?.uid !== nextTrack.uid) return;
         if (latestState.audioQuality !== capturedQuality) return;
 
+        const cachedLyrics = getCachedLyrics(nextTrack.uid);
         preloadedNext = {
           forSeq: capturedSeq,
           forTrackUid: currentTrack.uid,
@@ -562,7 +878,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           track: nextTrack,
           quality: capturedQuality,
           stream: streamRes.data,
-          lyrics: lyricsRes.ok && lyricsRes.data ? lyricsRes.data : [],
+          lyrics: cachedLyrics ?? [],
+          lyricsResolved: cachedLyrics !== null,
           nextShuffleOrder: capturedShuffleOrder
         };
         audioEngine.preloadUrl(streamRes.data.streamUrl);
@@ -630,6 +947,12 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     }
     loadedTrackUid = track.uid;
 
+    const immediateLyrics =
+      cachedPreload && cachedPreload.lyricsResolved
+        ? cachedPreload.lyrics
+        : getCachedLyrics(track.uid);
+    const hasImmediateLyrics = immediateLyrics !== null;
+
     set({
       currentIndex: index,
       currentTimeMs: options.startTimeMs && options.startTimeMs > 0 ? options.startTimeMs : 0,
@@ -641,7 +964,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       isPreviewOnly: Boolean(track.isPreviewOnly),
       previewStartMs: 0,
       previewEndMs: 0,
-      lyrics: cachedPreload ? cachedPreload.lyrics : [],
+      lyrics: hasImmediateLyrics ? immediateLyrics : [],
+      lyricsStatus: hasImmediateLyrics ? 'ready' : 'loading',
+      lyricsTrackUid: track.uid,
       playHistory: nextHistory,
       ...(options.nextShuffleOrder ? { shuffleOrder: options.nextShuffleOrder } : {}),
       ...(options.resetFailures ? { consecutiveFailures: 0 } : {})
@@ -654,20 +979,16 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
 
     activeStreamQuality = requestedQuality;
 
+    // 未命中内存缓存时立即并发拉取歌词（复用在途预取请求，绝不阻塞音频流首帧起播）
+    if (!hasImmediateLyrics) {
+      loadLyricsForActiveTrack(track, mySeq);
+    }
+    scheduleLyricsPrefetch();
+
     let streamRes: Awaited<ReturnType<typeof window.qianliAPI.getTrackStream>>;
     if (cachedPreload) {
       streamRes = { ok: true, data: cachedPreload.stream };
     } else {
-      // 歌词异步并发加载，绝不阻塞音频流首帧起播与切歌过渡衔接
-      void window.qianliAPI
-        .getTrackLyrics(track.provider, track.id)
-        .then((lyricsRes) => {
-          if (mySeq === requestSeq && lyricsRes.ok && lyricsRes.data) {
-            set({ lyrics: lyricsRes.data });
-          }
-        })
-        .catch(() => {});
-
       try {
         streamRes = await window.qianliAPI.getTrackStream(track.provider, track.id, requestedQuality);
       } catch {
@@ -844,13 +1165,19 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     previewStartMs: 0,
     previewEndMs: 0,
     lyrics: [],
+    lyricsStatus: 'idle',
+    lyricsTrackUid: null,
     consecutiveFailures: 0,
     shuffleOrder: [],
     playHistory: [],
     sleepTimerEndAt: null,
     sleepTimerDurationMin: null,
+    sleepBoundary: null,
+    sleepQuit: false,
+    sleepFade: true,
 
     async init() {
+      clearLyricsCache();
       audioEngine.init({
         onTimeUpdate: (currentTimeMs, durMs) => {
           set((s) => ({
@@ -892,7 +1219,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
               Math.max(1, Math.floor((curState.currentTimeMs || curTrack.durationMs) / 1000))
             );
           }
-          void advanceAfterEnded();
+          if (stopAtBoundary()) finishSleep();
+          else void advanceAfterEnded();
         },
         onPlayingChange: (isPlaying) => {
           set({ isPlaying });
@@ -921,10 +1249,12 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           }
         },
         onPauseRequest: () => {
+          pauseRevision++;
           audioEngine.pause();
         },
         onStreamExpiredRecovery: async (resumeAtSec, ctx) => {
           const expectedSeq = requestSeq;
+          const expectedSource = committedSourceRevision;
           const current = get().queue[get().currentIndex];
           if (!current) return null;
 
@@ -950,7 +1280,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           }
 
           const res = await window.qianliAPI.getTrackStream(current.provider, current.id, targetQuality);
-          if (expectedSeq !== requestSeq) return null;
+          if (expectedSeq !== requestSeq || expectedSource !== committedSourceRevision) return null;
           if (!res.ok || !res.data) return null;
 
           const nextResolvedQuality = res.data.quality ?? targetQuality;
@@ -1032,7 +1362,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
             playMode: restoredPlayMode,
             shuffleOrder:
               restoredPlayMode === 'shuffle'
-                ? buildShuffledOrder(savedQueue.length, restoredIndex)
+                ? saved.shuffleOrder && isValidShuffleOrder(saved.shuffleOrder, savedQueue.length)
+                  ? saved.shuffleOrder : buildShuffledOrder(savedQueue.length, restoredIndex)
                 : [],
             playHistory: [],
             audioQuality: parseAudioQuality(saved.audioQuality) ?? 'exhigh',
@@ -1044,7 +1375,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
             previewStartMs: 0,
             previewEndMs: 0
           });
-          audioEngine.setVolume(restoredVolume);
+          applyVolume(restoredVolume);
 
           if (restoredSettings.autoPlayOnStartup && restoredIndex >= 0) {
             shouldAutoPlay = true;
@@ -1053,11 +1384,11 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           }
         } else {
           syncAudioEngineSettings(DEFAULT_APP_SETTINGS);
-          audioEngine.setVolume(get().volume);
+          applyVolume(get().volume);
         }
       } catch {
         syncAudioEngineSettings(DEFAULT_APP_SETTINGS);
-        audioEngine.setVolume(get().volume);
+        applyVolume(get().volume);
       }
 
       // 主题与设置变更后同步淡入淡出、智能过渡、音效工具及防抖持久化，保持 ui-store 与 player-store 解耦
@@ -1086,11 +1417,15 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           audioEngine.setPlaybackRate(state.settings.playbackRate);
         }
         if (state.settings.audioOutputDeviceId !== prevState.settings.audioOutputDeviceId) {
-          void audioEngine.setOutputDevice(state.settings.audioOutputDeviceId);
+          void applyOutput(state.settings.audioOutputDeviceId);
         }
         if (state.settings.audioCacheMaxMb !== prevState.settings.audioCacheMaxMb) {
           if (typeof window !== 'undefined') {
-            void window.qianliAPI?.setAudioCacheMaxMb?.(state.settings.audioCacheMaxMb);
+            void window.qianliAPI?.setAudioCacheMaxMb?.(state.settings.audioCacheMaxMb)
+              .then((res) => {
+                if (!res.ok) useUiStore.getState().showToast('调整缓存上限失败');
+              })
+              .catch(() => useUiStore.getState().showToast('调整缓存上限失败'));
           }
         }
         if (state.theme !== prevState.theme || state.settings !== prevState.settings) {
@@ -1107,8 +1442,29 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       }
     },
 
+    previousQueue: null,
+    restoreQueue(snapshot) {
+      if (!snapshot?.queue?.length) return;
+      const queue = snapshot.queue.map(track => track.provider === 'local' && track.coverUrl
+        ? { ...track, coverUrl: restoredLocalCoverUrl(track.id, window.qianliAPI?.localCoverPort) } : track);
+      const currentIndex = Math.max(0, Math.min(queue.length - 1, snapshot.currentIndex));
+      const durationMs = queue[currentIndex].durationMs;
+      const time = Math.max(0, Math.min(snapshot.currentTimeMs, durationMs || snapshot.currentTimeMs));
+      get().clearQueue();
+      pendingRestoreSeekMs = time;
+      set({
+        queue, currentIndex, durationMs, playMode: snapshot.playMode,
+        shuffleOrder: snapshot.playMode === 'shuffle' && !isValidShuffleOrder(snapshot.shuffleOrder, queue.length)
+          ? buildShuffledOrder(queue.length, currentIndex) : snapshot.shuffleOrder,
+        currentTimeMs: time, isPlaying: false, hasLoadedCurrentTrack: false, isFmQueue: false
+      });
+      schedulePersist();
+      useUiStore.getState().showToast('已恢复队列 · ' + queue.length + ' 首');
+    },
+
     async playTrack(track, replaceQueue, options) {
       const prevState = get();
+      if (options?.isFmQueue && prevState.sleepBoundary === 'queue') get().setSleepTimer(null);
       const prevTrackUid =
         prevState.currentIndex >= 0 ? (prevState.queue[prevState.currentIndex]?.uid ?? null) : null;
       const nextIsFmQueue =
@@ -1129,6 +1485,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       const nextShuffleOrder =
         prevState.playMode === 'shuffle' ? buildShuffledOrder(nextQueue.length, idx) : [];
       set({
+        ...(replaceQueue && prevState.queue.length && (prevState.queue.length !== nextQueue.length ||
+          prevState.queue.some((t, i) => t.uid !== nextQueue[i]?.uid)) ? {previousQueue: queueSnapshot(prevState)} : {}),
         queue: nextQueue,
         isFmQueue: nextIsFmQueue,
         consecutiveFailures: 0,
@@ -1145,9 +1503,39 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       await playIndexInternal(index, { resetFailures: true });
     },
 
+    ensureCurrentTrackLyrics() {
+      const { queue, currentIndex, lyricsStatus, lyricsTrackUid } = get();
+      const currentTrack = currentIndex >= 0 ? queue[currentIndex] : null;
+      if (!currentTrack) return;
+
+      const isMatched = lyricsTrackUid === currentTrack.uid;
+      if (isMatched && (lyricsStatus === 'loading' || lyricsStatus === 'ready')) {
+        return;
+      }
+
+      const cached = getCachedLyrics(currentTrack.uid);
+      if (cached !== null) {
+        set({
+          lyrics: cached,
+          lyricsStatus: 'ready',
+          lyricsTrackUid: currentTrack.uid
+        });
+        return;
+      }
+
+      const expectedSeq = requestSeq;
+      set({
+        lyrics: [],
+        lyricsStatus: 'loading',
+        lyricsTrackUid: currentTrack.uid
+      });
+      loadLyricsForActiveTrack(currentTrack, expectedSeq);
+    },
+
     addToQueue(track) {
       const { queue, currentIndex, playMode, shuffleOrder } = get();
       const next = enqueueTrack(queue, track);
+      if (next.length !== queue.length) invalidatePreload();
       const nextShuffleOrder =
         playMode === 'shuffle' && next.length !== queue.length
           ? remapShuffleOrder(queue, shuffleOrder, next, currentIndex)
@@ -1161,9 +1549,13 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     },
 
     appendFmTracks(tracks) {
+      return get().isFmQueue ? get().appendQueuePage(tracks) : 0;
+    },
+
+    appendQueuePage(tracks) {
       if (!Array.isArray(tracks) || tracks.length === 0) return 0;
       const state = get();
-      if (!state.isFmQueue) return 0;
+
 
       const existingUids = new Set(state.queue.map((t) => t.uid));
       const toAdd: UnifiedTrack[] = [];
@@ -1243,6 +1635,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         currentIndex: next.currentIndex,
         ...(playMode === 'shuffle' ? { shuffleOrder: nextShuffleOrder } : {})
       });
+      if (next.currentIndex >= 0) {
+        scheduleLyricsPrefetch();
+      }
       schedulePersist();
       useUiStore
         .getState()
@@ -1263,6 +1658,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         currentIndex: next.currentIndex,
         ...(playMode === 'shuffle' ? { shuffleOrder: nextShuffleOrder } : {})
       });
+      if (next.currentIndex >= 0) {
+        scheduleLyricsPrefetch();
+      }
       schedulePersist();
     },
 
@@ -1278,6 +1676,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         nextIdx = currentIndex - 1;
       } else if (removingCurrent) {
         requestSeq++;
+        pendingRestoreSeekMs = 0;
         loadedTrackUid = null;
         abortAmbientExtraction();
         audioEngine.clearSource();
@@ -1308,7 +1707,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
               isPreviewOnly: Boolean(nextTrack?.isPreviewOnly),
               previewStartMs: 0,
               previewEndMs: 0,
-              lyrics: []
+              lyrics: [],
+              lyricsStatus: 'idle',
+              lyricsTrackUid: null
             }
           : nextQueue.length === 0
             ? { isPlaying: false }
@@ -1318,9 +1719,14 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     },
 
     clearQueue(provider) {
+      if (provider && !get().queue.some(track => track.provider === provider)) return;
+      if (get().queue.length) set({ previousQueue: queueSnapshot(get()) });
+      if (get().sleepBoundary) get().setSleepTimer(null);
       if (!provider) {
         requestSeq++;
+        pendingRestoreSeekMs = 0;
         loadedTrackUid = null;
+        clearLyricsPrefetchTimer();
         invalidatePreload();
         abortAmbientExtraction();
         audioEngine.clearSource();
@@ -1340,6 +1746,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           previewStartMs: 0,
           previewEndMs: 0,
           lyrics: [],
+          lyricsStatus: 'idle',
+          lyricsTrackUid: null,
           currentTimeMs: 0,
           durationMs: 0
         });
@@ -1353,9 +1761,11 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       if (nextQueue.length === queue.length) return;
 
       const clearedCurrent = currentTrack?.provider === provider;
+      clearLyricsPrefetchTimer();
       invalidatePreload();
       if (clearedCurrent) {
         requestSeq++;
+        pendingRestoreSeekMs = 0;
         loadedTrackUid = null;
         abortAmbientExtraction();
         audioEngine.clearSource();
@@ -1390,6 +1800,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
               previewStartMs: 0,
               previewEndMs: 0,
               lyrics: [],
+              lyricsStatus: 'idle',
+              lyricsTrackUid: null,
               currentTimeMs: 0,
               durationMs: 0
             }
@@ -1416,6 +1828,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         });
         return;
       }
+      if (get().isPlaying) pauseRevision++;
       audioEngine.togglePlay();
     },
 
@@ -1426,9 +1839,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         isAtEndOfQueueRound(curState) &&
         !useAuthStore.getState().statuses.netease.expired
       ) {
-        const capturedSeq = requestSeq;
+        const current = capturePlayback();
         await useLibraryStore.getState().fetchPersonalFm(true);
-        if (capturedSeq !== requestSeq) return;
+        if (!current() || !get().isFmQueue) return;
         curState = get();
       }
       const { nextIndex: nextIdx, nextShuffleOrder } = resolveForwardIndex(curState, 'manual');
@@ -1515,7 +1928,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     setVolume(volume) {
       if (!Number.isFinite(volume)) return;
       const v = Math.min(1, Math.max(0, volume));
-      audioEngine.setVolume(v);
+      applyVolume(v);
       set((s) => ({
         volume: v,
         lastNonZeroVolume: v > 0 ? v : s.lastNonZeroVolume
@@ -1526,14 +1939,17 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     async setAudioQuality(quality) {
       const meta = getAudioQualityMeta(quality);
       const prevQuality = get().audioQuality;
-      if (prevQuality === quality) return;
+      if (prevQuality === quality) {
+        qualityRequestSeq++;
+        return;
+      }
       invalidatePreload();
-      set({ audioQuality: quality });
-      schedulePersist();
 
       const { queue, currentIndex, hasLoadedCurrentTrack } = get();
       const currentTrack = currentIndex >= 0 ? queue[currentIndex] : null;
       if (!currentTrack || !hasLoadedCurrentTrack || currentTrack.provider !== 'netease') {
+        set({ audioQuality: quality });
+        schedulePersist();
         useUiStore
           .getState()
           .showToast(
@@ -1544,8 +1960,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         return;
       }
 
-      const mySeq = ++requestSeq;
-      set({ isLoadingStream: true });
+      const mySeq = requestSeq;
+      const qualitySeq = ++qualityRequestSeq;
+      // 换源期间沿用当前音源的播放控制，首次加载才锁定播放键。
 
       let streamRes: Awaited<ReturnType<typeof window.qianliAPI.getTrackStream>>;
       try {
@@ -1553,17 +1970,17 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       } catch {
         streamRes = { ok: false, error: { code: 'NETWORK_ERROR', message: '切换音质失败，保持当前音源' } };
       }
-      if (mySeq !== requestSeq) return;
+      if (mySeq !== requestSeq || qualitySeq !== qualityRequestSeq) return;
 
       if (!streamRes.ok || !streamRes.data) {
-        set({ audioQuality: prevQuality, isLoadingStream: false });
-        schedulePersist();
         useUiStore.getState().showToast(streamRes.error?.message ?? '切换音质失败，保持当前音源');
         return;
       }
 
       const actualQuality = streamRes.data.quality ?? null;
       const isPreviewOnly = Boolean(streamRes.data.isPreviewOnly);
+      // 只有真正换源才废弃旧恢复任务，音质请求失败时原音源仍可恢复。
+      committedSourceRevision++;
       activeStreamQuality = actualQuality ?? quality;
       const { currentTimeMs: latestTimeMs, isPlaying: latestIsPlaying } = get();
       set({
@@ -1580,7 +1997,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           startTimeMs: latestTimeMs,
           autoPlay: latestIsPlaying
         });
-        if (mySeq !== requestSeq) return;
+        if (mySeq !== requestSeq || qualitySeq !== qualityRequestSeq) return;
+        set({ audioQuality: quality });
+        schedulePersist();
         const brLabel = streamRes.data.bitrate ? ` · ${Math.round(streamRes.data.bitrate / 1000)}k` : '';
         const actualMeta = actualQuality ? getAudioQualityMeta(actualQuality) : null;
         const fallbackNote =
@@ -1593,7 +2012,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
               : '';
         useUiStore.getState().showToast(`音质已切换至 ${meta.label}${fallbackNote}`);
       } catch {
-        if (mySeq !== requestSeq) return;
+        if (mySeq !== requestSeq || qualitySeq !== qualityRequestSeq) return;
         set({ isPlaying: false });
       }
     },
@@ -1608,33 +2027,46 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         playMode: next,
         shuffleOrder: next === 'shuffle' ? buildShuffledOrder(queue.length, currentIndex) : []
       });
+      if (currentIndex >= 0) {
+        scheduleLyricsPrefetch();
+      }
       schedulePersist();
       useUiStore.getState().showToast(`播放模式：${labels[next]}`);
     },
 
-    setSleepTimer(minutes) {
+    setSleepTimer(minutes, quit = false, fade = true) {
       clearSleepTimerHandle();
-      if (minutes === null || !Number.isFinite(minutes) || minutes <= 0) {
-        const hadTimer = get().sleepTimerEndAt !== null || get().sleepTimerDurationMin !== null;
-        if (hadTimer) {
-          set({ sleepTimerEndAt: null, sleepTimerDurationMin: null });
-          useUiStore.getState().showToast('已关闭睡眠定时');
-        }
+      applyVolume(get().volume);
+      const wasActive = get().sleepBoundary || get().sleepTimerEndAt;
+      set({sleepBoundary: null, sleepQuit: quit, sleepFade: fade, sleepTimerEndAt: null, sleepTimerDurationMin: null});
+      const ui = useUiStore.getState();
+      const action = quit ? '退出浅璃' : '暂停播放';
+      if (minutes === 'track' || minutes === 'queue') {
+        if (get().currentIndex < 0) return ui.showToast('请先选择要播放的歌曲');
+        if (minutes === 'queue' && get().isFmQueue) return ui.showToast('私人 FM 没有固定终点，请选择播完本首');
+        set({ sleepBoundary: minutes });
+        invalidatePreload();
+        ui.showToast((minutes === 'track' ? '本首结束后' : '队列结束后') + action);
         return;
       }
-
-      const clampedMinutes = Math.min(480, Math.max(1, Math.round(minutes)));
-      const durationMs = clampedMinutes * 60_000;
+      if (minutes === null || !Number.isFinite(minutes) || minutes <= 0) {
+        if (wasActive) ui.showToast('已关闭睡眠定时');
+        return;
+      }
+      const durationMs = Math.max(1000, Math.min(86400000, Math.round(minutes * 60000)));
       const endAt = Date.now() + durationMs;
-      set({ sleepTimerEndAt: endAt, sleepTimerDurationMin: clampedMinutes });
-      useUiStore.getState().showToast(`睡眠定时已开启 · ${clampedMinutes} 分钟后暂停`);
-
-      sleepTimerHandle = setTimeout(() => {
-        sleepTimerHandle = null;
-        set({ sleepTimerEndAt: null, sleepTimerDurationMin: null, isPlaying: false });
-        audioEngine.pause();
-        useUiStore.getState().showToast('睡眠定时已到，已暂停播放');
-      }, durationMs);
+      set({ sleepTimerEndAt: endAt, sleepTimerDurationMin: durationMs / 60000 });
+      ui.showToast('睡眠定时已开启 · ' + Math.ceil(durationMs / 60000) + ' 分钟后' + action);
+      if (fade) {
+        sleepFadeTimer = setInterval(() => {
+          const gain = Math.max(0, Math.min(1, (endAt - Date.now()) / 15000));
+          if (sleepGain !== gain) {
+            sleepGain = gain;
+            applyVolume(get().volume);
+          }
+        }, 500);
+      }
+      sleepTimerHandle = setTimeout(finishSleep, durationMs);
     },
 
     flushPersist() {
@@ -1644,13 +2076,14 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       }
       if (typeof window === 'undefined' || !window.qianliAPI) return;
       const payload = buildPersistedState();
-      const apiWithSync = window.qianliAPI as typeof window.qianliAPI & {
-        saveStateSync?: (state: PersistedPlayerState) => void;
-      };
-      if (typeof apiWithSync.saveStateSync === 'function') {
-        apiWithSync.saveStateSync(payload);
-      } else {
-        void window.qianliAPI.saveState(payload);
+      if (!window.qianliAPI.saveStateSync) {
+        void persistAsync(payload);
+        return;
+      }
+      try {
+        if (!window.qianliAPI.saveStateSync(payload)) reportSaveFailure();
+      } catch {
+        reportSaveFailure();
       }
     }
   };

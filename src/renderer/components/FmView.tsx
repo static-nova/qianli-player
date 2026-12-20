@@ -11,7 +11,7 @@ import {
   ThumbsDown
 } from 'lucide-react';
 import { useAuthStore } from '@renderer/stores/auth-store';
-import { useLibraryStore } from '@renderer/stores/library-store';
+import { beginListPlayback, useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { openTrackContextMenu } from './TrackContextMenu';
@@ -21,6 +21,7 @@ export function FmView() {
   const neteaseHealthy = neteaseStatus.loggedIn && !neteaseStatus.expired;
 
   const fmTracks = useLibraryStore((s) => s.fmTracks);
+  const accountEpoch = useLibraryStore((s) => s.accountEpoch);
   const loadingFm = useLibraryStore((s) => s.loadingFm);
   const likedIds = useLibraryStore((s) => s.likedIds.netease);
   const fetchPersonalFm = useLibraryStore((s) => s.fetchPersonalFm);
@@ -43,10 +44,11 @@ export function FmView() {
   const lastPrefetchLenRef = useRef<number>(-1);
 
   useEffect(() => {
-    if (neteaseHealthy && fmTracks.length === 0 && !loadingFm) {
+    const library = useLibraryStore.getState();
+    if (neteaseHealthy && library.fmTracks.length === 0 && !library.loadingFm) {
       void fetchPersonalFm(false);
     }
-  }, [neteaseHealthy, fmTracks.length, loadingFm, fetchPersonalFm]);
+  }, [neteaseHealthy, accountEpoch, fetchPersonalFm]);
 
   const currentTrack = currentIndex >= 0 ? (queue[currentIndex] ?? null) : null;
   const activeFmIndex = useMemo(() => {
@@ -78,7 +80,7 @@ export function FmView() {
 
   if (!neteaseHealthy) {
     return (
-      <div className="h-full overflow-y-auto thin-scroll flex flex-col items-center justify-center px-8 pb-[104px] text-center animate-fade-soft">
+      <div className="h-full overflow-y-auto thin-scroll flex flex-col items-center justify-center px-8 pb-8 text-center animate-fade-soft">
         <div
           className="w-16 h-16 rounded-2xl flex items-center justify-center mb-5"
           style={{
@@ -98,11 +100,7 @@ export function FmView() {
           type="button"
           onClick={() => openAuthModal('netease')}
           data-ripple="accent"
-          className="qianli-press qianli-ripple mt-6 h-10 px-5 rounded-xl text-[13px] font-medium cursor-pointer"
-          style={{
-            background: 'var(--accent-btn-bg)',
-            color: 'var(--accent-btn-text)'
-          }}
+          className="am-btn-primary qianli-ripple mt-6 h-10 px-6 rounded-[10px] text-[13px] font-semibold cursor-pointer"
         >
           扫码登录网易云解锁
         </button>
@@ -120,8 +118,10 @@ export function FmView() {
   };
 
   const handleNextFm = async () => {
+    const current = beginListPlayback();
     if (fmTracks.length === 0) {
       await fetchPersonalFm(false);
+      if (!current()) return;
       const refreshed = useLibraryStore.getState().fmTracks;
       if (refreshed[0]) {
         void playTrack(refreshed[0], refreshed, { isFmQueue: true });
@@ -134,6 +134,7 @@ export function FmView() {
     } else {
       const prevLen = fmTracks.length;
       await fetchPersonalFm(true);
+      if (!current()) return;
       const latestFm = useLibraryStore.getState().fmTracks;
       const fetchedNext = latestFm[prevLen] ?? latestFm[activeFmIndex + 1] ?? latestFm[0];
       if (fetchedNext) {
@@ -149,30 +150,30 @@ export function FmView() {
 
   const upcomingTracks = fmTracks.slice(activeFmIndex + 1, activeFmIndex + 3);
   const showCover = Boolean(displayTrack?.coverUrl) && brokenCoverUid !== displayTrack?.uid;
+  const displayAlbumId = displayTrack?.albumId?.trim() ?? '';
+  const canOpenDisplayAlbum = Boolean(displayAlbumId && displayAlbumId !== '0');
 
   return (
-    <div className="h-full overflow-y-auto thin-scroll px-6 xl:px-10 pt-4 pb-[116px]">
+    <div className="h-full overflow-y-auto thin-scroll px-6 xl:px-10 pt-4 pb-7">
       <div className="w-full max-w-[980px] mx-auto">
         {/* 顶栏 */}
-        <div className="flex items-center justify-between gap-4 mb-5">
+        <div
+          className="flex items-end justify-between gap-4 pb-3.5 mb-6"
+          style={{ borderBottom: '1px solid var(--divider)' }}
+        >
           <div>
-            <div className="flex items-center gap-2">
-              <span
-                className="text-[11px] px-2 py-0.5 rounded-full font-medium inline-flex items-center gap-1"
-                style={{
-                  background: 'var(--badge-netease-bg)',
-                  color: 'var(--badge-netease-text)'
-                }}
-              >
-                <Radio className="w-3 h-3" />
-                <span>私人漫游</span>
+            <div className="flex items-center gap-1.5 text-[11.5px] font-medium mb-0.5">
+              <Radio className="w-3.5 h-3.5" style={{ color: 'var(--am-accent)' }} />
+              <span className="font-semibold" style={{ color: 'var(--am-accent-text)' }}>
+                私人漫游
               </span>
-              <span className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+              <span style={{ color: 'var(--text-muted)' }}>·</span>
+              <span style={{ color: 'var(--text-muted)' }}>
                 根据你的网易云听歌偏好实时调音
               </span>
             </div>
             <h1
-              className="text-[22px] xl:text-[24px] font-bold tracking-tight mt-1"
+              className="am-display-title text-[26px] xl:text-[30px] font-bold leading-tight"
               style={{ color: 'var(--text-primary)' }}
             >
               私人 FM
@@ -183,7 +184,7 @@ export function FmView() {
             type="button"
             onClick={() => void fetchPersonalFm(false)}
             disabled={loadingFm}
-            className="qianli-press qianli-ripple h-8 px-3.5 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-50 cursor-pointer"
+            className="qianli-press qianli-ripple h-8 px-3 rounded-[9px] text-[12px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-50 cursor-pointer"
             style={{
               background: 'var(--surface-1)',
               border: '1px solid var(--divider)',
@@ -244,7 +245,7 @@ export function FmView() {
                 onPlay: (t) => void playTrack(t, fmTracks, { isFmQueue: true })
               });
             }}
-            className="rounded-3xl p-6 xl:p-8 backdrop-blur-2xl flex flex-col sm:flex-row items-center gap-7"
+            className="rounded-[18px] p-6 xl:p-8 backdrop-blur-xl flex flex-col sm:flex-row items-center gap-7"
             style={{
               background: 'var(--hero-card-bg)',
               border: '1px solid var(--hero-card-border)',
@@ -259,10 +260,9 @@ export function FmView() {
                 setLyricsOpen(true);
               }}
               title="点击展开沉浸歌词"
-              className="qianli-press relative w-[188px] h-[188px] xl:w-[220px] xl:h-[220px] rounded-2xl overflow-hidden shrink-0 flex items-center justify-center shadow-xl cursor-pointer group"
+              className="qianli-press am-artwork-hero relative w-[188px] h-[188px] xl:w-[220px] xl:h-[220px] rounded-[12px] overflow-hidden shrink-0 flex items-center justify-center cursor-pointer group"
               style={{
-                background: 'var(--surface-2)',
-                border: '1px solid var(--border-subtle)'
+                background: 'var(--surface-2)'
               }}
             >
               {showCover ? (
@@ -309,11 +309,12 @@ export function FmView() {
                     <span style={{ color: 'var(--text-muted)' }}>·</span>
                     <button
                       type="button"
-                      disabled={!displayTrack.albumId}
+                      disabled={!canOpenDisplayAlbum}
                       onClick={() => {
-                        if (displayTrack.albumId) void openAlbum(displayTrack.albumId);
+                        if (canOpenDisplayAlbum) void openAlbum(displayAlbumId);
                       }}
-                      className={displayTrack.albumId ? 'hover:underline cursor-pointer truncate max-w-[260px]' : 'truncate max-w-[260px]'}
+                      title={canOpenDisplayAlbum ? `打开专辑 · ${displayTrack.album}` : displayTrack.album}
+                      className={canOpenDisplayAlbum ? 'hover:underline cursor-pointer truncate max-w-[260px]' : 'truncate max-w-[260px]'}
                     >
                       {displayTrack.album}
                     </button>
@@ -322,16 +323,12 @@ export function FmView() {
               </div>
 
               {/* 控制按钮组 */}
-              <div className="mt-6 flex flex-wrap items-center justify-center sm:justify-start gap-3">
+              <div className="mt-6 flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
                 <button
                   type="button"
                   onClick={handlePlayOrPause}
                   data-ripple="accent"
-                  className="qianli-press qianli-ripple h-11 px-6 rounded-full text-[13.5px] font-medium inline-flex items-center gap-2 hover:opacity-90 cursor-pointer"
-                  style={{
-                    background: 'var(--accent-btn-bg)',
-                    color: 'var(--accent-btn-text)'
-                  }}
+                  className="am-btn-primary qianli-ripple h-10 px-6 rounded-[10px] text-[13.5px] font-semibold inline-flex items-center gap-2 cursor-pointer"
                 >
                   {isCurrentFmPlaying ? (
                     <>
@@ -352,11 +349,11 @@ export function FmView() {
                   title={isLiked ? '取消喜欢' : '喜欢'}
                   aria-label={isLiked ? '取消喜欢' : '喜欢'}
                   aria-pressed={isLiked}
-                  className="qianli-press-icon qianli-ripple w-11 h-11 rounded-full flex items-center justify-center acrylic-hover cursor-pointer"
+                  className="qianli-press-icon qianli-ripple w-10 h-10 rounded-[10px] flex items-center justify-center acrylic-hover cursor-pointer"
                   style={{
-                    background: 'var(--surface-2)',
-                    border: '1px solid var(--divider)',
-                    color: isLiked ? 'var(--badge-netease-text)' : 'var(--text-primary)'
+                    background: isLiked ? 'var(--heart-red-soft)' : 'var(--surface-2)',
+                    border: isLiked ? '1px solid var(--heart-red-border)' : '1px solid var(--divider)',
+                    color: isLiked ? 'var(--heart-red)' : 'var(--text-primary)'
                   }}
                 >
                   <Heart className={`w-4 h-4 ${isLiked ? 'fill-current qianli-heart-pop' : ''}`} />
@@ -367,7 +364,7 @@ export function FmView() {
                   onClick={handleTrashFm}
                   title="不喜欢，跳过并移入垃圾桶"
                   aria-label="不喜欢并跳过"
-                  className="qianli-press-icon qianli-ripple w-11 h-11 rounded-full flex items-center justify-center acrylic-hover cursor-pointer"
+                  className="qianli-press-icon qianli-ripple w-10 h-10 rounded-[10px] flex items-center justify-center acrylic-hover cursor-pointer"
                   style={{
                     background: 'var(--surface-2)',
                     border: '1px solid var(--divider)',
@@ -382,12 +379,7 @@ export function FmView() {
                   onClick={() => void handleNextFm()}
                   title="下一首"
                   aria-label="下一首 FM"
-                  className="qianli-press qianli-ripple h-11 px-4 rounded-full text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover cursor-pointer"
-                  style={{
-                    background: 'var(--surface-2)',
-                    border: '1px solid var(--divider)',
-                    color: 'var(--text-primary)'
-                  }}
+                  className="am-btn-secondary qianli-ripple h-10 px-4 rounded-[10px] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <SkipForward className="w-4 h-4" />
                   <span>下一首</span>

@@ -7,30 +7,76 @@ import {
   Loader2,
   Music2,
   Play,
+  Radio,
   RefreshCw,
-  Shuffle,
   Sparkles
 } from 'lucide-react';
+import { PlayIcon, ShuffleIcon } from './PlaybackIcons';
 import type { UnifiedPlaylist, UnifiedTrack } from '@shared/types';
 import { useAuthStore } from '@renderer/stores/auth-store';
 import { useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 
-function getGreetingPrefix(): string {
-  const hour = new Date().getHours();
-  if (hour < 6) return '夜深了';
-  if (hour < 11) return '早上好';
-  if (hour < 14) return '中午好';
-  if (hour < 18) return '下午好';
-  return '晚上好';
-}
+const HOME_MOOD_CARDS = [
+  {
+    title: '深夜 R&B',
+    subtitle: '微醺节奏 · 灵魂律动',
+    query: 'R&B 灵魂',
+    gradient: 'linear-gradient(135deg, #4338ca 0%, #6d28d9 52%, #a855f7 100%)'
+  },
+  {
+    title: '华语精选',
+    subtitle: '动人旋律 · 热播金曲',
+    query: '华语流行',
+    gradient: 'linear-gradient(135deg, #0284c7 0%, #0ea5e9 55%, #38bdf8 100%)'
+  },
+  {
+    title: '欧美流行',
+    subtitle: '全球榜单 · 潮流热单',
+    query: '欧美流行',
+    gradient: 'linear-gradient(135deg, #e11d48 0%, #f43f5e 52%, #fb7185 100%)'
+  },
+  {
+    title: '日系 ACG',
+    subtitle: '动漫原声 · 都市流行',
+    query: '日语 ACG',
+    gradient: 'linear-gradient(135deg, #0f766e 0%, #14b8a6 55%, #2dd4bf 100%)'
+  },
+  {
+    title: '专注轻音乐',
+    subtitle: '学习工作 · 舒缓纯音',
+    query: '轻音乐 专注',
+    gradient: 'linear-gradient(135deg, #1d4ed8 0%, #2563eb 52%, #60a5fa 100%)'
+  },
+  {
+    title: '电子氛围',
+    subtitle: '合成器 · 夜间漫游',
+    query: '电子 氛围',
+    gradient: 'linear-gradient(135deg, #b45309 0%, #ea580c 52%, #fb923c 100%)'
+  }
+] as const;
 
-function getDateParts(): { month: string; day: string; label: string } {
-  const now = new Date();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return { month: m, day: d, label: `${now.getMonth() + 1}月${now.getDate()}日` };
+function getHomeHeading(timestamp: number) {
+  const now = new Date(timestamp);
+  const hour = now.getHours();
+  const [period, eyebrowEn, eyebrowZh] =
+    hour < 6
+      ? ['深夜', 'LATE NIGHT', '深夜静听']
+      : hour < 11
+        ? ['早上', 'MORNING', '晨间唤醒']
+        : hour < 14
+          ? ['午间', 'MIDDAY', '午间片刻']
+          : hour < 18
+            ? ['下午', 'AFTERNOON', '午后漫游']
+            : ['今晚', 'EVENING', '今夜精选'];
+  return {
+    month: String(now.getMonth() + 1).padStart(2, '0'),
+    day: String(now.getDate()).padStart(2, '0'),
+    eyebrowEn,
+    eyebrowZh,
+    title: period + '想听什么？'
+  };
 }
 
 function formatPlayCount(count?: number): string {
@@ -80,17 +126,17 @@ function PlaylistShelf({
   const visibleItems = items.slice(safePage * pageSize, safePage * pageSize + pageSize);
 
   return (
-    <section className="mb-5 xl:mb-7">
-      <div className="flex items-center justify-between mb-2.5 xl:mb-3">
-        <div className="flex items-baseline gap-2 min-w-0">
+    <section className="mb-6 xl:mb-8">
+      <div className="flex items-center justify-between mb-3 xl:mb-3.5">
+        <div className="flex items-baseline gap-2.5 min-w-0">
           <h2
-            className="text-[15px] xl:text-[15.5px] font-bold tracking-tight truncate"
+            className="am-display-title text-[17px] xl:text-[18px] font-bold truncate"
             style={{ color: 'var(--text-primary)' }}
           >
             {title}
           </h2>
           {subtitle && (
-            <span className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+            <span className="text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
               {subtitle}
             </span>
           )}
@@ -124,13 +170,13 @@ function PlaylistShelf({
 
       {loading && items.length === 0 ? (
         <div
-          className="grid gap-3 xl:gap-3.5"
+          className="grid gap-3.5 xl:gap-4"
           style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
         >
           {Array.from({ length: pageSize }).map((_, idx) => (
             <div key={idx} className="space-y-2 animate-pulse">
               <div
-                className="aspect-square rounded-[14px]"
+                className="aspect-square rounded-[10px]"
                 style={{ background: 'var(--surface-1)' }}
               />
               <div
@@ -142,7 +188,7 @@ function PlaylistShelf({
         </div>
       ) : (
         <div
-          className="grid gap-3 xl:gap-3.5"
+          className="grid gap-3.5 xl:gap-4"
           style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
         >
           {visibleItems.map((pl) => {
@@ -157,10 +203,9 @@ function PlaylistShelf({
                 onClick={() => onOpenPlaylist(pl)}
               >
                 <div
-                  className="relative aspect-square rounded-[14px] overflow-hidden mb-2 flex items-center justify-center shadow-md"
+                  className="am-artwork-ring relative aspect-square rounded-[10px] overflow-hidden mb-2 flex items-center justify-center"
                   style={{
-                    background: 'var(--surface-2)',
-                    border: '1px solid var(--border-subtle)'
+                    background: 'var(--surface-2)'
                   }}
                 >
                   {showImg ? (
@@ -169,12 +214,12 @@ function PlaylistShelf({
                       alt={pl.name}
                       loading="lazy"
                       onError={() => onMarkBroken(pl.uid)}
-                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
                     />
                   ) : pl.isLiked ? (
                     <Heart
-                      className="w-9 h-9"
-                      style={{ color: 'var(--badge-netease-text)' }}
+                      className="w-9 h-9 fill-current"
+                      style={{ color: 'var(--heart-red)' }}
                     />
                   ) : (
                     <Disc3 className="w-9 h-9 opacity-35" style={{ color: 'var(--text-secondary)' }} />
@@ -182,12 +227,12 @@ function PlaylistShelf({
 
                   {/* 右上角热度磨砂徽标 */}
                   {badgeText && (
-                    <span className="absolute top-2 right-2 px-1.5 py-[2px] rounded-full text-[9.5px] font-semibold text-white bg-black/40 backdrop-blur-md flex items-center gap-1 tabular-nums">
+                    <span className="absolute top-2 right-2 px-1.5 py-[2px] rounded-full text-[9.5px] font-semibold text-white bg-black/42 backdrop-blur-md flex items-center gap-1 tabular-nums">
                       {badgeText}
                     </span>
                   )}
 
-                  {/* 右下角悬浮播放钮（延续原版黑白极简主按钮配色） */}
+                  {/* 右下角 Apple Music 风格磨砂悬浮播放钮（悬停切为苹果红） */}
                   <button
                     type="button"
                     onClick={(e) => {
@@ -197,19 +242,14 @@ function PlaylistShelf({
                     title={`立即播放 ${pl.name}`}
                     aria-label={`立即播放 ${pl.name}`}
                     data-ripple="accent"
-                    className="qianli-card-fab qianli-ripple absolute bottom-2.5 right-2.5 w-9 h-9 rounded-full flex items-center justify-center shadow-lg cursor-pointer"
-                    style={{
-                      background: 'var(--accent-btn-bg)',
-                      color: 'var(--accent-btn-text)',
-                      boxShadow: '0 6px 18px rgba(0, 0, 0, 0.28)'
-                    }}
+                    className="qianli-card-fab qianli-ripple absolute bottom-2.5 right-2.5 w-8 h-8 rounded-full flex items-center justify-center shadow-lg cursor-pointer"
                   >
-                    <Play className="w-4 h-4 fill-current ml-0.5" />
+                    <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
                   </button>
                 </div>
 
                 <div
-                  className="text-[12px] xl:text-[12.5px] font-medium leading-[1.36] line-clamp-2"
+                  className="text-[12.5px] xl:text-[13px] font-medium leading-[1.35] tracking-[-0.006em] line-clamp-2"
                   style={{ color: 'var(--text-primary)' }}
                 >
                   {pl.name}
@@ -225,12 +265,15 @@ function PlaylistShelf({
 
 export function HomeView() {
   const statuses = useAuthStore((s) => s.statuses);
-  const playlists = useLibraryStore((s) => s.playlists);
-  const homeDiscover = useLibraryStore((s) => s.homeDiscover);
+  const homeDiscover = useLibraryStore((s) => s.homePreview ?? s.homeDiscover);
+  const sourceTracks = useLibraryStore((s) => s.homeDiscover?.dailyTracks) ?? [];
   const loadingHome = useLibraryStore((s) => s.loadingHome);
   const fetchHomeDiscover = useLibraryStore((s) => s.fetchHomeDiscover);
+  const toplists = useLibraryStore((s) => s.toplists);
+  const fetchToplists = useLibraryStore((s) => s.fetchToplists);
   const selectPlaylist = useLibraryStore((s) => s.selectPlaylist);
   const playPlaylistDirect = useLibraryStore((s) => s.playPlaylistDirect);
+  const executeSearch = useLibraryStore((s) => s.executeSearch);
 
   const currentTrackUid = usePlayerStore((s) =>
     s.currentIndex >= 0 ? s.queue[s.currentIndex]?.uid ?? null : null
@@ -260,22 +303,28 @@ export function HomeView() {
     };
   }, []);
 
-  const dateParts = useMemo(() => getDateParts(), [clockTick]);
-  const greeting = useMemo(() => getGreetingPrefix(), [clockTick]);
+  useEffect(() => {
+    if (toplists.length === 0) {
+      void fetchToplists();
+    }
+  }, [toplists.length, fetchToplists]);
 
-  const userName =
-    statuses.netease.loggedIn && statuses.netease.nickname
-      ? statuses.netease.nickname
-      : '浅璃听众';
-
-  const myPlaylists = useMemo(() => {
-    return statuses.netease.loggedIn ? playlists.netease : [];
-  }, [playlists.netease, statuses.netease.loggedIn]);
+  const dateParts = useMemo(() => getHomeHeading(clockTick), [clockTick]);
 
   const dailyTracks = homeDiscover?.dailyTracks ?? [];
   const heroPreviewTracks = dailyTracks.slice(0, 3);
+  const featuredDailyTracks = useMemo(() => dailyTracks.slice(3, 12), [dailyTracks]);
+  const featuredCharts = useMemo(() => {
+    const official = toplists.filter((item) => item.previewTracks.length > 0);
+    return (official.length > 0 ? official : toplists).slice(0, 4);
+  }, [toplists]);
   const heroFrontTrack = dailyTracks[0] ?? null;
   const heroBackTrack = dailyTracks[1] ?? dailyTracks[0] ?? null;
+
+  const handleOpenMood = (query: string) => {
+    setActiveView('search');
+    void executeSearch(query, 'playlist');
+  };
 
   const heroArtistsSubtitle = useMemo(() => {
     const artists = Array.from(
@@ -290,55 +339,54 @@ export function HomeView() {
   }, [dailyTracks, statuses.netease.loggedIn]);
 
   const handlePlayDailyAll = () => {
-    if (dailyTracks.length === 0) {
+    if (sourceTracks.length === 0) {
       void fetchHomeDiscover(true);
       return;
     }
-    const playable = dailyTracks.filter((t) => t.playable);
-    const list = playable.length > 0 ? playable : dailyTracks;
+    const playable = sourceTracks.filter((t) => t.playable);
+    const list = playable.length > 0 ? playable : sourceTracks;
     void playTrack(list[0], list);
   };
 
   const handleShuffleDaily = () => {
-    if (dailyTracks.length === 0) return;
-    const playable = dailyTracks.filter((t) => t.playable);
-    const list = shuffleCopy(playable.length > 0 ? playable : dailyTracks);
+    if (sourceTracks.length === 0) return;
+    const playable = sourceTracks.filter((t) => t.playable);
+    const list = shuffleCopy(playable.length > 0 ? playable : sourceTracks);
     showToast('已随机混排 · 每日推荐');
     void playTrack(list[0], list);
   };
 
   return (
-    <div className="h-full overflow-y-auto thin-scroll pb-[104px]">
+    <div className="h-full overflow-y-auto thin-scroll pb-7">
       <div className="w-full max-w-[1440px] mx-auto px-6 xl:px-9 pt-1">
-        {/* 问候头部 */}
-        <div className="flex items-end justify-between gap-4 mb-3.5 xl:mb-5">
+        {/* 日期与时段标题 */}
+        <div
+          className="flex items-end justify-between gap-4 pb-3.5 mb-5 xl:mb-6"
+          style={{ borderBottom: '1px solid var(--divider)' }}
+        >
           <div className="min-w-0">
             <div
-              className="text-[11px] font-medium tracking-wide mb-0.5 flex items-center gap-1.5"
+              className="text-[11px] font-semibold tracking-[0.12em] uppercase mb-1.5 flex items-center gap-1.5"
               style={{ color: 'var(--text-muted)' }}
             >
-              <span>{dateParts.label}</span>
-              <span>·</span>
-              <span>
-                {statuses.netease.loggedIn
-                  ? '网易云已连接 · 推荐已就绪'
-                  : '网易云音乐 · 浅璃曲库'}
-              </span>
+              <span>{dateParts.eyebrowEn}</span>
+              <span className="opacity-45">·</span>
+              <span className="tracking-[0.06em]">{dateParts.eyebrowZh}</span>
             </div>
             <h1
-              className="text-[22px] xl:text-[24px] font-bold tracking-tight truncate"
+              className="am-display-title text-[26px] xl:text-[30px] font-bold leading-tight truncate"
               style={{ color: 'var(--text-primary)' }}
             >
-              {greeting}，{userName}
+              {dateParts.title}
             </h1>
           </div>
 
           <button
             type="button"
-            onClick={() => void fetchHomeDiscover(true)}
+            onClick={() => void fetchHomeDiscover('next')}
             disabled={loadingHome}
             title="刷新推荐内容"
-            className="qianli-press qianli-ripple h-8 px-3 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-50 cursor-pointer shrink-0"
+            className="qianli-press qianli-ripple h-8 px-3 rounded-[9px] text-[12px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-50 cursor-pointer shrink-0"
             style={{
               background: 'var(--surface-1)',
               border: '1px solid var(--divider)',
@@ -350,34 +398,26 @@ export function HomeView() {
             ) : (
               <RefreshCw className="w-3.5 h-3.5" />
             )}
-            <span>换一批</span>
+            <span>{loadingHome ? '更新中' : '换一批'}</span>
           </button>
         </div>
 
-        {/* 英雄卡片：每日推荐（紧凑高度 + 歌名歌手紧邻 + 错位双封面） */}
-        <section
-          className="relative rounded-[18px] xl:rounded-[20px] px-5 py-3.5 xl:px-6 xl:py-5 mb-5 xl:mb-7 overflow-hidden backdrop-blur-2xl"
-          style={{
-            background: 'var(--hero-card-bg)',
-            border: '1px solid var(--hero-card-border)',
-            boxShadow: 'var(--hero-shadow)'
-          }}
-        >
-          {/* 背景巨型日期水印 */}
-          <div
-            className="pointer-events-none select-none absolute left-[32%] top-1/2 -translate-y-1/2 text-[88px] xl:text-[108px] font-black tracking-tighter leading-none tabular-nums"
-            style={{ color: 'var(--hero-watermark)' }}
-            aria-hidden="true"
+        {/* 首屏双栏 Bento：每日推荐 + 私人 FM */}
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_248px] xl:grid-cols-[minmax(0,1fr)_276px] gap-4 mb-6 xl:mb-8">
+          <section
+            className="relative rounded-[16px] xl:rounded-[18px] px-5 py-4 xl:px-6 xl:py-5 overflow-hidden backdrop-blur-xl flex flex-col justify-center"
+            style={{
+              background: 'var(--hero-card-bg)',
+              border: '1px solid var(--hero-card-border)',
+              boxShadow: 'var(--hero-shadow)'
+            }}
           >
-            {dateParts.month}·{dateParts.day}
-          </div>
-
-          {/* 封面氛围微光底衬（与原版氛围光球配色一致） */}
-          <div
-            className="pointer-events-none absolute -right-12 -top-14 w-64 h-64 rounded-full blur-[78px] opacity-20 transition-colors duration-1000"
-            style={{ background: ambientColors[0] }}
-            aria-hidden="true"
-          />
+            {/* 封面氛围微光底衬 */}
+            <div
+              className="pointer-events-none absolute -right-12 -top-14 w-64 h-64 rounded-full blur-[78px] opacity-20 transition-colors duration-1000"
+              style={{ background: ambientColors[0] }}
+              aria-hidden="true"
+            />
 
           <div className="relative z-10 flex items-center justify-between gap-4 xl:gap-5">
             {/* 左区：标题与主操作钮 */}
@@ -414,44 +454,29 @@ export function HomeView() {
                 {heroArtistsSubtitle}
               </p>
 
-              <div className="flex items-center gap-2">
+              <div className="daily-actions" role="group" aria-label="每日推荐操作">
                 <button
                   type="button"
                   onClick={handlePlayDailyAll}
                   disabled={loadingHome && dailyTracks.length === 0}
+                  aria-label="播放每日推荐"
+                  title="播放每日推荐"
                   data-ripple="accent"
-                  className="qianli-press qianli-ripple h-7.5 xl:h-8 px-3.5 xl:px-4 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-45 cursor-pointer"
-                  style={{
-                    background: 'var(--accent-btn-bg)',
-                    color: 'var(--accent-btn-text)'
-                  }}
+                  className="am-btn-primary qianli-ripple"
                 >
-                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <PlayIcon size={16} />
                   <span>播放</span>
                 </button>
-
                 <button
                   type="button"
                   onClick={handleShuffleDaily}
                   disabled={dailyTracks.length === 0}
-                  title="随机漫游每日推荐"
-                  className="qianli-press-icon qianli-ripple w-7.5 h-7.5 xl:w-8 xl:h-8 rounded-full inline-flex items-center justify-center acrylic-hover disabled:opacity-40 cursor-pointer"
-                  style={{
-                    background: 'var(--surface-1)',
-                    border: '1px solid var(--divider)',
-                    color: 'var(--text-secondary)'
-                  }}
+                  aria-label="随机播放每日推荐"
+                  title="随机播放每日推荐"
+                  className="am-btn-secondary qianli-ripple"
                 >
-                  <Shuffle className="w-3.5 h-3.5" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setActiveView('daily')}
-                  className="qianli-press qianli-ripple h-7.5 xl:h-8 px-2.5 rounded-full text-[11.5px] font-medium acrylic-hover cursor-pointer"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  全部 &gt;
+                  <ShuffleIcon size={16} />
+                  <span>随机</span>
                 </button>
               </div>
             </div>
@@ -479,13 +504,13 @@ export function HomeView() {
                       key={track.uid}
                       type="button"
                       data-current={isCurrent ? 'true' : 'false'}
-                      onClick={() => void playTrack(track, dailyTracks)}
+                      onClick={() => void playTrack(track, sourceTracks)}
                       className="qianli-press-row qianli-ripple group flex items-center gap-2 px-2.5 py-1 xl:py-1.5 rounded-xl text-left cursor-pointer min-w-0"
                     >
                       <span
                         className="text-[11px] font-bold tabular-nums w-5 shrink-0"
                         style={{
-                          color: isCurrent ? 'var(--text-primary)' : 'var(--text-muted)'
+                          color: isCurrent ? 'var(--am-accent-text)' : 'var(--text-muted)'
                         }}
                       >
                         {String(idx + 1).padStart(2, '0')}
@@ -496,7 +521,7 @@ export function HomeView() {
                         }`}
                         style={{
                           color: isCurrent
-                            ? 'var(--text-primary)'
+                            ? 'var(--am-accent-text)'
                             : idx === 2
                               ? 'var(--text-secondary)'
                               : 'var(--text-primary)'
@@ -512,12 +537,29 @@ export function HomeView() {
                       </span>
                       {isCurrent && isPlaying && (
                         <span
-                          className="ml-auto flex items-end gap-[2px] h-3 shrink-0"
-                          style={{ color: 'var(--text-primary)' }}
+                          role="button"
+                          tabIndex={0}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            usePlayerStore.getState().togglePlay();
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              usePlayerStore.getState().togglePlay();
+                            }
+                          }}
+                          title="暂停"
+                          aria-label={`暂停 ${track.title}`}
+                          className="ml-auto w-5 h-5 rounded-[5px] flex items-center justify-center shrink-0 cursor-pointer"
+                          style={{ color: 'var(--am-accent)' }}
                         >
-                          <span className="w-[2px] h-3 rounded-full bg-current eq-bar-1" />
-                          <span className="w-[2px] h-3 rounded-full bg-current eq-bar-2" />
-                          <span className="w-[2px] h-3 rounded-full bg-current eq-bar-3" />
+                          <span className="flex items-end gap-[2px] h-3" aria-hidden="true">
+                            <span className="w-[2px] h-3 rounded-full bg-current eq-bar-1" />
+                            <span className="w-[2px] h-3 rounded-full bg-current eq-bar-2" />
+                            <span className="w-[2px] h-3 rounded-full bg-current eq-bar-3" />
+                          </span>
                         </span>
                       )}
                     </button>
@@ -538,10 +580,9 @@ export function HomeView() {
               className="qianli-press relative w-[118px] h-[94px] xl:w-[132px] xl:h-[108px] shrink-0 flex items-center justify-end pr-1 cursor-pointer group"
             >
               <div
-                className="w-[68px] h-[68px] xl:w-[78px] xl:h-[78px] rounded-[13px] xl:rounded-[14px] overflow-hidden shadow-md absolute left-1 top-1/2 -translate-y-1/2 -rotate-6 opacity-85 flex items-center justify-center"
+                className="am-artwork-ring w-[68px] h-[68px] xl:w-[78px] xl:h-[78px] rounded-[10px] overflow-hidden absolute left-1 top-1/2 -translate-y-1/2 -rotate-6 opacity-85 flex items-center justify-center"
                 style={{
-                  background: 'var(--surface-2)',
-                  border: '1px solid var(--border-subtle)'
+                  background: 'var(--surface-2)'
                 }}
               >
                 {heroBackTrack?.coverUrl && !brokenCovers[`hero-b-${heroBackTrack.uid}`] ? (
@@ -557,10 +598,9 @@ export function HomeView() {
               </div>
 
               <div
-                className="relative z-10 w-[88px] h-[88px] xl:w-[100px] xl:h-[100px] rounded-[15px] xl:rounded-[16px] overflow-hidden shadow-xl flex items-center justify-center transition-transform duration-300 group-hover:scale-[1.03]"
+                className="am-artwork-hero relative z-10 w-[88px] h-[88px] xl:w-[100px] xl:h-[100px] rounded-[11px] overflow-hidden flex items-center justify-center transition-transform duration-300 group-hover:scale-[1.03]"
                 style={{
-                  background: 'var(--surface-2)',
-                  border: '2px solid var(--border-subtle)'
+                  background: 'var(--surface-2)'
                 }}
               >
                 {heroFrontTrack?.coverUrl && !brokenCovers[`hero-f-${heroFrontTrack.uid}`] ? (
@@ -578,10 +618,170 @@ export function HomeView() {
           </div>
         </section>
 
-        {/* 分区一：今日为你推荐（网易云推荐歌单接口） */}
+          {/* 右辅卡：私人 FM 漫游入口 */}
+          <section
+            className="relative rounded-[16px] xl:rounded-[18px] p-5 overflow-hidden backdrop-blur-xl flex flex-col justify-between gap-4"
+            style={{
+              background: 'var(--hero-card-bg)',
+              border: '1px solid var(--hero-card-border)',
+              boxShadow: 'var(--hero-shadow)'
+            }}
+          >
+            <div
+              className="pointer-events-none absolute -right-10 -bottom-10 w-40 h-40 rounded-full blur-[60px] opacity-25"
+              style={{ background: 'var(--am-accent)' }}
+              aria-hidden="true"
+            />
+            <div className="relative z-10">
+              <div
+                className="inline-flex items-center gap-1.5 text-[11px] font-medium mb-1"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <Radio className="w-3.5 h-3.5" />
+                <span>PERSONAL RADIO</span>
+              </div>
+              <h2
+                className="text-[19px] xl:text-[21px] font-bold tracking-tight leading-snug"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                私人 FM
+              </h2>
+              <p
+                className="text-[11.5px] xl:text-[12px] mt-1 leading-relaxed"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                顺着你的口味持续播放，随时遇见下一首喜欢的歌
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setActiveView('fm')}
+              className="relative z-10 qianli-press qianli-ripple w-full h-9 px-3.5 rounded-[10px] flex items-center justify-between text-[12.5px] font-semibold acrylic-hover cursor-pointer"
+              style={{
+                background: 'var(--surface-2)',
+                border: '1px solid var(--divider)',
+                color: 'var(--text-primary)'
+              }}
+            >
+              <span className="inline-flex items-center gap-2">
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>开启漫游</span>
+              </span>
+              <ChevronRight className="w-3.5 h-3.5 opacity-70" />
+            </button>
+          </section>
+        </div>
+
+        {/* 分区一：今日精选单曲（展示日推第 4~12 首，点选即播） */}
+        {featuredDailyTracks.length > 0 && (
+          <section className="mb-6 xl:mb-8">
+            <div className="flex items-center justify-between mb-3 xl:mb-3.5">
+              <div className="flex items-baseline gap-2.5 min-w-0">
+                <h2
+                  className="am-display-title text-[17px] xl:text-[18px] font-bold truncate"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  今日精选单曲
+                </h2>
+                <span className="text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+                  为你挑出的好听新歌
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveView('daily')}
+                className="qianli-press inline-flex items-center gap-0.5 text-[12px] font-medium cursor-pointer hover:opacity-80 transition-opacity"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <span>全部日推</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {featuredDailyTracks.map((track) => {
+                const isCurrent = currentTrackUid === track.uid;
+                const showCover = Boolean(track.coverUrl) && !brokenCovers[`pick-${track.uid}`];
+                return (
+                  <button
+                    key={track.uid}
+                    type="button"
+                    data-current={isCurrent ? 'true' : 'false'}
+                    onClick={() => void playTrack(track, sourceTracks)}
+                    className="qianli-press-row qianli-ripple group flex items-center gap-3 p-2 rounded-[11px] text-left cursor-pointer min-w-0"
+                    style={{
+                      background: isCurrent ? 'var(--nav-active-bg)' : 'var(--surface-1)',
+                      border: '1px solid var(--divider)'
+                    }}
+                  >
+                    <div
+                      className="relative w-11 h-11 rounded-[8px] overflow-hidden shrink-0 flex items-center justify-center"
+                      style={{ background: 'var(--surface-2)' }}
+                    >
+                      {showCover ? (
+                        <img
+                          src={track.coverUrl}
+                          alt={track.title}
+                          loading="lazy"
+                          onError={() => markBroken(`pick-${track.uid}`)}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <Music2 className="w-4 h-4 opacity-45" style={{ color: 'var(--text-muted)' }} />
+                      )}
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <div
+                        className="text-[13px] font-semibold truncate"
+                        style={{ color: isCurrent ? 'var(--am-accent-text)' : 'var(--text-primary)' }}
+                      >
+                        {track.title}
+                      </div>
+                      <div className="text-[11.5px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                        {track.artists.join(' / ') || '未知歌手'}
+                      </div>
+                    </div>
+
+                    {isCurrent && isPlaying && (
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          usePlayerStore.getState().togglePlay();
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            usePlayerStore.getState().togglePlay();
+                          }
+                        }}
+                        title="暂停"
+                        aria-label={`暂停 ${track.title}`}
+                        className="w-6 h-6 rounded-[6px] flex items-center justify-center shrink-0 cursor-pointer"
+                        style={{ color: 'var(--am-accent)' }}
+                      >
+                        <span className="flex items-end gap-[2px] h-3" aria-hidden="true">
+                          <span className="w-[2px] h-3 rounded-full bg-current eq-bar-1" />
+                          <span className="w-[2px] h-3 rounded-full bg-current eq-bar-2" />
+                          <span className="w-[2px] h-3 rounded-full bg-current eq-bar-3" />
+                        </span>
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* 分区二：今日为你推荐 */}
         <PlaylistShelf
           title="今日为你推荐"
-          subtitle={statuses.netease.loggedIn ? '网易云每日推荐歌单' : '网易云热门口味推荐'}
+          subtitle={statuses.netease.loggedIn ? '为你定制' : '热门口味'}
           items={homeDiscover?.recommendPlaylists ?? []}
           collapsed={sidebarCollapsed}
           loading={loadingHome}
@@ -591,10 +791,128 @@ export function HomeView() {
           onPlayPlaylist={(pl) => void playPlaylistDirect(pl)}
         />
 
-        {/* 分区二：精选好歌单（首屏优先紧接露出两排发现推荐） */}
+        {/* 分区三：热门榜单精选（2x2 官方榜单预览） */}
+        {featuredCharts.length > 0 && (
+          <section className="mb-6 xl:mb-8">
+            <div className="flex items-center justify-between mb-3 xl:mb-3.5">
+              <div className="flex items-baseline gap-2.5 min-w-0">
+                <h2
+                  className="am-display-title text-[17px] xl:text-[18px] font-bold truncate"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  热门榜单
+                </h2>
+                <span className="text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+                  实时热度风向
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveView('toplist')}
+                className="qianli-press inline-flex items-center gap-0.5 text-[12px] font-medium cursor-pointer hover:opacity-80 transition-opacity"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <span>全部榜单</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              {featuredCharts.map((item) => {
+                const pl = item.playlist;
+                const showImg = Boolean(pl.coverUrl) && !brokenCovers[`chart-${pl.uid}`];
+                return (
+                  <div
+                    key={pl.uid}
+                    onClick={() => void selectPlaylist(pl)}
+                    className="qianli-card-lift group p-3 rounded-[14px] flex items-center gap-3.5 cursor-pointer acrylic-hover min-w-0"
+                    style={{
+                      background: 'var(--surface-1)',
+                      border: '1px solid var(--divider)'
+                    }}
+                  >
+                    <div
+                      className="am-artwork-ring relative w-[84px] h-[84px] rounded-[10px] overflow-hidden shrink-0 flex items-center justify-center"
+                      style={{ background: 'var(--surface-2)' }}
+                    >
+                      {showImg ? (
+                        <img
+                          src={pl.coverUrl}
+                          alt={pl.name}
+                          loading="lazy"
+                          onError={() => markBroken(`chart-${pl.uid}`)}
+                          className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+                        />
+                      ) : (
+                        <Disc3 className="w-7 h-7 opacity-35" style={{ color: 'var(--text-secondary)' }} />
+                      )}
+                      {item.updateFrequency && (
+                        <span className="absolute top-1 left-1 px-1.5 py-[1px] rounded text-[9px] font-medium text-white bg-black/45 backdrop-blur-md">
+                          {item.updateFrequency}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void playPlaylistDirect(pl);
+                        }}
+                        title={`立即播放 ${pl.name}`}
+                        aria-label={`立即播放 ${pl.name}`}
+                        data-ripple="accent"
+                        className="qianli-card-fab qianli-ripple absolute bottom-1.5 right-1.5 w-7 h-7 rounded-full flex items-center justify-center shadow-md cursor-pointer"
+                      >
+                        <Play className="w-3 h-3 fill-current ml-0.5" />
+                      </button>
+                    </div>
+
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-[14px] font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                          {pl.name}
+                        </h3>
+                        {pl.playCount ? (
+                          <span className="text-[10.5px] tabular-nums shrink-0" style={{ color: 'var(--text-muted)' }}>
+                            {formatPlayCount(pl.playCount)}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="space-y-0.5">
+                        {item.previewTracks.slice(0, 3).map((pt, idx) => (
+                          <div
+                            key={`${pl.uid}-p-${idx}`}
+                            className="text-[11.5px] truncate flex items-center gap-1.5"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            <span
+                              className="text-[10.5px] font-bold tabular-nums w-3 shrink-0"
+                              style={{ color: idx === 0 ? 'var(--badge-netease-text)' : 'var(--text-muted)' }}
+                            >
+                              {idx + 1}
+                            </span>
+                            <span className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>
+                              {pt.first}
+                            </span>
+                            {pt.second && (
+                              <span className="truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                - {pt.second}
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* 分区四：精选好歌单 */}
         <PlaylistShelf
           title="精选好歌单"
-          subtitle="网易云热度精选"
+          subtitle="编辑精选"
           items={homeDiscover?.curatedPlaylists ?? []}
           collapsed={sidebarCollapsed}
           loading={loadingHome}
@@ -604,21 +922,48 @@ export function HomeView() {
           onPlayPlaylist={(pl) => void playPlaylistDirect(pl)}
         />
 
-        {/* 分区三：已登录的网易云个人歌单 */}
-        {myPlaylists.length > 0 ? (
-          <PlaylistShelf
-            title="我的歌单"
-            subtitle="网易云已同步歌单"
-            items={myPlaylists}
-            collapsed={sidebarCollapsed}
-            brokenCovers={brokenCovers}
-            onMarkBroken={markBroken}
-            onOpenPlaylist={(pl) => void selectPlaylist(pl)}
-            onPlayPlaylist={(pl) => void playPlaylistDirect(pl)}
-          />
-        ) : (
+        {/* 分区五：按氛围与场景探索 */}
+        <section className="mb-6 xl:mb-8">
+          <div className="flex items-baseline gap-2.5 mb-3 xl:mb-3.5">
+            <h2
+              className="am-display-title text-[17px] xl:text-[18px] font-bold truncate"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              按氛围探索
+            </h2>
+            <span className="text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+              流派与场景歌单
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            {HOME_MOOD_CARDS.map((card) => (
+              <button
+                key={card.title}
+                type="button"
+                onClick={() => handleOpenMood(card.query)}
+                className="qianli-card-lift qianli-ripple group relative h-[78px] rounded-[12px] p-3 overflow-hidden text-left cursor-pointer flex flex-col justify-end"
+                style={{ background: card.gradient }}
+              >
+                <Music2
+                  className="pointer-events-none absolute -right-2 -top-2 w-12 h-12 text-white/15 rotate-12 transition-transform duration-300 group-hover:scale-110"
+                  aria-hidden="true"
+                />
+                <div className="relative z-10 text-[13.5px] font-bold text-white leading-tight truncate">
+                  {card.title}
+                </div>
+                <div className="relative z-10 text-[10.5px] text-white/80 mt-0.5 truncate">
+                  {card.subtitle}
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        {/* 未登录提示横幅（已登录时歌单已在侧边栏展示，不再重复占位） */}
+        {!statuses.netease.loggedIn && (
           <section
-            className="mb-7 px-5 py-3.5 rounded-2xl flex flex-wrap items-center justify-between gap-3"
+            className="mb-7 px-5 py-3.5 rounded-[14px] flex flex-wrap items-center justify-between gap-3"
             style={{
               background: 'var(--surface-1)',
               border: '1px solid var(--divider)'
@@ -629,7 +974,7 @@ export function HomeView() {
                 连接网易云账号，解锁私人日推与个人歌单
               </div>
               <div className="text-[11.5px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                登录后自动在主页与左侧边栏同步你的收藏歌单
+                登录后自动在左侧边栏同步你的收藏歌单
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -637,11 +982,7 @@ export function HomeView() {
                 type="button"
                 onClick={() => openAuthModal('netease')}
                 data-ripple="accent"
-                className="qianli-press qianli-ripple h-8 px-3.5 rounded-full text-[12px] font-medium hover:opacity-90 cursor-pointer"
-                style={{
-                  background: 'var(--accent-btn-bg)',
-                  color: 'var(--accent-btn-text)'
-                }}
+                className="am-btn-primary qianli-ripple h-8 px-4 rounded-[9px] text-[12px] font-semibold cursor-pointer"
               >
                 登录网易云
               </button>

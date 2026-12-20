@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, type MouseEvent } from 'react';
-import { Cloud, Loader2, Play, RefreshCw, Shuffle } from 'lucide-react';
+import { Cloud, Loader2, RefreshCw } from 'lucide-react';
+import { PlayIcon, ShuffleIcon } from './PlaybackIcons';
 import type { UnifiedTrack } from '@shared/types';
 import { useAuthStore } from '@renderer/stores/auth-store';
-import { useLibraryStore } from '@renderer/stores/library-store';
+import { playPagedTrack, beginListPlayback, useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { openTrackContextMenu } from './TrackContextMenu';
@@ -32,6 +33,7 @@ export function CloudView() {
 
   const cloudTracks = useLibraryStore((s) => s.cloudTracks);
   const cloudMeta = useLibraryStore((s) => s.cloudMeta);
+  const accountEpoch = useLibraryStore((s) => s.accountEpoch);
   const loadingCloud = useLibraryStore((s) => s.loadingCloud);
   const loadingMoreCloud = useLibraryStore((s) => s.loadingMoreCloud);
   const likedIds = useLibraryStore((s) => s.likedIds.netease);
@@ -50,17 +52,17 @@ export function CloudView() {
   const showToast = useUiStore((s) => s.showToast);
 
   const likedIdSet = useMemo(() => new Set(likedIds), [likedIds]);
-  const playableTracks = useMemo(() => cloudTracks.filter((t) => t.playable), [cloudTracks]);
 
   useEffect(() => {
-    if (neteaseHealthy && cloudTracks.length === 0 && !loadingCloud) {
+    const library = useLibraryStore.getState();
+    if (neteaseHealthy && library.cloudTracks.length === 0 && !library.loadingCloud) {
       void fetchUserCloud(true);
     }
-  }, [neteaseHealthy, cloudTracks.length, loadingCloud, fetchUserCloud]);
+  }, [neteaseHealthy, accountEpoch, fetchUserCloud]);
 
   const handlePlayRow = useCallback(
     (track: UnifiedTrack) => {
-      void playTrack(track, cloudTracks);
+      playPagedTrack(track, cloudTracks, true);
     },
     [playTrack, cloudTracks]
   );
@@ -99,7 +101,7 @@ export function CloudView() {
 
   if (!neteaseHealthy) {
     return (
-      <div className="h-full overflow-y-auto thin-scroll flex flex-col items-center justify-center px-8 pb-[104px] text-center animate-fade-soft">
+      <div className="h-full overflow-y-auto thin-scroll flex flex-col items-center justify-center px-8 pb-8 text-center animate-fade-soft">
         <div
           className="w-16 h-16 rounded-2xl flex items-center justify-center mb-5"
           style={{
@@ -119,11 +121,7 @@ export function CloudView() {
           type="button"
           onClick={() => openAuthModal('netease')}
           data-ripple="accent"
-          className="qianli-press qianli-ripple mt-6 h-10 px-5 rounded-xl text-[13px] font-medium cursor-pointer"
-          style={{
-            background: 'var(--accent-btn-bg)',
-            color: 'var(--accent-btn-text)'
-          }}
+          className="am-btn-primary qianli-ripple mt-6 h-10 px-6 rounded-[10px] text-[13px] font-semibold cursor-pointer"
         >
           扫码登录网易云解锁
         </button>
@@ -136,54 +134,57 @@ export function CloudView() {
       ? Math.min(100, Math.max(0, (cloudMeta.sizeBytes / cloudMeta.maxSizeBytes) * 100))
       : 0;
 
-  const handlePlayAll = () => {
-    const list = playableTracks.length > 0 ? playableTracks : cloudTracks;
-    if (list.length === 0) return;
+  const playAll = async (shuffle: boolean) => {
+    const current = beginListPlayback();
+    const before = useLibraryStore.getState();
+    if (!shuffle && before.cloudMeta.hasMore && before.cloudTracks.some(t => t.playable)) {
+      playPagedTrack(before.cloudTracks.find(t => t.playable)!, before.cloudTracks, true);
+      return;
+    }
+    if (before.cloudMeta.hasMore) await before.loadAllCloudTracks();
+    const latest = useLibraryStore.getState();
+    if (!current() || latest.accountEpoch !== before.accountEpoch) return;
+    if (latest.cloudMeta.hasMore) {
+      showToast('云盘尚未加载完整，请稍后重试');
+      return;
+    }
+    const tracks = latest.cloudTracks;
+    if (!tracks.length) return;
+    const playable = tracks.filter((t) => t.playable);
+    const base = playable.length ? playable : tracks;
+    const list = shuffle ? shuffleCopy(base) : base;
+    if (shuffle) showToast('已随机混排 · ' + list.length + ' 首');
     void playTrack(list[0], list);
   };
 
-  const handleShuffle = () => {
-    const base = playableTracks.length > 0 ? playableTracks : cloudTracks;
-    if (base.length === 0) return;
-    const shuffled = shuffleCopy(base);
-    showToast('已随机混排 · 音乐云盘');
-    void playTrack(shuffled[0], shuffled);
-  };
-
   return (
-    <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-[112px]">
+    <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-7">
       <div className="w-full max-w-[1440px] mx-auto">
-        {/* 云盘头部 */}
-        <div className="px-7 xl:px-9 pt-2 pb-6 flex flex-col sm:flex-row sm:items-end gap-6">
+        {/* Apple Music 风格云盘头部 */}
+        <div className="px-7 xl:px-10 pt-3 pb-7 flex flex-col sm:flex-row sm:items-end gap-6">
           <div
-            className="w-[120px] h-[120px] rounded-2xl shrink-0 flex items-center justify-center shadow-lg"
+            className="am-artwork-hero w-[140px] h-[140px] xl:w-[164px] xl:h-[164px] rounded-[12px] shrink-0 flex items-center justify-center"
             style={{
-              background: 'var(--surface-2)',
-              border: '1px solid var(--border-subtle)'
+              background: 'linear-gradient(145deg, var(--am-accent-soft) 0%, var(--surface-2) 100%)'
             }}
           >
-            <Cloud className="w-11 h-11" style={{ color: 'var(--badge-netease-text)' }} />
+            <Cloud className="w-12 h-12" style={{ color: 'var(--am-accent-text)' }} />
           </div>
 
           <div className="min-w-0 flex-1 pb-0.5">
-            <div className="flex items-center gap-2 mb-1.5">
-              <span
-                className="text-[11px] px-2 py-0.5 rounded-full font-medium"
-                style={{
-                  background: 'var(--badge-netease-bg)',
-                  color: 'var(--badge-netease-text)'
-                }}
-              >
+            <h1 className="am-display-title text-[26px] xl:text-[30px] font-bold leading-tight" style={{ color: 'var(--text-primary)' }}>
+              音乐云盘
+            </h1>
+
+            <div className="flex items-center gap-1.5 mt-1.5 text-[12.5px]">
+              <span className="font-semibold" style={{ color: 'var(--am-accent-text)' }}>
                 网易云云盘
               </span>
-              <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+              <span style={{ color: 'var(--text-muted)' }}>·</span>
+              <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
                 共 {cloudMeta.count || cloudTracks.length} 首曲目
               </span>
             </div>
-
-            <h1 className="text-[24px] font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              音乐云盘
-            </h1>
 
             {/* 云盘容量进度条 */}
             {cloudMeta.maxSizeBytes > 0 && (
@@ -202,41 +203,32 @@ export function CloudView() {
                     className="h-full rounded-full transition-all duration-300"
                     style={{
                       width: `${ratio}%`,
-                      background: 'var(--settings-accent)'
+                      background: 'var(--am-accent)'
                     }}
                   />
                 </div>
               </div>
             )}
 
-            <div className="flex flex-wrap items-center gap-2.5 mt-4">
+            <div className="flex flex-wrap items-center gap-2.5 mt-5">
               <button
                 type="button"
-                onClick={handlePlayAll}
+                onClick={() => void playAll(false)}
                 disabled={cloudTracks.length === 0}
                 data-ripple="accent"
-                className="qianli-press qianli-ripple h-9 px-4 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-40 cursor-pointer"
-                style={{
-                  background: 'var(--accent-btn-bg)',
-                  color: 'var(--accent-btn-text)'
-                }}
+                className="am-btn-primary qianli-ripple track-list-action"
               >
-                <Play className="w-3.5 h-3.5 fill-current" />
+                <PlayIcon />
                 <span>播放全部</span>
               </button>
 
               <button
                 type="button"
-                onClick={handleShuffle}
+                onClick={() => void playAll(true)}
                 disabled={cloudTracks.length === 0}
-                className="qianli-press qianli-ripple h-9 px-4 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-40 cursor-pointer"
-                style={{
-                  background: 'var(--surface-2)',
-                  color: 'var(--text-primary)',
-                  border: '1px solid var(--divider)'
-                }}
+                className="am-btn-secondary qianli-ripple track-list-action"
               >
-                <Shuffle className="w-3.5 h-3.5" />
+                <ShuffleIcon />
                 <span>随机混排</span>
               </button>
 
@@ -244,7 +236,7 @@ export function CloudView() {
                 type="button"
                 onClick={() => void fetchUserCloud(true)}
                 disabled={loadingCloud}
-                className="qianli-press qianli-ripple h-9 px-3.5 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-40 cursor-pointer"
+                className="qianli-press qianli-ripple h-9 px-3.5 rounded-[10px] text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-40 cursor-pointer"
                 style={{
                   background: 'var(--surface-1)',
                   color: 'var(--text-secondary)',
@@ -267,7 +259,7 @@ export function CloudView() {
                 正在同步云盘曲目…
               </span>
             </div>
-          ) : cloudTracks.length === 0 ? (
+          ) : cloudTracks.length === 0 && !cloudMeta.hasMore ? (
             <div className="py-16 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
               云盘中暂无可播放的曲目
             </div>

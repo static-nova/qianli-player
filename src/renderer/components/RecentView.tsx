@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, type MouseEvent } from 'react';
-import { History, Loader2, Play, RefreshCw, Shuffle } from 'lucide-react';
+import { History, Loader2, RefreshCw } from 'lucide-react';
+import { PlayIcon, ShuffleIcon } from './PlaybackIcons';
 import type { UnifiedTrack } from '@shared/types';
 import { useAuthStore } from '@renderer/stores/auth-store';
 import { useLibraryStore } from '@renderer/stores/library-store';
@@ -121,59 +122,49 @@ export function RecentView() {
   };
 
   return (
-    <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-[112px]">
+    <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-7">
       <div className="w-full max-w-[1440px] mx-auto">
-        {/* 头部 */}
-        <div className="px-7 xl:px-9 pt-2 pb-6 flex flex-col sm:flex-row sm:items-end gap-6">
+        {/* Apple Music 风格最近播放头部 */}
+        <div className="px-7 xl:px-10 pt-3 pb-7 flex flex-col sm:flex-row sm:items-end gap-6">
           <div
-            className="w-[120px] h-[120px] rounded-2xl shrink-0 flex items-center justify-center shadow-lg"
+            className="am-artwork-hero w-[140px] h-[140px] xl:w-[164px] xl:h-[164px] rounded-[12px] shrink-0 flex items-center justify-center"
             style={{
-              background: 'var(--surface-2)',
-              border: '1px solid var(--border-subtle)'
+              background: 'linear-gradient(145deg, var(--am-accent-soft) 0%, var(--surface-2) 100%)'
             }}
           >
-            <History className="w-11 h-11" style={{ color: 'var(--text-secondary)' }} />
+            <History className="w-12 h-12" style={{ color: 'var(--am-accent-text)' }} />
           </div>
 
           <div className="min-w-0 flex-1 pb-0.5">
-            <div className="flex items-center gap-2 mb-1.5">
-              <span
-                className="text-[11px] px-2 py-0.5 rounded-full font-medium"
-                style={{
-                  background: 'var(--badge-netease-bg)',
-                  color: 'var(--badge-netease-text)'
-                }}
-              >
+            <h1 className="am-display-title text-[26px] xl:text-[30px] font-bold leading-tight" style={{ color: 'var(--text-primary)' }}>
+              最近播放
+            </h1>
+
+            <div className="flex items-center gap-1.5 mt-1.5 text-[12.5px]">
+              <span className="font-semibold" style={{ color: 'var(--am-accent-text)' }}>
                 {neteaseHealthy ? '本地与云端同步' : '本地听歌记录'}
               </span>
-              <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+              <span style={{ color: 'var(--text-muted)' }}>·</span>
+              <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
                 共 {tracks.length} 首曲目
               </span>
             </div>
 
-            <h1 className="text-[24px] font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              最近播放
-            </h1>
-
-            <p className="text-[12.5px] mt-1" style={{ color: 'var(--text-secondary)' }}>
+            <p className="text-[12.5px] mt-1.5" style={{ color: 'var(--text-secondary)' }}>
               {neteaseHealthy
                 ? '已聚合本机播放历史与网易云云端听歌记录（上限 100 首）'
                 : '当前展示本机最近播放记录，登录网易云可自动同步云端记录并支持听歌打卡'}
             </p>
 
-            <div className="flex flex-wrap items-center gap-2.5 mt-4">
+            <div className="flex flex-wrap items-center gap-2.5 mt-5">
               <button
                 type="button"
                 onClick={handlePlayAll}
                 disabled={tracks.length === 0}
                 data-ripple="accent"
-                className="qianli-press qianli-ripple h-9 px-4 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-40 cursor-pointer"
-                style={{
-                  background: 'var(--accent-btn-bg)',
-                  color: 'var(--accent-btn-text)'
-                }}
+                className="am-btn-primary qianli-ripple track-list-action"
               >
-                <Play className="w-3.5 h-3.5 fill-current" />
+                <PlayIcon />
                 <span>播放全部</span>
               </button>
 
@@ -181,14 +172,9 @@ export function RecentView() {
                 type="button"
                 onClick={handleShuffle}
                 disabled={tracks.length === 0}
-                className="qianli-press qianli-ripple h-9 px-4 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-40 cursor-pointer"
-                style={{
-                  background: 'var(--surface-2)',
-                  color: 'var(--text-primary)',
-                  border: '1px solid var(--divider)'
-                }}
+                className="am-btn-secondary qianli-ripple track-list-action"
               >
-                <Shuffle className="w-3.5 h-3.5" />
+                <ShuffleIcon />
                 <span>随机混排</span>
               </button>
 
@@ -196,7 +182,7 @@ export function RecentView() {
                 type="button"
                 onClick={() => void fetchRecentPlayed()}
                 disabled={loadingRecent}
-                className="qianli-press qianli-ripple h-9 px-3.5 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-40 cursor-pointer"
+                className="qianli-press qianli-ripple h-9 px-3.5 rounded-[10px] text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-40 cursor-pointer"
                 style={{
                   background: 'var(--surface-1)',
                   color: 'var(--text-secondary)',
@@ -211,10 +197,10 @@ export function RecentView() {
                 <button
                   type="button"
                   onClick={() => openAuthModal('netease')}
-                  className="qianli-press qianli-ripple h-9 px-3.5 rounded-xl text-[12px] font-medium cursor-pointer"
+                  className="qianli-press qianli-ripple h-9 px-3.5 rounded-[10px] text-[12px] font-medium cursor-pointer"
                   style={{
-                    background: 'var(--pill-bg)',
-                    color: 'var(--text-primary)'
+                    background: 'var(--am-accent-soft)',
+                    color: 'var(--am-accent-text)'
                   }}
                 >
                   扫码登录同步云端记录

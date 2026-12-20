@@ -1,3 +1,5 @@
+import { navigateHistory } from '@renderer/utils/navigation';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useUiStore } from '@renderer/stores/ui-store';
 
 /** 光学等重 1.45px 细线窗口控制图标（最小化 / 最大化 / 关闭） */
@@ -70,11 +72,34 @@ export function TitleBar() {
   const closeAction = useUiStore((s) => s.settings.closeAction);
   const windowMaximized = useUiStore((s) => s.windowMaximized);
   const windowFocused = useUiStore((s) => s.windowFocused);
+  const canBack = useUiStore((s) => s.navIndex > 0);
+  const canForward = useUiStore((s) => s.navIndex < s.navHistory.length - 1);
   const closeLabel = closeAction === 'quit' ? '退出浅璃' : '隐藏到系统托盘';
   const maxLabel = windowMaximized ? '还原窗口' : '最大化';
 
   return (
-    <header className="h-[44px] shrink-0 pl-4 pr-0 flex items-center justify-end app-drag relative z-20">
+    <header className="h-[44px] shrink-0 pl-5 pr-0 flex items-center justify-between app-drag relative z-20">
+      <div className="app-no-drag flex items-center">
+        {(['back', 'forward'] as const).map((direction) => {
+          const back = direction === 'back';
+          const Icon = back ? ChevronLeft : ChevronRight;
+          const label = back ? '后退' : '前进';
+          return (
+            <button
+              key={direction}
+              type="button"
+              data-navigation={direction}
+              disabled={back ? !canBack : !canForward}
+              aria-label={label}
+              title={label + (back ? ' (Alt + ←)' : ' (Alt + →)')}
+              onClick={() => navigateHistory(direction)}
+              className="qianli-press-icon app-no-drag size-8 rounded-lg grid place-items-center text-[var(--text-secondary)] enabled:cursor-pointer enabled:hover:bg-[var(--surface-1)] disabled:opacity-30 transition-colors"
+            >
+              <Icon className="size-[18px]" strokeWidth={2} />
+            </button>
+          );
+        })}
+      </div>
       <div
         className={`app-no-drag flex items-center h-full transition-opacity duration-200 ${
           windowFocused ? 'opacity-100' : 'opacity-65'

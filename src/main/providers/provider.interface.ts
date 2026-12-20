@@ -37,7 +37,7 @@ export interface MusicProvider {
   logout(): Promise<AuthStatus>;
   setManualCookie(cookie: string): Promise<AuthStatus>;
   getUserPlaylists(): Promise<UnifiedPlaylist[]>;
-  getPlaylistTracks(playlistId: string, limit?: number, offset?: number): Promise<UnifiedTrack[]>;
+  getPlaylistTracks(playlistId: string, limit?: number, offset?: number, reportTotal?: (total: number) => void): Promise<UnifiedTrack[]>;
   getLikedTrackIds(): Promise<string[]>;
   toggleLikeTrack(trackId: string, liked: boolean): Promise<boolean>;
   addTrackToPlaylist(playlistId: string, trackId: string): Promise<boolean>;

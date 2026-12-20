@@ -9,6 +9,8 @@ interface AuthStore {
   logout(provider: OnlineProviderId): Promise<boolean>;
 }
 
+let authRevision = 0;
+
 export const useAuthStore = create<AuthStore>((set) => ({
   statuses: {
     netease: { provider: 'netease', loggedIn: false }
@@ -16,13 +18,15 @@ export const useAuthStore = create<AuthStore>((set) => ({
   loading: false,
 
   async refreshAll() {
+    const revision = ++authRevision;
     set({ loading: true });
     try {
       const res = await window.qianliAPI.getAllAuthStatus();
-      if (res.ok && res.data) {
+      if (revision === authRevision && res.ok && res.data) {
         set({ statuses: res.data });
       }
     } catch {
+      if (revision !== authRevision) return;
       set((s) => ({
         statuses: {
           ...s.statuses,
@@ -30,21 +34,27 @@ export const useAuthStore = create<AuthStore>((set) => ({
         }
       }));
     } finally {
-      set({ loading: false });
+      if (revision === authRevision) set({ loading: false });
     }
   },
 
   updateStatus(status) {
+    authRevision++;
     set((s) => ({
+      loading: false,
       statuses: { ...s.statuses, [status.provider]: status }
     }));
   },
 
   async logout(provider) {
+    const revision = authRevision;
     try {
       const res = await window.qianliAPI.logout(provider);
       if (res.ok && res.data) {
+        if (revision !== authRevision) return true;
+        authRevision++;
         set((s) => ({
+          loading: false,
           statuses: { ...s.statuses, [provider]: res.data! }
         }));
         return true;

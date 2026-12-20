@@ -1,4 +1,14 @@
-import { app, BrowserWindow, globalShortcut, Menu, Tray, type MenuItemConstructorOptions } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  globalShortcut,
+  Menu,
+  screen,
+  Tray,
+  type MenuItemConstructorOptions,
+  type Point,
+  type Rectangle
+} from 'electron';
 import { IPC_CHANNELS, type MediaAction, type TrayPlaybackState } from '@shared/ipc-channels';
 import { getFallbackTrayIcon, getTrayIcon } from './app-icon';
 
@@ -22,12 +32,18 @@ export interface TrayDesktopLyricsHandlers {
   toggleLocked: () => void;
 }
 
+export interface TrayCustomContextMenuHandlers {
+  toggle: (trayBounds?: Rectangle, cursorPoint?: Point) => void;
+  hide?: () => void;
+}
+
 interface TrayCallbacks {
   sendAction: (action: MediaAction) => void;
   showWindow: () => void;
   onQuit: () => void;
   toggleDesktopLyrics: () => void;
   toggleDesktopLyricsLock: () => void;
+  customContextMenu?: TrayCustomContextMenuHandlers;
 }
 
 interface TrayRuntimeState {
@@ -45,23 +61,16 @@ function formatMenuLabel(text: string): string {
   return truncated.replace(/&/g, '&&');
 }
 
-function rebuildTrayMenu(tray: Tray, state: TrayRuntimeState): void {
-  const callbacks: TrayCallbacks = trayCallbacksMap.get(tray) ?? {
-    sendAction: () => {},
-    showWindow: () => {},
-    onQuit: () => {},
-    toggleDesktopLyrics: () => {},
-    toggleDesktopLyricsLock: () => {}
-  };
-
+function buildNativeMenuTemplate(
+  callbacks: TrayCallbacks,
+  state: TrayRuntimeState
+): MenuItemConstructorOptions[] {
   const payload = state.playback;
   const lyrics = state.desktopLyrics;
   const title = payload?.title.trim() ?? '';
   const artist = payload?.artist.trim() ?? '';
   const hasTrack = Boolean(payload && title);
   const trackLabel = hasTrack ? (artist ? `${title} - ${artist}` : title) : DEFAULT_TRAY_TOOLTIP;
-
-  tray.setToolTip(trackLabel);
 
   const desktopLyricsItems: MenuItemConstructorOptions[] = [
     { type: 'separator' },
@@ -76,7 +85,7 @@ function rebuildTrayMenu(tray: Tray, state: TrayRuntimeState): void {
     }
   ];
 
-  const template: MenuItemConstructorOptions[] = hasTrack
+  return hasTrack
     ? [
         { label: formatMenuLabel(trackLabel), enabled: false },
         { type: 'separator' },
@@ -89,7 +98,7 @@ function rebuildTrayMenu(tray: Tray, state: TrayRuntimeState): void {
         },
         ...desktopLyricsItems,
         { type: 'separator' },
-        { label: '显示浅璃', click: callbacks.showWindow },
+        { label: '打开浅璃', click: callbacks.showWindow },
         {
           label: '退出浅璃',
           click: () => {
@@ -107,7 +116,7 @@ function rebuildTrayMenu(tray: Tray, state: TrayRuntimeState): void {
         { label: '喜欢当前歌曲', enabled: false },
         ...desktopLyricsItems,
         { type: 'separator' },
-        { label: '显示浅璃', click: callbacks.showWindow },
+        { label: '打开浅璃', click: callbacks.showWindow },
         {
           label: '退出浅璃',
           click: () => {
@@ -116,8 +125,35 @@ function rebuildTrayMenu(tray: Tray, state: TrayRuntimeState): void {
           }
         }
       ];
+}
 
-  tray.setContextMenu(Menu.buildFromTemplate(template));
+export function showNativeTrayMenu(tray: Tray): void {
+  const callbacks = trayCallbacksMap.get(tray);
+  const state = trayStateMap.get(tray);
+  if (!callbacks || !state || tray.isDestroyed()) return;
+  tray.popUpContextMenu(Menu.buildFromTemplate(buildNativeMenuTemplate(callbacks, state)));
+}
+
+function rebuildTrayMenu(tray: Tray, state: TrayRuntimeState): void {
+  const callbacks: TrayCallbacks = trayCallbacksMap.get(tray) ?? {
+    sendAction: () => {},
+    showWindow: () => {},
+    onQuit: () => {},
+    toggleDesktopLyrics: () => {},
+    toggleDesktopLyricsLock: () => {}
+  };
+
+  const payload = state.playback;
+  const title = payload?.title.trim() ?? '';
+  const artist = payload?.artist.trim() ?? '';
+  const hasTrack = Boolean(payload && title);
+  const trackLabel = hasTrack ? (artist ? `${title} - ${artist}` : title) : DEFAULT_TRAY_TOOLTIP;
+
+  tray.setToolTip(trackLabel);
+
+  if (callbacks.customContextMenu) return;
+
+  tray.setContextMenu(Menu.buildFromTemplate(buildNativeMenuTemplate(callbacks, state)));
 }
 
 /**
@@ -170,7 +206,8 @@ export function setupTrayAndShortcuts(
   getWindow: () => BrowserWindow | null,
   showWindow: () => void,
   onQuit: () => void,
-  desktopLyricsHandlers?: TrayDesktopLyricsHandlers
+  desktopLyricsHandlers?: TrayDesktopLyricsHandlers,
+  customContextMenu?: TrayCustomContextMenuHandlers
 ): Tray | null {
   const sendAction = (action: MediaAction) => {
     const win = getWindow();
@@ -197,20 +234,41 @@ export function setupTrayAndShortcuts(
     return null;
   }
 
-  trayCallbacksMap.set(tray, {
+  const callbacks: TrayCallbacks = {
     sendAction,
     showWindow,
     onQuit,
     toggleDesktopLyrics: () => desktopLyricsHandlers?.toggleOpen(),
-    toggleDesktopLyricsLock: () => desktopLyricsHandlers?.toggleLocked()
-  });
+    toggleDesktopLyricsLock: () => desktopLyricsHandlers?.toggleLocked(),
+    customContextMenu
+  };
+  trayCallbacksMap.set(tray, callbacks);
   updateTrayState(
     tray,
     null,
     desktopLyricsHandlers?.getState() ?? { enabled: false, locked: false }
   );
-  tray.on('click', showWindow);
-  tray.on('double-click', showWindow);
+
+  const handleActivateMain = () => {
+    customContextMenu?.hide?.();
+    showWindow();
+  };
+  tray.on('click', handleActivateMain);
+  tray.on('double-click', handleActivateMain);
+
+  if (customContextMenu) {
+    tray.on('right-click', (_event, bounds) => {
+      try {
+        const cursorPoint = screen.getCursorScreenPoint?.();
+        const trayBounds =
+          bounds && bounds.width > 0 && bounds.height > 0 ? bounds : tray.getBounds?.();
+        customContextMenu.toggle(trayBounds, cursorPoint);
+      } catch (err) {
+        console.warn('[qianli] Custom tray popup failed; falling back to native menu:', err);
+        showNativeTrayMenu(tray);
+      }
+    });
+  }
 
   return tray;
 }

@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events';
+import type { Worker } from 'node:worker_threads';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -241,6 +243,43 @@ describe('LocalLibrary scanning & path traversal / symlink escape protection', (
 
   afterEach(() => {
     fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  it('离线目录在重新连接后仍可扫描', async () => {
+    const folder = path.join(rootDir, 'usb');
+    fs.writeFileSync(path.join(dataDir, 'local-library.json'), JSON.stringify({ folders: [folder] }));
+    const lib = new LocalLibrary(dataDir);
+    expect((await lib.addFolder(authorizedDir)).offlineFolders).toContain(folder);
+    fs.mkdirSync(folder);
+    fs.writeFileSync(path.join(folder, 'demo.mp3'), 'demo');
+    expect((await lib.rescan()).tracks).toHaveLength(1);
+    expect(new LocalLibrary(dataDir).getSnapshot().folders).toContain(folder);
+  });
+
+  it('扫描期间取消目录时，所有等待读取的调用均收到最新快照', async () => {
+    const worker = new EventEmitter();
+    const lib = new LocalLibrary(dataDir, undefined, () => worker as Worker);
+    const initial = lib.addFolder(authorizedDir);
+    worker.emit('message', { tracks: [{ id: 'previous' }], files: new Map() });
+    await initial;
+    const first = lib.rescan();
+    const read = lib.getOrScanSnapshot();
+    const removed = lib.removeFolder(authorizedDir);
+    worker.emit('message', { tracks: [{ id: 'obsolete' }], files: new Map() });
+    await Promise.all([first, read, removed]);
+    expect(await read).toEqual({ folders: [], tracks: [] });
+    expect(await first).toEqual({ folders: [], tracks: [] });
+  });
+
+  it('扫描仅保存封面索引，按需读取并在目录移除后失效', async () => {
+    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const file = path.join(authorizedDir, 'lazy.mp3');
+    fs.writeFileSync(file, buildMinimalId3v23Mp3([makeId3v23ApicFrame('image/png', png)]));
+    const lib = new LocalLibrary(dataDir);
+    const { tracks } = await lib.addFolder(authorizedDir);
+    expect(await lib.readCover(tracks[0].id)).toEqual({ data: png, mimeType: 'image/png' });
+    await lib.removeFolder(authorizedDir);
+    expect(await lib.readCover(tracks[0].id)).toBeNull();
   });
 
   it('scans authorized folder, registers embedded cover, loads companion lyrics, and revokes on removeFolder', async () => {

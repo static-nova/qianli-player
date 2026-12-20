@@ -190,6 +190,12 @@ export class AudioProxyServer {
   private server: http.Server | null = null;
   private port = 0;
   private readonly tokens = new Map<string, StreamEntry>();
+  private coverReader?: (id: string, digest: string) => Promise<LocalCoverEntry | null>;
+
+  setCoverReader(reader: (id: string, digest: string) => Promise<LocalCoverEntry | null>): void {
+    this.coverReader = reader;
+  }
+
   private readonly covers = new Map<string, LocalCoverEntry>();
   private readonly allowLoopbackUpstream: boolean;
   private readonly connectTimeoutMs: number;
@@ -483,7 +489,10 @@ export class AudioProxyServer {
 
     const coverMatch = /^\/cover\/([a-f0-9]{16,64})$/.exec(urlPath);
     if (coverMatch) {
-      const cover = this.covers.get(coverMatch[1]);
+      const id = coverMatch[1];
+      const cover = (id.length === 24 || id.length === 56) && this.coverReader
+        ? await this.coverReader(id.slice(0, 24), id.slice(24)).catch(() => null)
+        : this.covers.get(id);
       if (!cover) {
         res.writeHead(404, { 'Cache-Control': 'no-store' });
         res.end('Cover not found');

@@ -5,3 +5,4 @@ dist/
 *.log
 .superpowers/
 *.tsbuildinfo
+/Microsoft/Windows/PowerShell/ModuleAnalysisCache

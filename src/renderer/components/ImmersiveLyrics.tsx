@@ -4,7 +4,6 @@ import {
   Copy,
   Heart,
   Languages,
-  ListMusic,
   Loader2,
   Minus,
   Music2,
@@ -28,10 +27,13 @@ import { useUiStore } from '@renderer/stores/ui-store';
 import { QualityPicker } from './QualityPicker';
 import { VolumeSlider } from './VolumeSlider';
 import { CrossfadeImage } from './CrossfadeImage';
+import { DockQueueIcon } from './FloatingDock';
 import { usePresence } from '@renderer/utils/use-presence';
 
 const CLOSE_DURATION_MS = 290;
 const QUEUE_PANE_CLOSE_MS = 320;
+const QUEUE_PITCH = 60; // 56px 行高 + 4px 间距
+const QUEUE_WINDOW = 32; // 面板最大高度 760px，视口上下各预留约 9 行
 const KARAOKE_RAF_MAX_DRIFT_MS = 350;
 
 function formatTime(ms: number): string {
@@ -134,7 +136,7 @@ const ActiveKaraokeLine = memo(function ActiveKaraokeLine({
       const s = usePlayerStore.getState();
       if (!s.isPlaying) return;
       const elapsed = Math.max(0, Math.min(KARAOKE_RAF_MAX_DRIFT_MS, performance.now() - anchorPerf));
-      paintAt(computeEffectiveMs(anchorAudioMs + elapsed, s));
+      paintAt(computeEffectiveMs(anchorAudioMs + elapsed * useUiStore.getState().settings.playbackRate, s));
       rafId = window.requestAnimationFrame(tick);
     };
 
@@ -384,9 +386,12 @@ const ImmersiveLyricsStage = memo(function ImmersiveLyricsStage({
   draggingMs
 }: ImmersiveLyricsStageProps) {
   const lyrics = usePlayerStore((s) => s.lyrics);
+  const lyricsStatus = usePlayerStore((s) => s.lyricsStatus);
+  const lyricsTrackUid = usePlayerStore((s) => s.lyricsTrackUid);
   const isPreviewOnly = usePlayerStore((s) => s.isPreviewOnly);
   const previewStartMs = usePlayerStore((s) => s.previewStartMs);
   const seek = usePlayerStore((s) => s.seek);
+  const ensureCurrentTrackLyrics = usePlayerStore((s) => s.ensureCurrentTrackLyrics);
 
   // 仅订阅折叠后的歌词行索引与间奏状态标量，避免每次 timeupdate 触发全量重渲染
   const playbackSyncKey = usePlayerStore((s) => {
@@ -453,7 +458,18 @@ const ImmersiveLyricsStage = memo(function ImmersiveLyricsStage({
     }
   }, [trackUid]);
 
-  const hasLyrics = lyrics.length > 0;
+  const isLyricsMatched = lyricsTrackUid === trackUid;
+  const hasLyrics = isLyricsMatched && lyrics.length > 0;
+  const isConfirmedNoLyrics = isLyricsMatched && lyricsStatus === 'ready' && lyrics.length === 0;
+  const isLyricsError = isLyricsMatched && lyricsStatus === 'error';
+  const isLyricsLoading = !hasLyrics && !isConfirmedNoLyrics && !isLyricsError;
+
+  // 若恢复自磁盘状态尚未拉取过当前曲目歌词，展开沉浸歌词页时立即触发一次加载
+  useEffect(() => {
+    if (!isLyricsMatched || lyricsStatus === 'idle') {
+      ensureCurrentTrackLyrics();
+    }
+  }, [trackUid, isLyricsMatched, lyricsStatus, ensureCurrentTrackLyrics]);
 
   // 监听窗口/歌词容器尺寸变化（含 lyrics 异步加载后首次挂载 viewport/flow）
   useEffect(() => {
@@ -499,7 +515,7 @@ const ImmersiveLyricsStage = memo(function ImmersiveLyricsStage({
     cameraYRef.current = nextY;
     setCameraY(nextY);
 
-    if (isInstantSnapRef.current) {
+    if (isInstantSnapRef.current && hasLyrics) {
       const raf = window.requestAnimationFrame(() => {
         isInstantSnapRef.current = false;
         setIsInstantSnap(false);
@@ -515,6 +531,7 @@ const ImmersiveLyricsStage = memo(function ImmersiveLyricsStage({
     showRomanization,
     lyricFontSize,
     lyricAlign,
+    hasLyrics,
     lyrics.length,
     layoutVersion,
     computeTargetCameraY
@@ -602,8 +619,62 @@ const ImmersiveLyricsStage = memo(function ImmersiveLyricsStage({
       aria-hidden={lyricsQueueOpen}
       className="am-stage-pane am-lyrics-font absolute inset-0 flex flex-col justify-center overflow-hidden"
     >
-      {lyrics.length === 0 ? (
-        <div className={`${isCentered ? 'text-center px-6' : 'text-left pl-6'} space-y-2.5`}>
+      {isLyricsLoading ? (
+        <div
+          key={`loading-${trackUid}`}
+          className={`am-lyrics-loading-delayed ${isCentered ? 'flex flex-col items-center text-center px-6' : 'pl-6'} space-y-3`}
+          aria-live="polite"
+        >
+          <div className={`flex items-center gap-2.5 ${isCentered ? 'justify-center' : ''}`} aria-hidden="true">
+            <span
+              className="am-interlude-dot-1 w-[9px] h-[9px] rounded-full"
+              style={{ background: inkSub }}
+            />
+            <span
+              className="am-interlude-dot-2 w-[9px] h-[9px] rounded-full"
+              style={{ background: inkSub }}
+            />
+            <span
+              className="am-interlude-dot-3 w-[9px] h-[9px] rounded-full"
+              style={{ background: inkSub }}
+            />
+          </div>
+          <p className="text-[14px] font-medium" style={{ color: inkRoma }}>
+            正在加载歌词…
+          </p>
+        </div>
+      ) : isLyricsError ? (
+        <div
+          key={`error-${trackUid}`}
+          className={`am-track-meta-enter ${isCentered ? 'text-center px-6' : 'text-left pl-6'} space-y-3`}
+        >
+          <p
+            className="text-[24px] font-extrabold tracking-[-0.02em]"
+            style={{ color: inkSub }}
+          >
+            歌词加载失败
+          </p>
+          <p className="text-[14px] font-medium" style={{ color: inkRoma }}>
+            网络波动导致歌词获取中断
+          </p>
+          <button
+            type="button"
+            onClick={() => ensureCurrentTrackLyrics()}
+            className="qianli-press qianli-ripple h-8 px-4 rounded-full text-[12.5px] font-medium cursor-pointer"
+            style={{
+              background: isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.08)',
+              color: inkBase,
+              border: '1px solid var(--divider)'
+            }}
+          >
+            重新加载
+          </button>
+        </div>
+      ) : isConfirmedNoLyrics ? (
+        <div
+          key={`empty-${trackUid}`}
+          className={`am-track-meta-enter ${isCentered ? 'text-center px-6' : 'text-left pl-6'} space-y-2.5`}
+        >
           <p
             className="text-[28px] font-extrabold tracking-[-0.02em]"
             style={{ color: inkSub }}
@@ -618,7 +689,7 @@ const ImmersiveLyricsStage = memo(function ImmersiveLyricsStage({
         <div
           ref={viewportRef}
           onWheel={handleWheelScroll}
-          className={`lyrics-mask relative h-full overflow-hidden select-none ${
+          className={`lyrics-mask am-lyrics-content-enter relative h-full overflow-hidden select-none ${
             isManualScrolling ? 'am-manual-mode' : ''
           } ${isInstantSnap ? 'am-instant-mode' : ''}`}
         >
@@ -803,15 +874,17 @@ const ImmersiveQueuePane = memo(function ImmersiveQueuePane({
   const clearQueue = usePlayerStore((s) => s.clearQueue);
 
   const queueListRef = useRef<HTMLDivElement | null>(null);
-  const activeQueueItemRef = useRef<HTMLDivElement | null>(null);
+  const [firstRow, setFirstRow] = useState(0);
+  const currentRow = queueItems.findIndex((item) => item.queueIndex === currentIndex);
+  const start = Math.max(0, Math.min(firstRow, queueItems.length - QUEUE_WINDOW));
+  const visibleItems = queueItems.slice(start, start + QUEUE_WINDOW);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const container = queueListRef.current;
-    const item = activeQueueItemRef.current;
-    if (!container || !item) return;
-    const targetTop = item.offsetTop - (container.clientHeight - item.clientHeight) / 2;
-    container.scrollTo({ top: Math.max(0, targetTop), behavior: 'auto' });
-  }, [currentIndex]);
+    if (!container || currentRow < 0) return;
+    container.scrollTop = Math.max(0, 10 + currentRow * QUEUE_PITCH - (container.clientHeight - 56) / 2);
+    setFirstRow(Math.max(0, Math.floor(container.scrollTop / QUEUE_PITCH) - 9));
+  }, [currentRow]);
 
   return (
     <div
@@ -883,7 +956,8 @@ const ImmersiveQueuePane = memo(function ImmersiveQueuePane({
         {/* 曲目列表 */}
         <div
           ref={queueListRef}
-          className="relative flex-1 min-h-0 overflow-y-auto thin-scroll p-2.5 space-y-1"
+          onScroll={(event) => setFirstRow(Math.max(0, Math.floor(event.currentTarget.scrollTop / QUEUE_PITCH) - 9))}
+          className="relative flex-1 min-h-0 overflow-y-auto thin-scroll p-2.5"
         >
           {queueItems.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-6">
@@ -896,123 +970,124 @@ const ImmersiveQueuePane = memo(function ImmersiveQueuePane({
               </p>
             </div>
           ) : (
-            queueItems.map(({ track, queueIndex }, displayIdx) => {
-              const isCurrent = queueIndex === currentIndex;
-              return (
-                <div
-                  key={track.uid}
-                  ref={isCurrent ? activeQueueItemRef : null}
-                  role="button"
-                  tabIndex={0}
-                  data-current={isCurrent ? 'true' : 'false'}
-                  onClick={() => void playIndex(queueIndex)}
-                  onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget) return;
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      void playIndex(queueIndex);
-                    }
-                  }}
-                  className="qianli-press-row qianli-ripple group px-3 py-2 rounded-2xl flex items-center gap-3 cursor-pointer"
-                  style={{
-                    ['--row-active-bg' as string]: isDark
-                      ? 'rgba(255, 255, 255, 0.12)'
-                      : 'rgba(255, 255, 255, 0.78)',
-                    ['--row-hover-bg' as string]: isDark
-                      ? 'rgba(255, 255, 255, 0.06)'
-                      : 'rgba(255, 255, 255, 0.45)'
-                  }}
-                >
-                  {/* 序号或封面缩略图 + 正在播放律动覆盖 */}
+            <div style={{ height: queueItems.length * QUEUE_PITCH, paddingTop: start * QUEUE_PITCH, overflowAnchor: 'none' }}>
+              {visibleItems.map(({ track, queueIndex }, displayIdx) => {
+                const isCurrent = queueIndex === currentIndex;
+                return (
                   <div
-                    className="relative w-10 h-10 rounded-xl overflow-hidden shrink-0 flex items-center justify-center"
+                    key={track.uid}
+                    role="button"
+                    tabIndex={0}
+                    data-current={isCurrent ? 'true' : 'false'}
+                    onClick={() => void playIndex(queueIndex)}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        void playIndex(queueIndex);
+                      }
+                    }}
+                    className="qianli-press-row qianli-ripple group h-14 mb-1 px-3 py-2 rounded-2xl flex items-center gap-3 cursor-pointer"
                     style={{
-                      background: 'var(--surface-2)',
-                      border: '1px solid var(--divider)'
+                      ['--row-active-bg' as string]: isDark
+                        ? 'rgba(255, 255, 255, 0.12)'
+                        : 'rgba(255, 255, 255, 0.78)',
+                      ['--row-hover-bg' as string]: isDark
+                        ? 'rgba(255, 255, 255, 0.06)'
+                        : 'rgba(255, 255, 255, 0.45)'
                     }}
                   >
-                    {track.coverUrl ? (
-                      <img
-                        src={track.coverUrl}
-                        alt=""
-                        loading="lazy"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <span
-                        className="text-[11px] tabular-nums"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        {displayIdx + 1}
-                      </span>
-                    )}
-                    {isCurrent && (
-                      <div className="absolute inset-0 bg-black/45 flex items-center justify-center">
-                        {isPlaying ? (
-                          <div className="flex items-end gap-[2.5px] h-3.5">
-                            <span className="w-[2.5px] h-full rounded-full bg-white eq-bar-1" />
-                            <span className="w-[2.5px] h-full rounded-full bg-white eq-bar-2" />
-                            <span className="w-[2.5px] h-full rounded-full bg-white eq-bar-3" />
-                          </div>
-                        ) : (
-                          <Play className="w-3.5 h-3.5 fill-current text-white ml-0.5" />
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 曲名与歌手 */}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        className="text-[13px] font-semibold truncate"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        {track.title}
-                      </span>
-                      {track.isPreviewOnly && (
+                    {/* 序号或封面缩略图 + 正在播放律动覆盖 */}
+                    <div
+                      className="relative w-10 h-10 rounded-xl overflow-hidden shrink-0 flex items-center justify-center"
+                      style={{
+                        background: 'var(--surface-2)',
+                        border: '1px solid var(--divider)'
+                      }}
+                    >
+                      {track.coverUrl ? (
+                        <img
+                          src={track.coverUrl}
+                          alt=""
+                          loading="lazy"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
                         <span
-                          className="text-[9.5px] px-1.5 py-[1px] rounded font-medium shrink-0"
-                          style={{
-                            background: 'var(--badge-preview-bg)',
-                            color: 'var(--badge-preview-text)'
-                          }}
+                          className="text-[11px] tabular-nums"
+                          style={{ color: 'var(--text-muted)' }}
                         >
-                          试听
+                          {start + displayIdx + 1}
                         </span>
                       )}
+                      {isCurrent && (
+                        <div className="absolute inset-0 bg-black/45 flex items-center justify-center">
+                          {isPlaying ? (
+                            <div className="flex items-end gap-[2.5px] h-3.5">
+                              <span className="w-[2.5px] h-full rounded-full bg-white eq-bar-1" />
+                              <span className="w-[2.5px] h-full rounded-full bg-white eq-bar-2" />
+                              <span className="w-[2.5px] h-full rounded-full bg-white eq-bar-3" />
+                            </div>
+                          ) : (
+                            <Play className="w-3.5 h-3.5 fill-current text-white ml-0.5" />
+                          )}
+                        </div>
+                      )}
                     </div>
-                    <div
-                      className="text-[11.5px] truncate mt-0.5"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      {track.artists.join(' / ') || '未知歌手'}
-                    </div>
-                  </div>
 
-                  {/* 时长与移除按钮 */}
-                  <span
-                    className="text-[11px] tabular-nums shrink-0 group-hover:hidden"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    {formatTime(track.durationMs)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      removeFromQueue(track.uid);
-                    }}
-                    title="从列表移除"
-                    aria-label={`从列表移除 ${track.title}`}
-                    className="qianli-press-icon qianli-ripple w-7 h-7 rounded-lg hidden group-hover:flex items-center justify-center acrylic-hover shrink-0 cursor-pointer"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              );
-            })
+                    {/* 曲名与歌手 */}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="text-[13px] font-semibold truncate"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {track.title}
+                        </span>
+                        {track.isPreviewOnly && (
+                          <span
+                            className="text-[9.5px] px-1.5 py-[1px] rounded font-medium shrink-0"
+                            style={{
+                              background: 'var(--badge-preview-bg)',
+                              color: 'var(--badge-preview-text)'
+                            }}
+                          >
+                            试听
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className="text-[11.5px] truncate mt-0.5"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        {track.artists.join(' / ') || '未知歌手'}
+                      </div>
+                    </div>
+
+                    {/* 时长与移除按钮 */}
+                    <span
+                      className="text-[11px] tabular-nums shrink-0 group-hover:hidden"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {formatTime(track.durationMs)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        removeFromQueue(track.uid);
+                      }}
+                      title="从列表移除"
+                      aria-label={`从列表移除 ${track.title}`}
+                      className="qianli-press-icon qianli-ripple w-7 h-7 rounded-lg hidden group-hover:flex items-center justify-center acrylic-hover shrink-0 cursor-pointer"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
       </div>
@@ -1370,7 +1445,7 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
                   aria-pressed={isLiked}
                   className="qianli-press-icon qianli-ripple w-8 h-8 rounded-full flex items-center justify-center acrylic-hover disabled:opacity-50 cursor-pointer"
                   style={{
-                    color: isLiked ? (isDark ? '#fb7185' : '#e11d48') : 'var(--text-secondary)'
+                    color: isLiked ? 'var(--heart-red)' : 'var(--text-secondary)'
                   }}
                 >
                   <Heart
@@ -1464,7 +1539,7 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
                 color: lyricsQueueOpen ? 'var(--pill-active-text)' : 'var(--text-secondary)'
               }}
             >
-              <ListMusic className="w-4 h-4" />
+              <DockQueueIcon className="w-4 h-4" />
             </button>
           </div>
 

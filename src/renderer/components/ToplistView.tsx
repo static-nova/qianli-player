@@ -35,16 +35,19 @@ export function ToplistView() {
   );
 
   return (
-    <div className="h-full overflow-y-auto thin-scroll px-6 xl:px-9 pt-2 pb-[112px]">
+    <div className="h-full overflow-y-auto thin-scroll px-6 xl:px-9 pt-2 pb-7">
       <div className="w-full max-w-[1440px] mx-auto">
-        {/* 头部 */}
-        <div className="flex items-end justify-between gap-4 mb-5">
+        {/* Apple Music 风格排行榜大标题头部 */}
+        <div
+          className="flex items-end justify-between gap-4 pb-3.5 mb-6"
+          style={{ borderBottom: '1px solid var(--divider)' }}
+        >
           <div>
-            <div className="flex items-center gap-1.5 text-[11px] font-medium mb-1" style={{ color: 'var(--text-muted)' }}>
-              <Trophy className="w-3.5 h-3.5" style={{ color: 'var(--badge-netease-text)' }} />
+            <div className="flex items-center gap-1.5 text-[11.5px] font-medium mb-0.5" style={{ color: 'var(--text-muted)' }}>
+              <Trophy className="w-3.5 h-3.5" style={{ color: 'var(--am-accent)' }} />
               <span>网易云音乐官方及全球热门榜单</span>
             </div>
-            <h1 className="text-[22px] xl:text-[24px] font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+            <h1 className="am-display-title text-[26px] xl:text-[30px] font-bold leading-tight" style={{ color: 'var(--text-primary)' }}>
               排行榜
             </h1>
           </div>
@@ -53,7 +56,7 @@ export function ToplistView() {
             type="button"
             onClick={() => void fetchToplists(true)}
             disabled={loadingToplists}
-            className="qianli-press qianli-ripple h-8 px-3 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-50 cursor-pointer shrink-0"
+            className="qianli-press qianli-ripple h-8 px-3 rounded-[9px] text-[12px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-50 cursor-pointer shrink-0"
             style={{
               background: 'var(--surface-1)',
               border: '1px solid var(--divider)',
@@ -99,10 +102,9 @@ export function ToplistView() {
                         }}
                       >
                         <div
-                          className="relative w-[104px] h-[104px] rounded-xl overflow-hidden shrink-0 flex items-center justify-center shadow-md"
+                          className="am-artwork-ring relative w-[104px] h-[104px] rounded-[10px] overflow-hidden shrink-0 flex items-center justify-center"
                           style={{
-                            background: 'var(--surface-2)',
-                            border: '1px solid var(--border-subtle)'
+                            background: 'var(--surface-2)'
                           }}
                         >
                           {showImg ? (
@@ -111,7 +113,7 @@ export function ToplistView() {
                               alt={pl.name}
                               loading="lazy"
                               onError={() => markBroken(pl.uid)}
-                              className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+                              className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
                             />
                           ) : (
                             <Disc3 className="w-8 h-8 opacity-35" style={{ color: 'var(--text-secondary)' }} />
@@ -131,10 +133,6 @@ export function ToplistView() {
                             aria-label={`立即播放 ${pl.name}`}
                             data-ripple="accent"
                             className="qianli-card-fab qianli-ripple absolute bottom-2 right-2 w-8 h-8 rounded-full flex items-center justify-center shadow-lg cursor-pointer"
-                            style={{
-                              background: 'var(--accent-btn-bg)',
-                              color: 'var(--accent-btn-text)'
-                            }}
                           >
                             <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
                           </button>
@@ -202,10 +200,9 @@ export function ToplistView() {
                         className="qianli-card-lift group cursor-pointer min-w-0"
                       >
                         <div
-                          className="relative aspect-square rounded-[14px] overflow-hidden mb-2 flex items-center justify-center shadow-md"
+                          className="am-artwork-ring relative aspect-square rounded-[10px] overflow-hidden mb-2 flex items-center justify-center"
                           style={{
-                            background: 'var(--surface-2)',
-                            border: '1px solid var(--border-subtle)'
+                            background: 'var(--surface-2)'
                           }}
                         >
                           {showImg ? (
@@ -214,7 +211,7 @@ export function ToplistView() {
                               alt={pl.name}
                               loading="lazy"
                               onError={() => markBroken(pl.uid)}
-                              className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+                              className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
                             />
                           ) : (
                             <Disc3 className="w-9 h-9 opacity-35" style={{ color: 'var(--text-secondary)' }} />
@@ -233,13 +230,9 @@ export function ToplistView() {
                             title={`立即播放 ${pl.name}`}
                             aria-label={`立即播放 ${pl.name}`}
                             data-ripple="accent"
-                            className="qianli-card-fab qianli-ripple absolute bottom-2.5 right-2.5 w-9 h-9 rounded-full flex items-center justify-center shadow-lg cursor-pointer"
-                            style={{
-                              background: 'var(--accent-btn-bg)',
-                              color: 'var(--accent-btn-text)'
-                            }}
+                            className="qianli-card-fab qianli-ripple absolute bottom-2.5 right-2.5 w-8 h-8 rounded-full flex items-center justify-center shadow-lg cursor-pointer"
                           >
-                            <Play className="w-4 h-4 fill-current ml-0.5" />
+                            <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
                           </button>
                         </div>
                         <div className="text-[12.5px] font-medium leading-[1.36] line-clamp-2" style={{ color: 'var(--text-primary)' }}>

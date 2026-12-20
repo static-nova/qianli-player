@@ -12,7 +12,7 @@ import {
   slicePersistedQueue
 } from '@renderer/stores/queue-logic';
 import { useLibraryStore } from '@renderer/stores/library-store';
-import { usePlayerStore } from '@renderer/stores/player-store';
+import { clearLyricsCache, usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { AudioEngine, audioEngine } from '@renderer/audio/audio-engine';
 import {
@@ -174,8 +174,8 @@ function createMockQianliAPI(overrides: Partial<MockQianliAPI> = {}): MockQianli
     })),
     getTrackLyrics: vi.fn(async () => ({ ok: true, data: [] })),
     loadState: vi.fn(async () => ({ ok: true, data: null })),
-    saveState: vi.fn(async () => {}),
-    saveStateSync: vi.fn(() => {}),
+    saveState: vi.fn(async () => ({ ok: true })),
+    saveStateSync: vi.fn(() => true),
     onMediaAction: vi.fn(() => () => {}),
     onAuthUpdated: vi.fn(() => () => {}),
     onSystemThemeUpdated: vi.fn(() => () => {}),
@@ -214,6 +214,75 @@ describe('queue-logic', () => {
     expect(computeNextIndex(0, 1, 'shuffle', 1)).toBe(0);
     expect(computeNextIndex(-1, 3, 'repeat-one', 1)).toBe(0);
     expect(computeNextIndex(1, 4, 'shuffle', 1, () => 0.25)).toBe(2);
+  });
+
+  it('启动恢复完整随机顺序，最后一首播完不再循环', async () => {
+    const queue = Array.from({length:301}, (_,i) => makeTrack('netease:' + i));
+    const shuffleOrder = queue.map((_,i) => 300-i);
+    vi.stubGlobal('window', {qianliAPI: createMockQianliAPI({loadState:async () => ({ok:true, data:{
+      queue, shuffleOrder, currentIndex:0, playMode:'shuffle', theme:'dark', volume:0.6
+    }})})});
+    const init = vi.spyOn(audioEngine, 'init');
+    await usePlayerStore.getState().init();
+    expect(usePlayerStore.getState().shuffleOrder).toEqual(shuffleOrder);
+    usePlayerStore.getState().setSleepTimer('queue');
+    init.mock.calls.at(-1)![0].onEnded();
+    expect(usePlayerStore.getState().sleepBoundary).toBeNull();
+    expect(usePlayerStore.getState().currentIndex).toBe(0);
+    init.mockRestore();
+    vi.unstubAllGlobals();
+  });
+
+  it('定时渐弱可取消，恢复原音量，仅明确选择退出时退出', () => {
+    vi.useFakeTimers();
+    const quitAfterSleep = vi.fn();
+    const volume = vi.spyOn(audioEngine, 'setVolume');
+    vi.stubGlobal('window', {qianliAPI:createMockQianliAPI({quitAfterSleep})});
+    try {
+      const player = usePlayerStore.getState();
+      player.setVolume(0.8);
+      player.setSleepTimer(1);
+      vi.advanceTimersByTime(52500);
+      expect(volume.mock.calls.at(-1)?.[0]).toBeCloseTo(0.32);
+      player.setSleepTimer(null);
+      expect(volume.mock.calls.at(-1)?.[0]).toBeCloseTo(0.64);
+      vi.advanceTimersByTime(10000);
+      expect(quitAfterSleep).not.toHaveBeenCalled();
+      player.setSleepTimer(1,true,false);
+      vi.advanceTimersByTime(60000);
+      expect(quitAfterSleep).toHaveBeenCalledOnce();
+    } finally {
+      volume.mockRestore();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('手动恢复保存队列和切换前的队列均保持暂停', () => {
+    const t = makeTrack('netease:123');
+    const old = makeTrack('netease:321');
+    usePlayerStore.setState({ queue:[old], currentIndex:0, currentTimeMs:1000 });
+    usePlayerStore.getState().restoreQueue({queue:[t], currentIndex:0, currentTimeMs:2000, shuffleOrder:[0], playMode:'shuffle'});
+    expect(usePlayerStore.getState().currentTimeMs).toBe(2000);
+    expect(usePlayerStore.getState().isPlaying).toBe(false);
+    usePlayerStore.getState().restoreQueue(usePlayerStore.getState().previousQueue!);
+    expect(usePlayerStore.getState().queue[0].uid).toBe(old.uid);
+    usePlayerStore.getState().clearQueue();
+  });
+
+  it('播完本首触发一次暂停并取消自动切歌', async () => {
+    vi.stubGlobal('window', { qianliAPI:createMockQianliAPI({}) });
+    const init = vi.spyOn(audioEngine,'init');
+    await usePlayerStore.getState().init();
+    const callbacks = init.mock.calls.at(-1)![0];
+    usePlayerStore.setState({queue:[makeTrack('netease:1'), makeTrack('netease:2')],currentIndex:0, isPlaying:true});
+    usePlayerStore.getState().setSleepTimer('track');
+    callbacks.onEnded();
+    expect(usePlayerStore.getState().currentIndex).toBe(0);
+    expect(usePlayerStore.getState().sleepBoundary).toBeNull();
+    expect(usePlayerStore.getState().isPlaying).toBe(false);
+    init.mockRestore();
+    vi.unstubAllGlobals();
   });
 
   it('超过 200 首持久化队列时以 currentIndex 为中心截取窗口并校正索引', () => {
@@ -397,8 +466,10 @@ describe('queue-logic', () => {
 
 describe('player-store & audio-engine', () => {
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    clearLyricsCache();
     usePlayerStore.setState({
       queue: [],
       currentIndex: -1,
@@ -419,6 +490,8 @@ describe('player-store & audio-engine', () => {
       previewStartMs: 0,
       previewEndMs: 0,
       lyrics: [],
+      lyricsStatus: 'idle',
+      lyricsTrackUid: null,
       consecutiveFailures: 0,
       shuffleOrder: [],
       playHistory: [],
@@ -429,6 +502,49 @@ describe('player-store & audio-engine', () => {
     audioEngine.setSmartTransitionEnabled(false);
     useUiStore.setState({ theme: 'dark', settings: { ...DEFAULT_APP_SETTINGS }, toast: null });
     useLibraryStore.getState().clearPrivateLibrary('netease');
+  });
+
+
+  it('切换同一首歌的音质不丢弃在途歌词', async () => {
+    let finish!: () => void;
+    const api = createMockQianliAPI({
+      getTrackLyrics: () => new Promise(resolve => {
+        finish = () => resolve({ ok: true, data: [{ timeMs: 0, text: '首句' }] });
+      })
+    });
+    vi.stubGlobal('window', { qianliAPI: api });
+    const player = usePlayerStore.getState();
+    await player.playTrack(makeTrack('netease:781', 'netease'));
+    await player.setAudioQuality('standard');
+    finish();
+    await vi.waitFor(() => expect(usePlayerStore.getState().lyricsStatus).toBe('ready'), { timeout: 150 });
+  });
+
+  it('删除待恢复曲目不把进度写给下一首', () => {
+    const api = createMockQianliAPI();
+    vi.stubGlobal('window', { qianliAPI: api });
+    const queue = ['11','12'].map(id => makeTrack('netease:' + id, 'netease'));
+    usePlayerStore.setState({ queue, currentIndex: 0 });
+    const player = usePlayerStore.getState();
+    player.seek(69000);
+    player.removeFromQueue(queue[0].uid);
+    player.flushPersist();
+    expect(api.saveStateSync).toHaveBeenCalledWith(expect.not.objectContaining({ resumeTimeMs: 69000 }));
+  });
+
+  it('睡眠到期后迟到的音源不能起播', async () => {
+    vi.useFakeTimers();
+    const api = createMockQianliAPI();
+    vi.stubGlobal('window', { qianliAPI: api });
+    const player = usePlayerStore.getState();
+    const spy = vi.spyOn(audioEngine, 'loadAndPlay').mockResolvedValue(undefined);
+    try {
+      player.setSleepTimer(1);
+      const pending = player.playTrack(makeTrack('netease:782', 'netease'));
+      vi.advanceTimersByTime(60000);
+      await pending;
+      expect(spy).not.toHaveBeenCalled();
+    } finally { spy.mockRestore(); }
   });
 
   it('区分恢复队列首次播放与 0s 处暂停恢复，不重复拉流', async () => {
@@ -463,6 +579,15 @@ describe('player-store & audio-engine', () => {
     expect(toggleSpy).toHaveBeenCalledTimes(1);
     expect(mockApi.getTrackStream).toHaveBeenCalledTimes(1);
     toggleSpy.mockRestore();
+  });
+
+  it('同步保存失败应告知用户', async () => {
+    const api = createMockQianliAPI();
+    api.saveStateSync = vi.fn(() => false);
+    vi.stubGlobal('window', { qianliAPI: api });
+    await usePlayerStore.getState().init();
+    usePlayerStore.getState().flushPersist();
+    expect(useUiStore.getState().toast?.message).toContain('保存播放器状态失败');
   });
 
   it('init 后切换主题会自动防抖持久化，flushPersist 立即调用 saveStateSync 并取消防抖', async () => {
@@ -792,7 +917,10 @@ describe('player-store & audio-engine', () => {
 
       const switchTask = usePlayerStore.getState().setAudioQuality('lossless');
       // 模拟在异步拉流期间歌曲前进了 3 秒且用户暂停
-      usePlayerStore.setState({ currentTimeMs: 45_000, isPlaying: false });
+      const pause = vi.spyOn(audioEngine, 'togglePlay').mockImplementation(() => usePlayerStore.setState({ isPlaying: false }));
+      usePlayerStore.setState({ currentTimeMs: 45_000 });
+      usePlayerStore.getState().togglePlay();
+      pause.mockRestore();
       resolveStream({
         ok: true,
         data: {
@@ -817,6 +945,27 @@ describe('player-store & audio-engine', () => {
       expect(usePlayerStore.getState().audioQuality).toBe('lossless');
     } finally {
       loadSpy.mockRestore();
+    }
+  });
+
+  it('音量百分比按平方曲线转换为输出增益，恢复进度与手动调节一致', async () => {
+    const api = createMockQianliAPI();
+    vi.stubGlobal('window', { qianliAPI: api });
+    vi.mocked(api.loadState).mockResolvedValueOnce({
+      ok: true, data: { volume: 0.5, queue: [], currentIndex: -1, playMode: 'list', theme: 'dark' }
+    });
+    const gain = vi.spyOn(audioEngine, 'setVolume').mockImplementation(() => {});
+    try {
+      await usePlayerStore.getState().init();
+      expect(usePlayerStore.getState().volume).toBe(0.5);
+      expect(gain).toHaveBeenLastCalledWith(0.25);
+      for (const [percent, amplitude] of [[1, 1], [0.75, 0.5625], [0.5, 0.25], [0.25, 0.0625], [0, 0]]) {
+        usePlayerStore.getState().setVolume(percent);
+        expect(gain).toHaveBeenLastCalledWith(amplitude);
+        expect(usePlayerStore.getState().volume).toBe(percent);
+      }
+    } finally {
+      gain.mockRestore();
     }
   });
 
@@ -909,6 +1058,30 @@ describe('player-store & audio-engine', () => {
     } finally {
       clearSpy.mockRestore();
     }
+  });
+
+  it('手动换源成功后不接受旧音源的恢复结果和试听标记', async () => {
+    const getTrackStream = vi.fn();
+    vi.stubGlobal('window', { qianliAPI: createMockQianliAPI({ getTrackStream }) });
+    const init = vi.spyOn(audioEngine, 'init').mockImplementation(() => {});
+    vi.spyOn(audioEngine, 'loadAndPlay').mockResolvedValue(undefined);
+    await usePlayerStore.getState().init();
+    usePlayerStore.setState({
+      queue: [makeTrack('netease:42')], currentIndex: 0, hasLoadedCurrentTrack: true,
+      audioQuality: 'exhigh', isPlaying: true
+    });
+    let finish!: () => void;
+    getTrackStream.mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({ ok: true, data: { streamUrl: 'old', quality: 'exhigh',
+        bitrate: 320000, isPreviewOnly: true, previewStartMs: 5000 } });
+    })).mockResolvedValueOnce({ ok: true, data: { streamUrl: 'new', quality: 'lossless', bitrate: 921000 } });
+    const pending = init.mock.calls[0][0].onStreamExpiredRecovery(60);
+    await usePlayerStore.getState().setAudioQuality('lossless');
+    finish();
+    await expect(pending).resolves.toBeNull();
+    expect(usePlayerStore.getState()).toMatchObject({
+      resolvedQuality: 'lossless', currentBitrate: 921000, isPreviewOnly: false, previewStartMs: 0
+    });
   });
 
   it('<audio> 触发解码/格式不支持错误时自动降级音质重试，不直接跳歌', async () => {
@@ -1900,5 +2073,101 @@ describe('player-store & audio-engine', () => {
     await usePlayerStore.getState().setAudioQuality('lossless');
     expect(usePlayerStore.getState().audioQuality).toBe('lossless');
     expect(getTrackStream).not.toHaveBeenCalled();
+  });
+
+  it('切歌歌词加载期间保持 lyricsStatus=loading 不误报无歌词，后台预取使切换下一首 0ms 命中缓存', async () => {
+    vi.useFakeTimers();
+    const t1 = makeTrack('netease:501');
+    const t2 = makeTrack('netease:502');
+    const t3 = makeTrack('netease:503');
+
+    let resolveT1Lyrics!: (res: { ok: true; data: Array<{ timeMs: number; text: string }> }) => void;
+    const t1LyricsPromise = new Promise<{ ok: true; data: Array<{ timeMs: number; text: string }> }>((resolve) => {
+      resolveT1Lyrics = resolve;
+    });
+    const getTrackLyrics = vi.fn((_provider, id: string) => {
+      if (id === '501') return t1LyricsPromise;
+      if (id === '502') return Promise.resolve({ ok: true, data: [{ timeMs: 1000, text: '第二首预取歌词' }] });
+      if (id === '503') return Promise.resolve({ ok: true, data: [] });
+      return Promise.resolve({ ok: false });
+    });
+
+    const mockApi = createMockQianliAPI({ getTrackLyrics });
+    vi.stubGlobal('window', { qianliAPI: mockApi });
+    const prepareSpy = vi.spyOn(audioEngine, 'prepareLoad').mockImplementation(() => {});
+    const loadSpy = vi.spyOn(audioEngine, 'loadAndPlay').mockImplementation(async () => {});
+
+    try {
+      await usePlayerStore.getState().init();
+      await usePlayerStore.getState().playTrack(t1, [t1, t2, t3]);
+
+      // t1 歌词尚在请求中：状态应为 loading 且绑定 t1.uid，UI 据此绝不闪现「纯音乐，静享旋律」
+      expect(usePlayerStore.getState().lyricsStatus).toBe('loading');
+      expect(usePlayerStore.getState().lyricsTrackUid).toBe(t1.uid);
+      expect(usePlayerStore.getState().lyrics).toEqual([]);
+
+      // t1 歌词返回后进入 ready
+      resolveT1Lyrics({ ok: true, data: [{ timeMs: 500, text: '第一首歌词' }] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(usePlayerStore.getState().lyricsStatus).toBe('ready');
+      expect(usePlayerStore.getState().lyrics).toEqual([{ timeMs: 500, text: '第一首歌词' }]);
+
+      // 等待防抖预取触发（350ms）：后台自动预取相邻曲目 t2、t3 歌词
+      await vi.advanceTimersByTimeAsync(400);
+      expect(getTrackLyrics).toHaveBeenCalledWith('netease', '502');
+      expect(getTrackLyrics).toHaveBeenCalledWith('netease', '503');
+      const callsBeforeSwitch = getTrackLyrics.mock.calls.length;
+
+      // 切到 t2：同步命中渲染层内存缓存，立即 ready 且零额外歌词请求
+      await usePlayerStore.getState().nextTrack();
+      expect(usePlayerStore.getState().lyricsStatus).toBe('ready');
+      expect(usePlayerStore.getState().lyricsTrackUid).toBe(t2.uid);
+      expect(usePlayerStore.getState().lyrics).toEqual([{ timeMs: 1000, text: '第二首预取歌词' }]);
+      expect(getTrackLyrics).toHaveBeenCalledTimes(callsBeforeSwitch);
+
+      // 切到 t3（确认无歌词的纯音乐）：同步命中空歌词缓存，直接确认 ready + []
+      await usePlayerStore.getState().nextTrack();
+      expect(usePlayerStore.getState().lyricsStatus).toBe('ready');
+      expect(usePlayerStore.getState().lyricsTrackUid).toBe(t3.uid);
+      expect(usePlayerStore.getState().lyrics).toEqual([]);
+    } finally {
+      prepareSpy.mockRestore();
+      loadSpy.mockRestore();
+    }
+  });
+
+  it('歌词请求失败进入 error 状态而不误判纯音乐，ensureCurrentTrackLyrics 支持恢复曲目按需加载与失败重试', async () => {
+    const t1 = makeTrack('netease:601');
+    const getTrackLyrics = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, error: { code: 'NETWORK_ERROR', message: '超时' } })
+      .mockResolvedValueOnce({ ok: true, data: [{ timeMs: 2000, text: '重试成功歌词' }] });
+
+    const mockApi = createMockQianliAPI({ getTrackLyrics });
+    vi.stubGlobal('window', { qianliAPI: mockApi });
+    const prepareSpy = vi.spyOn(audioEngine, 'prepareLoad').mockImplementation(() => {});
+    const loadSpy = vi.spyOn(audioEngine, 'loadAndPlay').mockImplementation(async () => {});
+
+    try {
+      await usePlayerStore.getState().init();
+      await usePlayerStore.getState().playTrack(t1, [t1]);
+
+      await vi.waitFor(() => {
+        expect(usePlayerStore.getState().lyricsStatus).toBe('error');
+      });
+      expect(usePlayerStore.getState().lyricsTrackUid).toBe(t1.uid);
+      expect(usePlayerStore.getState().lyrics).toEqual([]);
+
+      // 点击重试后恢复成功
+      usePlayerStore.getState().ensureCurrentTrackLyrics();
+      expect(usePlayerStore.getState().lyricsStatus).toBe('loading');
+      await vi.waitFor(() => {
+        expect(usePlayerStore.getState().lyricsStatus).toBe('ready');
+        expect(usePlayerStore.getState().lyrics).toEqual([{ timeMs: 2000, text: '重试成功歌词' }]);
+      });
+    } finally {
+      prepareSpy.mockRestore();
+      loadSpy.mockRestore();
+    }
   });
 });

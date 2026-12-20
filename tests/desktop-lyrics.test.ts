@@ -71,8 +71,8 @@ const electronMock = vi.hoisted(() => {
       bounds: {
         x: typeof options.x === 'number' ? options.x : 0,
         y: typeof options.y === 'number' ? options.y : 0,
-        width: typeof options.width === 'number' ? options.width : 720,
-        height: typeof options.height === 'number' ? options.height : 116
+        width: typeof options.width === 'number' ? options.width : 560,
+        height: typeof options.height === 'number' ? options.height : 86
       },
       winEvents,
       wcEvents,
@@ -257,6 +257,7 @@ vi.mock('electron', () => ({
 
 import {
   clampBoundsToVisibleDisplay,
+  computeMinHeightForFontSize,
   DesktopLyricsController
 } from '@main/window/desktop-lyrics-window';
 import { registerIpcHandlers } from '@main/ipc/register-handlers';
@@ -293,48 +294,48 @@ describe('clampBoundsToVisibleDisplay', () => {
     { workArea: { x: 1920, y: 0, width: 1920, height: 1040 } }
   ];
 
-  it('returns primary bottom-centered 720x116 bounds when undefined', () => {
+  it('returns primary bottom-centered 560x86 bounds when undefined', () => {
     const res = clampBoundsToVisibleDisplay(undefined, primaryOnly);
-    expect(res.width).toBe(720);
-    expect(res.height).toBe(116);
-    expect(res.x).toBe(Math.round((1920 - 720) / 2));
-    expect(res.y).toBeGreaterThan(800);
+    expect(res.width).toBe(560);
+    expect(res.height).toBe(86);
+    expect(res.x).toBe(Math.round((1920 - 560) / 2));
+    expect(res.y).toBeGreaterThan(850);
     expect(res.y + res.height).toBeLessThanOrEqual(1040);
   });
 
   it('preserves valid coordinates on primary or connected secondary display', () => {
     const onPrimary = clampBoundsToVisibleDisplay(
-      { x: 320, y: 600, width: 760, height: 124 },
+      { x: 320, y: 600, width: 640, height: 96 },
       primaryOnly
     );
-    expect(onPrimary).toEqual({ x: 320, y: 600, width: 760, height: 124 });
+    expect(onPrimary).toEqual({ x: 320, y: 600, width: 640, height: 96 });
 
     const onSecondary = clampBoundsToVisibleDisplay(
-      { x: 2200, y: 700, width: 720, height: 116 },
+      { x: 2200, y: 700, width: 560, height: 86 },
       dualDisplays
     );
-    expect(onSecondary).toEqual({ x: 2200, y: 700, width: 720, height: 116 });
+    expect(onSecondary).toEqual({ x: 2200, y: 700, width: 560, height: 86 });
   });
 
   it('pulls disconnected secondary display off-screen bounds back to primary bottom-center', () => {
     const recovered = clampBoundsToVisibleDisplay(
-      { x: 2400, y: 700, width: 720, height: 116 },
+      { x: 2400, y: 700, width: 560, height: 86 },
       primaryOnly
     );
-    expect(recovered.x).toBe(Math.round((1920 - 720) / 2));
-    expect(recovered.y).toBeGreaterThan(800);
+    expect(recovered.x).toBe(Math.round((1920 - 560) / 2));
+    expect(recovered.y).toBeGreaterThan(850);
     expect(recovered.y + recovered.height).toBeLessThanOrEqual(1040);
-    expect(recovered.width).toBe(720);
-    expect(recovered.height).toBe(116);
+    expect(recovered.width).toBe(560);
+    expect(recovered.height).toBe(86);
   });
 
-  it('clamps undersized dimensions to at least 360x76', () => {
+  it('clamps undersized dimensions to at least 280x58', () => {
     const clamped = clampBoundsToVisibleDisplay(
       { x: 200, y: 200, width: 180, height: 40 },
       primaryOnly
     );
-    expect(clamped.width).toBe(360);
-    expect(clamped.height).toBe(76);
+    expect(clamped.width).toBe(280);
+    expect(clamped.height).toBe(58);
     expect(clamped.x).toBe(200);
     expect(clamped.y).toBe(200);
   });
@@ -364,9 +365,15 @@ describe('DesktopLyricsController', () => {
     expect(win.options.skipTaskbar).toBe(true);
     expect(win.options.hasShadow).toBe(false);
     expect(win.options.resizable).toBe(true);
-    expect(win.options.minWidth).toBe(360);
-    expect(win.options.minHeight).toBe(76);
+    expect(win.options.focusable).toBe(false);
+    expect(win.options.minWidth).toBe(280);
+    expect(win.options.minHeight).toBe(58);
     expect(win.options.backgroundColor).toBe('#00000000');
+
+    // 未锁定态展示也必须使用 showInactive，避免抢占主窗口焦点导致 Windows DWM 材质（Acrylic/Mica/Tabbed）失活
+    win.emitWin('ready-to-show');
+    expect(win.showInactive).toHaveBeenCalledTimes(1);
+    expect(win.show).not.toHaveBeenCalled();
 
     const wp = win.options.webPreferences as Record<string, unknown>;
     expect(wp.sandbox).toBe(true);
@@ -412,7 +419,7 @@ describe('DesktopLyricsController', () => {
     controller.setLocked(false);
     expect(controller.isLocked()).toBe(false);
     expect(win.setIgnoreMouseEvents).toHaveBeenLastCalledWith(false, { forward: true });
-    expect(win.setFocusable).toHaveBeenLastCalledWith(true);
+    expect(win.setFocusable).toHaveBeenLastCalledWith(false);
     expect(onLockedChanged).toHaveBeenLastCalledWith(false);
   });
 
@@ -469,6 +476,47 @@ describe('DesktopLyricsController', () => {
     expect(onOpenChanged).not.toHaveBeenCalled();
   });
 
+  it('跨上下双屏慢拖累计被限位的位移，重新按下从实际窗口位置起步', () => {
+    const controller = new DesktopLyricsController({ getDisplays: () => [
+      { workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
+      { workArea: { x: 0, y: 1080, width: 1280, height: 720 } }
+    ] });
+    controller.open({ x: 120, y: 900, width: 560, height: 86 }, false);
+    const win = electronMock.createdWindows[0];
+    for (let i = 0; i < 60; i++) controller.moveBy(0, 5);
+    expect(win.bounds.y).toBe(1200);
+    for (let i = 0; i < 60; i++) controller.moveBy(0, -5);
+    expect(win.bounds.y).toBe(900);
+    controller.moveBy(0, 120);
+    expect(win.bounds.y).toBe(1000);
+    controller.beginDrag();
+    controller.moveBy(0, -5);
+    expect(win.bounds.y).toBe(995);
+  });
+
+  it.each(['s', 'nw'] as const)('48px 双行歌词限制 %s 缩放下限，固定对边', (edge) => {
+    const controller = new DesktopLyricsController();
+    controller.open({ x: 500, y: 400, width: 560, height: 150 }, false);
+    controller.pushState(makeSamplePayload({ fontSize: 48 }));
+    controller.resizeBy(edge, 0, edge === 's' ? -100 : 100);
+    controller.pushState(makeSamplePayload({ fontSize: 48 }));
+    expect(electronMock.createdWindows[0].bounds).toMatchObject({
+      height: 116, y: edge === 's' ? 400 : 434
+    });
+  });
+
+  it('副屏下方空区不可停留，关闭时立即提交位置', () => {
+    const onBoundsChanged = vi.fn();
+    const controller = new DesktopLyricsController({ onBoundsChanged, getDisplays: () => [
+      { workArea: { x: 0, y: 0, width: 1920, height: 1080 } },
+      { workArea: { x: 1920, y: 0, width: 1280, height: 720 } }
+    ] });
+    controller.open({ x: 2000, y: 600, width: 560, height: 86 }, false);
+    controller.moveBy(0, 200);
+    controller.close();
+    expect(onBoundsChanged.mock.calls[0]?.[0].y).toBeLessThanOrEqual(680);
+  });
+
   it('moves unlocked window via moveBy with display clamping, persists bounds, and ignores locked/non-finite deltas', () => {
     const onBoundsChanged = vi.fn();
     const controller = new DesktopLyricsController({ onBoundsChanged });
@@ -501,18 +549,173 @@ describe('DesktopLyricsController', () => {
     expect(clampedBounds.width).toBe(720);
     expect(clampedBounds.height).toBe(116);
   });
+
+  it('resizes unlocked window across edges/corners with anchored opposite edge, display clamping, and debounce', () => {
+    const onBoundsChanged = vi.fn();
+    const controller = new DesktopLyricsController({ onBoundsChanged });
+    controller.open({ x: 500, y: 400, width: 720, height: 116 }, false);
+    const win = electronMock.createdWindows[0];
+
+    // 右下角拉大：左上角保持不动
+    controller.resizeBy('se', 80, 44);
+    expect(win.setBounds).toHaveBeenLastCalledWith({ x: 500, y: 400, width: 800, height: 160 });
+    expect(onBoundsChanged).not.toHaveBeenCalled();
+
+    // 左上角收缩到小于最小尺寸：锚定右下角 (1300, 560) 不漂移，尺寸钳制在 280×58
+    controller.resizeBy('nw', 700, 300);
+    expect(win.setBounds).toHaveBeenLastCalledWith({
+      x: 1300 - 280,
+      y: 560 - 58,
+      width: 280,
+      height: 58
+    });
+
+    // 锁定态或非有限数值均忽略
+    win.setBounds.mockClear();
+    controller.resizeBy('e', Number.NaN, 0);
+    controller.setLocked(true);
+    controller.resizeBy('e', 50, 0);
+    expect(win.setBounds).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(300);
+    expect(onBoundsChanged).toHaveBeenCalledTimes(1);
+    expect(onBoundsChanged).toHaveBeenLastCalledWith({
+      x: 1300 - 280,
+      y: 560 - 58,
+      width: 280,
+      height: 58
+    });
+  });
+
+  it('auto-expands height when fontSize grows near screen bottom without shrinking larger windows, and resets bounds cleanly', () => {
+    const onBoundsChanged = vi.fn();
+    const controller = new DesktopLyricsController({ onBoundsChanged });
+    // 贴近 1040 底部、高度 76 的窗口
+    controller.open({ x: 500, y: 960, width: 560, height: 76 }, false);
+    const win = electronMock.createdWindows[0];
+    win.emitWc('did-finish-load');
+
+    const neededAt48 = computeMinHeightForFontSize(48);
+    expect(neededAt48).toBeGreaterThan(86);
+    expect(neededAt48).toBeLessThanOrEqual(180);
+
+    controller.pushState(makeSamplePayload({ fontSize: 28 }));
+    controller.setFontSize(48);
+
+    const expanded = win.setBounds.mock.calls.at(-1)?.[0] as DesktopLyricsBounds;
+    expect(expanded.height).toBe(neededAt48);
+    expect(expanded.y + expanded.height).toBeLessThanOrEqual(1040);
+
+    // 缩小字号绝不主动缩小窗口
+    win.setBounds.mockClear();
+    controller.setFontSize(22);
+    expect(win.setBounds).not.toHaveBeenCalled();
+
+    // resetBounds 立即回到底部居中 560×86 并同步回调
+    const resetRes = controller.resetBounds();
+    expect(resetRes.width).toBe(560);
+    expect(resetRes.height).toBe(86);
+    expect(resetRes.x).toBe(Math.round((1920 - 560) / 2));
+    expect(onBoundsChanged).toHaveBeenLastCalledWith(resetRes);
+  });
+
+  it('prevents Windows fractional-DPI getBounds inflation drift across repeated moveBy and shrink resizeBy calls', () => {
+    const onBoundsChanged = vi.fn();
+    const controller = new DesktopLyricsController({ onBoundsChanged });
+    controller.open({ x: 300, y: 400, width: 720, height: 116 }, false);
+    const win = electronMock.createdWindows[0];
+
+    expect(win.options.maximizable).toBe(false);
+    expect(win.options.minimizable).toBe(false);
+    expect(win.options.fullscreenable).toBe(false);
+
+    // 模拟 Windows 非整数倍 DPI（如 105%/125%/150%）：每次 setBounds 后 getBounds 膨胀 +2px 并回发 moved/resized
+    win.setBounds.mockImplementation((next: DesktopLyricsBounds) => {
+      win.bounds = {
+        x: next.x,
+        y: next.y,
+        width: next.width + 2,
+        height: next.height + 2
+      };
+      win.emitWin('moved');
+      win.emitWin('resized');
+    });
+
+    // 连续拖拽移动 10 帧：尺寸绝不能随移动逐帧膨胀
+    for (let i = 0; i < 10; i++) {
+      controller.moveBy(3, 2);
+    }
+    expect(win.setBounds).toHaveBeenLastCalledWith({
+      x: 330,
+      y: 420,
+      width: 720,
+      height: 116
+    });
+
+    // 连续缩小 10 帧（每帧 -2px）：绝不能被 +2px 抵消卡死，必须精准缩到 700×96
+    for (let i = 0; i < 10; i++) {
+      controller.resizeBy('se', -2, -2);
+    }
+    expect(win.setBounds).toHaveBeenLastCalledWith({
+      x: 330,
+      y: 420,
+      width: 700,
+      height: 96
+    });
+
+    // 左上角收缩 3 帧（每帧 +10, +4）：锚定右下角 (1030, 516) 不漂移
+    for (let i = 0; i < 3; i++) {
+      controller.resizeBy('nw', 10, 4);
+    }
+    expect(win.setBounds).toHaveBeenLastCalledWith({
+      x: 360,
+      y: 432,
+      width: 670,
+      height: 84
+    });
+
+    // 300ms 防抖落盘应保存无膨胀的逻辑尺寸而非 getBounds() 膨胀值
+    vi.advanceTimersByTime(300);
+    expect(onBoundsChanged).toHaveBeenLastCalledWith({
+      x: 360,
+      y: 432,
+      width: 670,
+      height: 84
+    });
+  });
+
+  it('recovers bloated legacy full/half-screen bounds back to compact 560x86 bottom-center on open', () => {
+    const recovered = clampBoundsToVisibleDisplay(
+      { x: 0, y: 200, width: 1829, height: 480 },
+      [{ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }]
+    );
+    expect(recovered.width).toBe(560);
+    expect(recovered.height).toBe(86);
+    expect(recovered.x).toBe(Math.round((1920 - 560) / 2));
+  });
 });
 
 describe('Preload Desktop Lyrics State Buffer & Drag Bridge', () => {
   it('buffers EVENT_DESKTOP_LYRICS_STATE arriving before subscription and replays immediately on subscribe', async () => {
     electronMock.reset();
-    await import('../src/preload/index');
+    const argv = process.argv;
+    try {
+      process.argv = [...argv, '--qianli-cover-port=45678'];
+      await import('../src/preload/index');
+    } finally {
+      process.argv = argv;
+    }
+    expect(electronMock.exposedWorld.qianliAPI).toMatchObject({ localCoverPort: 45678 });
     const api = electronMock.exposedWorld.qianliAPI as {
       onDesktopLyricsState?: (cb: (payload: DesktopLyricsPayload) => void) => () => void;
       moveDesktopLyricsBy?: (dx: number, dy: number) => void;
+      resizeDesktopLyricsBy?: (edge: string, dx: number, dy: number) => void;
+      resetDesktopLyricsBounds?: () => Promise<unknown>;
     };
     expect(api?.onDesktopLyricsState).toBeTypeOf('function');
     expect(api?.moveDesktopLyricsBy).toBeTypeOf('function');
+    expect(api?.resizeDesktopLyricsBy).toBeTypeOf('function');
+    expect(api?.resetDesktopLyricsBounds).toBeTypeOf('function');
 
     // 模拟 did-finish-load 早于动态 import() 与 React useEffect：事件先到达
     const earlyPayload = makeSamplePayload({
@@ -546,12 +749,25 @@ describe('Preload Desktop Lyrics State Buffer & Drag Bridge', () => {
     expect(cb2).toHaveBeenCalledWith(afterUnsubPayload);
     unsub2();
 
-    // moveDesktopLyricsBy 透传位移增量至 DESKTOP_LYRICS_MOVE_BY
+    // moveDesktopLyricsBy 与 resizeDesktopLyricsBy 透传对应通道
     api.moveDesktopLyricsBy!(12, -8);
     expect(electronMock.ipcRenderer.send).toHaveBeenCalledWith(
       IPC_CHANNELS.DESKTOP_LYRICS_MOVE_BY,
       12,
       -8
+    );
+
+    api.resizeDesktopLyricsBy!('se', 24, 10);
+    expect(electronMock.ipcRenderer.send).toHaveBeenCalledWith(
+      IPC_CHANNELS.DESKTOP_LYRICS_RESIZE_BY,
+      'se',
+      24,
+      10
+    );
+
+    void api.resetDesktopLyricsBounds!();
+    expect(electronMock.ipcRenderer.invoke).toHaveBeenCalledWith(
+      IPC_CHANNELS.DESKTOP_LYRICS_RESET_BOUNDS
     );
   });
 });
@@ -586,6 +802,8 @@ describe('Desktop Lyrics IPC Authorization Boundary', () => {
     const onDesktopLyricsPushState = vi.fn();
     const onDesktopLyricsCommand = vi.fn();
     const onDesktopLyricsMoveBy = vi.fn();
+    const onDesktopLyricsResizeBy = vi.fn();
+    const onDesktopLyricsResetBounds = vi.fn(() => ({ x: 600, y: 876, width: 720, height: 116 }));
 
     const stateStore = new StateStore(tmpDir);
     registerIpcHandlers({
@@ -601,7 +819,9 @@ describe('Desktop Lyrics IPC Authorization Boundary', () => {
       onDesktopLyricsSetLocked,
       onDesktopLyricsPushState,
       onDesktopLyricsCommand,
-      onDesktopLyricsMoveBy
+      onDesktopLyricsMoveBy,
+      onDesktopLyricsResizeBy,
+      onDesktopLyricsResetBounds
     });
 
     const mainEvent = {
@@ -682,6 +902,12 @@ describe('Desktop Lyrics IPC Authorization Boundary', () => {
     expect(onDesktopLyricsCommand).toHaveBeenCalledWith('toggle-lock');
     cmdListener(lyricsEvent, 'close');
     expect(onDesktopLyricsCommand).toHaveBeenCalledWith('close');
+    cmdListener(lyricsEvent, 'font-up');
+    expect(onDesktopLyricsCommand).toHaveBeenCalledWith('font-up');
+    cmdListener(lyricsEvent, 'font-down');
+    expect(onDesktopLyricsCommand).toHaveBeenCalledWith('font-down');
+    cmdListener(lyricsEvent, 'drag-start');
+    expect(onDesktopLyricsCommand).toHaveBeenCalledWith('drag-start');
 
     // 4. DESKTOP_LYRICS_MOVE_BY 仅放行桌面歌词窗，拒绝主窗/非法来源与 NaN/Infinity
     const moveListener = electronMock.onListeners.get(IPC_CHANNELS.DESKTOP_LYRICS_MOVE_BY)!;
@@ -701,5 +927,31 @@ describe('Desktop Lyrics IPC Authorization Boundary', () => {
     // 极端大位移钳制到安全上限 [-2000, 2000]
     moveListener(lyricsEvent, 99999, -99999);
     expect(onDesktopLyricsMoveBy).toHaveBeenLastCalledWith(2000, -2000);
+
+    // 5. DESKTOP_LYRICS_RESIZE_BY 仅放行桌面歌词窗 + 合法 8 方向，拒绝主窗/非法方向/NaN
+    const resizeListener = electronMock.onListeners.get(IPC_CHANNELS.DESKTOP_LYRICS_RESIZE_BY)!;
+    expect(resizeListener).toBeTypeOf('function');
+
+    resizeListener(mainEvent, 'se', 10, 10);
+    resizeListener(untrustedLyricsEvent, 'se', 10, 10);
+    resizeListener(lyricsEvent, 'center', 10, 10);
+    resizeListener(lyricsEvent, 'nw', Number.NaN, 10);
+    expect(onDesktopLyricsResizeBy).not.toHaveBeenCalled();
+
+    resizeListener(lyricsEvent, 'nw', -24.4, 15.6);
+    expect(onDesktopLyricsResizeBy).toHaveBeenLastCalledWith('nw', -24, 16);
+
+    // 6. DESKTOP_LYRICS_RESET_BOUNDS 仅允许主窗口调用
+    const resetBoundsHandler = electronMock.invokeHandlers.get(
+      IPC_CHANNELS.DESKTOP_LYRICS_RESET_BOUNDS
+    )!;
+    expect(((await resetBoundsHandler(lyricsEvent)) as { ok: boolean }).ok).toBe(false);
+    expect(onDesktopLyricsResetBounds).not.toHaveBeenCalled();
+
+    expect(await resetBoundsHandler(mainEvent)).toEqual({
+      ok: true,
+      data: { x: 600, y: 876, width: 720, height: 116 }
+    });
+    expect(onDesktopLyricsResetBounds).toHaveBeenCalledTimes(1);
   });
 });

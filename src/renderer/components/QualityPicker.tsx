@@ -1,10 +1,46 @@
 import { useEffect, useRef, useState } from 'react';
-import { AudioLines, Check } from 'lucide-react';
+import { Check } from 'lucide-react';
 import { AUDIO_QUALITY_OPTIONS, getAudioQualityMeta } from '@shared/audio-quality';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { usePresence } from '@renderer/utils/use-presence';
 
 const POPOVER_CLOSE_MS = 170;
+
+/** Apple Lossless 风格双弧声波徽标 */
+function AppleLosslessIcon() {
+  return (
+    <svg
+      className="w-[14px] h-[14px] shrink-0"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path d="M4.5 10.2v3.6M8.2 7.5v9M12 5.2v13.6M15.8 7.5v9M19.5 10.2v3.6" />
+    </svg>
+  );
+}
+
+/** Apple 空间音频环绕声波徽标 */
+function AppleSpatialIcon() {
+  return (
+    <svg
+      className="w-[14px] h-[14px] shrink-0"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none" />
+      <path d="M8.4 8.7a4.9 4.9 0 0 0 0 6.6M15.6 8.7a4.9 4.9 0 0 1 0 6.6" />
+      <path d="M5.4 6.2a8.6 8.6 0 0 0 0 11.6M18.6 6.2a8.6 8.6 0 0 1 0 11.6" />
+    </svg>
+  );
+}
 
 interface QualityPickerProps {
   isDark: boolean;
@@ -41,6 +77,7 @@ export function QualityPicker({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
         setOpen(false);
       }
@@ -114,7 +151,7 @@ export function QualityPicker({
             color: 'var(--badge-local-text)'
           }}
         >
-          <AudioLines className="w-3 h-3 shrink-0" />
+          <AppleLosslessIcon />
           <span>{compact ? '本地' : '本地原声'}</span>
         </button>
       </div>
@@ -130,15 +167,11 @@ export function QualityPicker({
         title={titleParts.join('')}
         aria-label="切换音质"
         aria-expanded={open}
-        className={`qianli-press qianli-ripple ${compact ? 'h-7 px-2' : 'h-[22px] px-2'} rounded-full text-[11px] font-medium tracking-[0.02em] inline-flex items-center gap-1 acrylic-hover disabled:opacity-40 cursor-pointer whitespace-nowrap`}
+        className={`qianli-press qianli-ripple ${compact ? 'h-8 px-2.5' : 'h-[22px] px-2'} rounded-full text-[11px] font-medium tracking-[0.02em] inline-flex items-center gap-1 acrylic-hover disabled:opacity-40 cursor-pointer whitespace-nowrap`}
         style={{
-          background: open
-            ? isDark
-              ? 'rgba(255, 255, 255, 0.14)'
-              : 'rgba(15, 23, 42, 0.08)'
-            : 'transparent',
+          background: open ? 'var(--surface-2)' : 'transparent',
           color: open
-            ? 'var(--text-primary)'
+            ? 'var(--am-accent-text)'
             : currentMeta.premium
               ? isDark
                 ? 'rgba(255, 255, 255, 0.88)'
@@ -146,21 +179,7 @@ export function QualityPicker({
               : 'var(--text-secondary)'
         }}
       >
-        {isSpatialQuality ? (
-          <svg
-            className="w-3 h-3 opacity-85 shrink-0"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            aria-hidden="true"
-          >
-            <circle cx="12" cy="12" r="9" />
-            <path d="M8.5 9.5a3.5 3.5 0 0 1 0 5M15.5 9.5a3.5 3.5 0 0 0 0 5" />
-          </svg>
-        ) : (
-          <AudioLines className="w-3 h-3 opacity-85 shrink-0" />
-        )}
+        {isSpatialQuality ? <AppleSpatialIcon /> : <AppleLosslessIcon />}
         <span>{displayAppleLabel}</span>
       </button>
 
@@ -168,11 +187,11 @@ export function QualityPicker({
         <div className={`absolute bottom-full mb-2.5 z-30 ${popoverAlignClass}`}>
           <div
             data-state={popoverState}
-            className="am-popover w-[244px] rounded-2xl overflow-hidden backdrop-blur-2xl"
+            className="am-popover am-glass-vibrancy w-[248px] rounded-[14px] overflow-hidden"
             style={{
               background: 'var(--modal-bg)',
               border: '1px solid var(--dock-border)',
-              boxShadow: 'var(--shadow-dock)'
+              boxShadow: 'var(--shadow-dock), inset 0 1px 0 var(--dock-specular)'
             }}
           >
             <div
@@ -229,7 +248,7 @@ export function QualityPicker({
                       </div>
                     </div>
                     {active && (
-                      <Check className="w-4 h-4 shrink-0" style={{ color: 'var(--text-primary)' }} />
+                      <Check className="w-4 h-4 shrink-0" style={{ color: 'var(--am-accent)' }} />
                     )}
                   </button>
                 );

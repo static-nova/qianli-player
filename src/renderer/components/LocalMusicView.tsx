@@ -4,12 +4,11 @@ import {
   FolderPlus,
   HardDrive,
   Loader2,
-  Play,
   RefreshCw,
   Search,
-  Shuffle,
   X
 } from 'lucide-react';
+import { PlayIcon, ShuffleIcon } from './PlaybackIcons';
 import type { UnifiedTrack } from '@shared/types';
 import { filterPlaylistTracks, useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
@@ -44,6 +43,7 @@ function getFolderDisplayName(folderPath: string): string {
 export function LocalMusicView() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
+  const offlineFolders = useLibraryStore(s => s.offlineFolders);
   const localFolders = useLibraryStore((s) => s.localFolders);
   const localTracks = useLibraryStore((s) => s.localTracks);
   const loadingLocal = useLibraryStore((s) => s.loadingLocal);
@@ -123,62 +123,52 @@ export function LocalMusicView() {
   };
 
   return (
-    <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-[112px]">
+    <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-7">
       <div className="w-full max-w-[1440px] mx-auto">
-        {/* 头部区域 */}
-        <div className="px-7 xl:px-9 pt-2 pb-5 flex flex-col sm:flex-row sm:items-end gap-5">
+        {/* Apple Music 风格本地音乐头部 */}
+        <div className="px-7 xl:px-10 pt-3 pb-6 flex flex-col sm:flex-row sm:items-end gap-6">
           <div
-            className="w-[108px] h-[108px] sm:w-[120px] sm:h-[120px] rounded-2xl shrink-0 flex items-center justify-center shadow-lg"
+            className="am-artwork-hero w-[132px] h-[132px] sm:w-[148px] sm:h-[148px] xl:w-[164px] xl:h-[164px] rounded-[12px] shrink-0 flex items-center justify-center"
             style={{
-              background: 'var(--surface-2)',
-              border: '1px solid var(--border-subtle)'
+              background: 'linear-gradient(145deg, rgba(100, 210, 255, 0.16) 0%, var(--surface-2) 100%)'
             }}
           >
-            <HardDrive className="w-11 h-11" style={{ color: 'var(--badge-local-text)' }} />
+            <HardDrive className="w-12 h-12" style={{ color: 'var(--badge-local-text)' }} />
           </div>
 
           <div className="min-w-0 flex-1 pb-0.5">
-            <div className="flex flex-wrap items-center gap-2 mb-1.5">
-              <span
-                className="text-[11px] px-2 py-0.5 rounded-full font-medium"
-                style={{
-                  background: 'var(--badge-local-bg)',
-                  color: 'var(--badge-local-text)'
-                }}
-              >
+            <h1 className="am-display-title text-[26px] xl:text-[30px] font-bold leading-tight" style={{ color: 'var(--text-primary)' }}>
+              本地音乐
+            </h1>
+
+            <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[12.5px]">
+              <span className="font-semibold" style={{ color: 'var(--badge-local-text)' }}>
                 本地曲库
               </span>
-              <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+              <span style={{ color: 'var(--text-muted)' }}>·</span>
+              <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
                 {query.trim()
                   ? `筛选 ${displayedTracks.length} / ${localTracks.length} 首曲目`
                   : `共 ${localTracks.length} 首曲目`}
               </span>
               {localFolders.length > 0 && (
-                <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
                   · {localFolders.length} 个目录
                 </span>
               )}
             </div>
 
-            <h1 className="text-[24px] font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              本地音乐
-            </h1>
-
-            <p className="text-[12.5px] mt-1" style={{ color: 'var(--text-secondary)' }}>
+            <p className="text-[12.5px] mt-1.5" style={{ color: 'var(--text-secondary)' }}>
               支持 MP3 / FLAC / WAV / OGG / M4A / AAC / OPUS 及同名 .lrc 歌词，无缝衔接 EQ 与桌面歌词
             </p>
 
-            <div className="flex flex-wrap items-center gap-2 mt-4">
+            <div className="flex flex-wrap items-center gap-2.5 mt-5">
               <button
                 type="button"
                 onClick={() => void pickLocalMusicFolder()}
                 disabled={loadingLocal}
                 data-ripple="accent"
-                className="qianli-press qianli-ripple h-9 px-4 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-45 cursor-pointer"
-                style={{
-                  background: 'var(--accent-btn-bg)',
-                  color: 'var(--accent-btn-text)'
-                }}
+                className="am-btn-primary qianli-ripple h-9 px-5 rounded-[10px] text-[13px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-45 cursor-pointer"
               >
                 <FolderPlus className="w-3.5 h-3.5" />
                 <span>添加文件夹</span>
@@ -186,9 +176,29 @@ export function LocalMusicView() {
 
               <button
                 type="button"
+                onClick={handlePlayAll}
+                disabled={displayedTracks.length === 0}
+                className="am-btn-secondary qianli-ripple track-list-action"
+              >
+                <PlayIcon />
+                <span>播放全部</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleShuffle}
+                disabled={displayedTracks.length === 0}
+                className="am-btn-secondary qianli-ripple track-list-action"
+              >
+                <ShuffleIcon />
+                <span>随机混排</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => void rescanLocalLibrary()}
                 disabled={loadingLocal || localFolders.length === 0}
-                className="qianli-press qianli-ripple h-9 px-3.5 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-40 cursor-pointer"
+                className="qianli-press qianli-ripple h-9 px-3.5 rounded-[10px] text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-40 cursor-pointer"
                 style={{
                   background: 'var(--surface-1)',
                   color: 'var(--text-secondary)',
@@ -201,36 +211,6 @@ export function LocalMusicView() {
                   <RefreshCw className="w-3.5 h-3.5" />
                 )}
                 <span>重新扫描</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handlePlayAll}
-                disabled={displayedTracks.length === 0}
-                className="qianli-press qianli-ripple h-9 px-4 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-40 cursor-pointer"
-                style={{
-                  background: 'var(--surface-2)',
-                  color: 'var(--text-primary)',
-                  border: '1px solid var(--divider)'
-                }}
-              >
-                <Play className="w-3.5 h-3.5 fill-current" />
-                <span>播放全部</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleShuffle}
-                disabled={displayedTracks.length === 0}
-                className="qianli-press qianli-ripple h-9 px-3.5 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-40 cursor-pointer"
-                style={{
-                  background: 'var(--surface-1)',
-                  color: 'var(--text-secondary)',
-                  border: '1px solid var(--divider)'
-                }}
-              >
-                <Shuffle className="w-3.5 h-3.5" />
-                <span>随机混排</span>
               </button>
             </div>
           </div>
@@ -253,7 +233,7 @@ export function LocalMusicView() {
                 >
                   <FolderOpen className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--badge-local-text)' }} />
                   <span className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>
-                    {getFolderDisplayName(folder)}
+                    {getFolderDisplayName(folder)}{offlineFolders.includes(folder) && ' · 离线'}
                   </span>
                   <span className="hidden md:inline truncate opacity-65 text-[10.5px]">{folder}</span>
                   <button
@@ -307,7 +287,7 @@ export function LocalMusicView() {
             </div>
 
             <div
-              className="inline-flex items-center p-0.5 rounded-xl gap-0.5"
+              className="inline-flex items-center p-[3px] rounded-[9px] gap-0.5"
               style={{
                 background: 'var(--surface-1)',
                 border: '1px solid var(--divider)'
@@ -319,12 +299,10 @@ export function LocalMusicView() {
                   <button
                     key={opt.key}
                     type="button"
+                    data-active={active ? 'true' : 'false'}
                     onClick={() => setSortBy(opt.key)}
-                    className="qianli-press h-7 px-2.5 rounded-lg text-[11.5px] font-medium cursor-pointer transition-colors"
-                    style={{
-                      background: active ? 'var(--pill-active-bg)' : 'transparent',
-                      color: active ? 'var(--pill-active-text)' : 'var(--text-secondary)'
-                    }}
+                    className="am-segmented-item qianli-press h-[26px] px-2.5 rounded-[7px] text-[11.5px] font-medium cursor-pointer transition-colors"
+                    style={active ? undefined : { color: 'var(--text-secondary)' }}
                   >
                     {opt.label}
                   </button>

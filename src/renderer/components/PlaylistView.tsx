@@ -8,15 +8,14 @@ import {
   Heart,
   Loader2,
   Pencil,
-  Play,
   Search,
-  Shuffle,
   Trash2,
   X
 } from 'lucide-react';
+import { PlayIcon, ShuffleIcon } from './PlaybackIcons';
 import type { UnifiedTrack } from '@shared/types';
 import { useAuthStore } from '@renderer/stores/auth-store';
-import { filterPlaylistTracks, useLibraryStore } from '@renderer/stores/library-store';
+import { playPagedTrack, beginListPlayback, filterPlaylistTracks, useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { PlaylistEditorModal } from './PlaylistEditorModal';
@@ -25,6 +24,8 @@ import { VirtualTrackList } from './VirtualTrackList';
 
 type PlaylistSortKey = 'default' | 'title' | 'artist' | 'duration';
 type SortDirection = 'asc' | 'desc';
+
+const viewMemory = new Map<string, { query: string; sort: PlaylistSortKey; direction: SortDirection; top: number }>();
 
 const SORT_OPTIONS: ReadonlyArray<{ key: PlaylistSortKey; label: string }> = [
   { key: 'default', label: '默认' },
@@ -101,14 +102,34 @@ export function PlaylistView() {
   });
   const [subscribing, setSubscribing] = useState(false);
 
-  // 切换歌单时重置歌单内搜索词、排序状态与编辑弹窗
+  const entry = useUiStore((s) => s.navHistory[s.navIndex]);
+  const viewKey = (statuses.netease.accountId ?? 'guest') + '/' + activePlaylist?.uid;
+  const restoreTop = useRef<number | null>(null);
+  const view = useRef({ query: filterQuery, sort: sortKey, direction: sortDirection, top: 0 });
   useEffect(() => {
-    setFilterQuery('');
-    setSortKey('default');
-    setSortDirection('asc');
+    const saved = entry.playlistState ?? viewMemory.get(viewKey);
+    setFilterQuery(saved?.query ?? '');
+    setSortKey(saved?.sort ?? 'default');
+    setSortDirection(saved?.direction ?? 'asc');
+    restoreTop.current = saved?.top ?? 0;
+    view.current = saved ?? { query: '', sort: 'default', direction: 'asc', top: 0 };
     setEditorModal((prev) => (prev.open ? { ...prev, open: false } : prev));
     setSubscribing(false);
-  }, [activePlaylist?.uid]);
+    return () => {
+      entry.playlistState = view.current;
+      viewMemory.set(viewKey, view.current);
+      if (viewMemory.size > 100) viewMemory.delete(viewMemory.keys().next().value!);
+    };
+  }, [viewKey, entry]);
+
+  useEffect(() => {
+    view.current = { ...view.current, query: filterQuery, sort: sortKey, direction: sortDirection };
+    const el = scrollRef.current;
+    if (!el || loadingTracks || restoreTop.current === null) return;
+    const top = restoreTop.current;
+    el.scrollTop = top;
+    if (el.scrollTop >= top - 1 || !activePlaylistHasMore) restoreTop.current = null;
+  }, [filterQuery, sortKey, sortDirection, loadingTracks, activeTracks, activePlaylistHasMore, viewKey]);
 
   const canEditActivePlaylist = Boolean(
     activePlaylist && activePlaylist.isMine && !activePlaylist.isLiked
@@ -144,10 +165,6 @@ export function PlaylistView() {
     return isSorting ? sortPlaylistTracks(filtered, sortKey, sortDirection) : filtered;
   }, [activeTracks, isFiltering, normalizedQuery, isSorting, sortKey, sortDirection]);
 
-  const playableTracks = useMemo(
-    () => displayedTracks.filter((t) => t.playable),
-    [displayedTracks]
-  );
 
   const handleSelectSort = (key: PlaylistSortKey) => {
     if (key === 'default') {
@@ -165,9 +182,10 @@ export function PlaylistView() {
 
   const handlePlayRow = useCallback(
     (track: UnifiedTrack) => {
-      void playTrack(track, displayedTracks);
+      if (needsAllTracks) void playTrack(track, displayedTracks);
+      else playPagedTrack(track, displayedTracks);
     },
-    [playTrack, displayedTracks]
+    [playTrack, displayedTracks, needsAllTracks]
   );
 
   const handleEnqueueRow = useCallback(
@@ -216,7 +234,7 @@ export function PlaylistView() {
   // 未登录且无已选歌单时的简约欢迎引导
   if (!activePlaylist && !anyLoggedIn) {
     return (
-      <div className="h-full overflow-y-auto thin-scroll flex flex-col items-center justify-center px-8 pb-[104px] text-center animate-fade-soft">
+      <div className="h-full overflow-y-auto thin-scroll flex flex-col items-center justify-center px-8 pb-8 text-center animate-fade-soft">
         <div
           className="w-14 h-14 rounded-2xl flex items-center justify-center mb-5"
           style={{
@@ -282,7 +300,7 @@ export function PlaylistView() {
   // 已登录但尚未选择歌单
   if (!activePlaylist) {
     return (
-      <div className="h-full flex flex-col items-center justify-center px-8 pb-[104px] text-center">
+      <div className="h-full flex flex-col items-center justify-center px-8 pb-8 text-center">
         <Disc3 className="w-10 h-10 mb-3 opacity-35" style={{ color: 'var(--text-secondary)' }} />
         <p className="text-[14px] font-medium" style={{ color: 'var(--text-primary)' }}>
           从左侧选择任意歌单开始聆听
@@ -300,18 +318,31 @@ export function PlaylistView() {
       ? `已加载 ${activeTracks.length} / ${activePlaylist.trackCount} 首`
       : `${activeTracks.length || activePlaylist.trackCount} 首曲目`;
 
-  const handlePlayAll = () => {
-    const list = playableTracks.length > 0 ? playableTracks : displayedTracks;
-    if (list.length === 0) return;
+  const playAll = async (shuffle: boolean) => {
+    const current = beginListPlayback();
+    const before = useLibraryStore.getState();
+    if (!needsAllTracks && !shuffle && before.activePlaylistHasMore) {
+      const first = before.activeTracks.find(t => t.playable);
+      if (first) {
+        playPagedTrack(first, before.activeTracks);
+        return;
+      }
+    }
+    if (before.activePlaylistHasMore) await loadAllActivePlaylistTracks();
+    const latest = useLibraryStore.getState();
+    if (!current() || latest.activePlaylist !== before.activePlaylist) return;
+    if (latest.activePlaylistHasMore) {
+      showToast('歌单尚未加载完整，请稍后重试');
+      return;
+    }
+    const filtered = isFiltering ? filterPlaylistTracks(latest.activeTracks, normalizedQuery) : latest.activeTracks;
+    const tracks = isSorting ? sortPlaylistTracks(filtered, sortKey, sortDirection) : filtered;
+    if (!tracks.length) return;
+    const playable = tracks.filter((t) => t.playable);
+    const base = playable.length ? playable : tracks;
+    const list = shuffle ? shuffleCopy(base) : base;
+    if (shuffle) showToast('已随机混排 · ' + list.length + ' 首');
     void playTrack(list[0], list);
-  };
-
-  const handleShufflePlay = () => {
-    const base = playableTracks.length > 0 ? playableTracks : displayedTracks;
-    if (base.length === 0) return;
-    const shuffled = shuffleCopy(base);
-    showToast(isFiltering ? `已随机混排 · 筛选结果 (${shuffled.length} 首)` : `已随机混排 · ${activePlaylist.name}`);
-    void playTrack(shuffled[0], shuffled);
   };
 
   const handleToggleSubscribe = async () => {
@@ -330,15 +361,15 @@ export function PlaylistView() {
   };
 
   return (
-    <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-[112px]">
+    <div ref={scrollRef} onWheel={() => { restoreTop.current = null; }}
+      onScroll={e => { if (restoreTop.current === null) view.current.top = e.currentTarget.scrollTop; }} className="h-full overflow-y-auto thin-scroll pb-7">
       <div className="w-full max-w-[1440px] mx-auto">
-        {/* 大留白歌单头部 */}
-        <div className="px-8 xl:px-10 pt-3 pb-6 flex items-end gap-6">
+        {/* Apple Music 风格编辑级歌单头部 */}
+        <div className="px-7 xl:px-10 pt-3 pb-7 flex items-end gap-6 xl:gap-7">
           <div
-            className="w-[140px] h-[140px] rounded-2xl overflow-hidden shrink-0 flex items-center justify-center shadow-lg"
+            className="am-artwork-hero w-[164px] h-[164px] xl:w-[196px] xl:h-[196px] rounded-[12px] overflow-hidden shrink-0 flex items-center justify-center"
             style={{
-              background: 'var(--surface-1)',
-              border: '1px solid var(--border-subtle)'
+              background: 'var(--surface-1)'
             }}
           >
             {showCoverImg ? (
@@ -350,84 +381,53 @@ export function PlaylistView() {
               />
             ) : activePlaylist.isLiked ? (
               <Heart
-                className="w-12 h-12"
-                style={{ color: 'var(--badge-netease-text)' }}
+                className="w-14 h-14 fill-current"
+                style={{ color: 'var(--heart-red)' }}
               />
             ) : (
-              <Disc3 className="w-12 h-12 opacity-40" style={{ color: 'var(--text-secondary)' }} />
+              <Disc3 className="w-14 h-14 opacity-40" style={{ color: 'var(--text-secondary)' }} />
             )}
           </div>
 
           <div className="min-w-0 flex-1 pb-0.5">
-            <div className="flex items-center gap-2 mb-2">
-              <span
-                className="text-[11px] px-2 py-0.5 rounded-full font-medium"
-                style={{
-                  background: 'var(--badge-netease-bg)',
-                  color: 'var(--badge-netease-text)'
-                }}
-              >
-                网易云音乐
-              </span>
-              {activePlaylist.isLiked && (
-                <span
-                  className="text-[11px] px-2 py-0.5 rounded-full"
-                  style={{ background: 'var(--pill-bg)', color: 'var(--text-secondary)' }}
-                >
-                  我喜欢
-                </span>
-              )}
-              <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                {trackCountLabel}
-              </span>
-            </div>
-
             <h1
-              className="text-[24px] font-semibold tracking-tight truncate"
+              className="am-display-title text-[26px] xl:text-[30px] font-bold leading-[1.16] truncate"
               style={{ color: 'var(--text-primary)' }}
             >
               {activePlaylist.name}
             </h1>
 
+            <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[12.5px]">
+              <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                {trackCountLabel}
+              </span>
+            </div>
+
             {activePlaylist.description && (
               <p
-                className="text-[12.5px] mt-1.5 line-clamp-2 max-w-[560px]"
+                className="text-[12.5px] leading-relaxed mt-2 line-clamp-2 max-w-[600px]"
                 style={{ color: 'var(--text-secondary)' }}
               >
                 {activePlaylist.description}
               </p>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-3 mt-4">
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-3 mt-5">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
-                  onClick={handlePlayAll}
+                  onClick={() => void playAll(false)}
                   disabled={displayedTracks.length === 0}
                   data-ripple="accent"
-                  className="qianli-press qianli-ripple h-9 px-4 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-40 cursor-pointer"
-                  style={{
-                    background: 'var(--accent-btn-bg)',
-                    color: 'var(--accent-btn-text)'
-                  }}
+                  className="am-btn-primary qianli-ripple track-list-action"
                 >
-                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <PlayIcon />
                   <span>{isFiltering ? '播放筛选结果' : '播放全部'}</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={handleShufflePlay}
-                  disabled={displayedTracks.length === 0}
-                  className="qianli-press qianli-ripple h-9 px-4 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-40 cursor-pointer"
-                  style={{
-                    background: 'var(--surface-2)',
-                    color: 'var(--text-primary)',
-                    border: '1px solid var(--divider)'
-                  }}
-                >
-                  <Shuffle className="w-3.5 h-3.5" />
-                  <span>随机混排</span>
+                <button type="button" onClick={() => void playAll(true)} disabled={!displayedTracks.length}
+                  className="am-btn-secondary qianli-ripple track-list-action">
+                  <ShuffleIcon /><span>随机混排</span>
                 </button>
 
                 {canEditActivePlaylist && (
@@ -435,7 +435,7 @@ export function PlaylistView() {
                     <button
                       type="button"
                       onClick={() => setEditorModal({ open: true, mode: 'rename' })}
-                      className="qianli-press qianli-ripple h-9 px-3.5 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover cursor-pointer"
+                      className="qianli-press qianli-ripple h-9 px-3.5 rounded-[10px] text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover cursor-pointer"
                       style={{
                         background: 'var(--surface-1)',
                         color: 'var(--text-primary)',
@@ -449,7 +449,7 @@ export function PlaylistView() {
                     <button
                       type="button"
                       onClick={() => setEditorModal({ open: true, mode: 'delete' })}
-                      className="qianli-press qianli-ripple h-9 px-3.5 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:bg-rose-500/15 hover:text-rose-500 transition-colors cursor-pointer"
+                      className="qianli-press qianli-ripple h-9 px-3.5 rounded-[10px] text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:bg-rose-500/15 hover:text-rose-500 transition-colors cursor-pointer"
                       style={{
                         background: 'var(--surface-1)',
                         color: 'var(--text-secondary)',
@@ -468,11 +468,11 @@ export function PlaylistView() {
                     onClick={() => void handleToggleSubscribe()}
                     disabled={subscribing}
                     aria-pressed={isSubscribed}
-                    className="qianli-press qianli-ripple h-9 px-3.5 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-50 cursor-pointer"
+                    className="qianli-press qianli-ripple h-9 px-3.5 rounded-[10px] text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-50 cursor-pointer"
                     style={{
-                      background: isSubscribed ? 'var(--pill-active-bg)' : 'var(--surface-1)',
-                      color: isSubscribed ? 'var(--pill-active-text)' : 'var(--text-primary)',
-                      border: '1px solid var(--divider)'
+                      background: isSubscribed ? 'var(--am-accent-soft)' : 'var(--surface-1)',
+                      color: isSubscribed ? 'var(--am-accent-text)' : 'var(--text-primary)',
+                      border: isSubscribed ? '1px solid var(--am-accent-border)' : '1px solid var(--divider)'
                     }}
                   >
                     {subscribing ? (
@@ -487,12 +487,12 @@ export function PlaylistView() {
                 )}
               </div>
 
-              {/* 全歌单通用：排序分段控件 + 歌单内快捷搜索框 */}
+              {/* 全歌单通用：macOS 风格排序分段控件 + 歌单内快捷搜索框 */}
               <div className="flex flex-wrap items-center gap-2">
                 <div
                   role="group"
                   aria-label="歌单曲目排序"
-                  className="inline-flex items-center p-0.5 rounded-xl shrink-0"
+                  className="inline-flex items-center p-[3px] rounded-[9px] shrink-0"
                   style={{
                     background: 'var(--surface-1)',
                     border: '1px solid var(--divider)'
@@ -504,6 +504,7 @@ export function PlaylistView() {
                       <button
                         key={opt.key}
                         type="button"
+                        data-active={active ? 'true' : 'false'}
                         onClick={() => handleSelectSort(opt.key)}
                         aria-pressed={active}
                         title={
@@ -513,11 +514,8 @@ export function PlaylistView() {
                               ? `按${opt.label}${sortDirection === 'asc' ? '升序' : '降序'}（点击切换方向）`
                               : `按${opt.label}排序`
                         }
-                        className="qianli-press qianli-ripple h-7 px-2.5 rounded-[9px] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
-                        style={{
-                          background: active ? 'var(--pill-active-bg)' : 'transparent',
-                          color: active ? 'var(--pill-active-text)' : 'var(--text-secondary)'
-                        }}
+                        className="am-segmented-item qianli-press qianli-ripple h-[26px] px-2.5 rounded-[7px] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                        style={active ? undefined : { color: 'var(--text-secondary)' }}
                       >
                         <span>{opt.label}</span>
                         {active &&
@@ -533,7 +531,7 @@ export function PlaylistView() {
                 </div>
 
                 <div
-                  className="h-9 w-full sm:w-[220px] lg:w-[256px] max-w-full px-3 rounded-xl flex items-center gap-2 transition-colors"
+                  className="h-[34px] w-full sm:w-[216px] lg:w-[248px] max-w-full px-3 rounded-[9px] flex items-center gap-2 transition-colors"
                   style={{
                     background: 'var(--surface-1)',
                     border: '1px solid var(--divider)'
@@ -553,6 +551,7 @@ export function PlaylistView() {
                     onChange={(e) => setFilterQuery(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === 'Escape' && filterQuery) {
+                        e.preventDefault();
                         e.stopPropagation();
                         setFilterQuery('');
                       }

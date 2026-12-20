@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { Disc3, Loader2, Play, Shuffle, User } from 'lucide-react';
+import { Disc3, Loader2, User } from 'lucide-react';
+import { PlayIcon, ShuffleIcon } from './PlaybackIcons';
 import type { UnifiedTrack } from '@shared/types';
 import { useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
@@ -40,7 +41,12 @@ export function ArtistView() {
   const addToQueue = usePlayerStore((s) => s.addToQueue);
   const showToast = useUiStore((s) => s.showToast);
 
-  const [tab, setTab] = useState<ArtistTab>('songs');
+  const entry = useUiStore((s) => s.navHistory[s.navIndex]);
+  const [tab, changeTab] = useState<ArtistTab>(entry.artistTab ?? 'songs');
+  const setTab = (value: ArtistTab) => {
+    entry.artistTab = value;
+    changeTab(value);
+  };
   const [descExpanded, setDescExpanded] = useState(false);
   const [brokenCovers, setBrokenCovers] = useState<Record<string, boolean>>({});
 
@@ -84,7 +90,7 @@ export function ArtistView() {
 
   if (loadingArtist && !activeArtist) {
     return (
-      <div className="h-full flex flex-col items-center justify-center gap-2.5 pb-[104px]">
+      <div className="h-full flex flex-col items-center justify-center gap-2.5 pb-8">
         <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--text-secondary)' }} />
         <span className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
           正在加载歌手主页…
@@ -95,7 +101,7 @@ export function ArtistView() {
 
   if (!activeArtist) {
     return (
-      <div className="h-full flex flex-col items-center justify-center px-8 pb-[104px] text-center">
+      <div className="h-full flex flex-col items-center justify-center px-8 pb-8 text-center">
         <User className="w-10 h-10 mb-3 opacity-35" style={{ color: 'var(--text-secondary)' }} />
         <p className="text-[14px] font-medium" style={{ color: 'var(--text-primary)' }}>
           暂无选中的歌手
@@ -126,15 +132,14 @@ export function ArtistView() {
   };
 
   return (
-    <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-[112px]">
+    <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-7">
       <div className="w-full max-w-[1440px] mx-auto">
-        {/* 歌手头部 */}
-        <div className="px-7 xl:px-10 pt-3 pb-5 flex flex-col sm:flex-row sm:items-end gap-5">
+        {/* Apple Music 风格歌手头部 */}
+        <div className="px-7 xl:px-10 pt-3 pb-7 flex flex-col sm:flex-row sm:items-end gap-6">
           <div
-            className="w-[124px] h-[124px] xl:w-[136px] xl:h-[136px] rounded-full overflow-hidden shrink-0 flex items-center justify-center shadow-lg"
+            className="am-artwork-hero w-[136px] h-[136px] xl:w-[158px] xl:h-[158px] rounded-full overflow-hidden shrink-0 flex items-center justify-center"
             style={{
-              background: 'var(--surface-2)',
-              border: '1px solid var(--border-subtle)'
+              background: 'var(--surface-2)'
             }}
           >
             {showAvatar ? (
@@ -145,52 +150,46 @@ export function ArtistView() {
                 className="w-full h-full object-cover"
               />
             ) : (
-              <User className="w-12 h-12 opacity-40" style={{ color: 'var(--text-secondary)' }} />
+              <User className="w-14 h-14 opacity-40" style={{ color: 'var(--text-secondary)' }} />
             )}
           </div>
 
           <div className="min-w-0 flex-1 pb-0.5">
-            <div className="flex flex-wrap items-center gap-2 mb-1.5">
-              <span
-                className="text-[11px] px-2 py-0.5 rounded-full font-medium"
-                style={{
-                  background: 'var(--badge-netease-bg)',
-                  color: 'var(--badge-netease-text)'
-                }}
-              >
-                网易云歌手
-              </span>
-              {artist.musicCount ? (
-                <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                  单曲 {artist.musicCount}
-                </span>
-              ) : null}
-              {artist.albumCount ? (
-                <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                  专辑 {artist.albumCount}
-                </span>
-              ) : null}
-              {loadingArtist && (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" style={{ color: 'var(--text-muted)' }} />
-              )}
-            </div>
-
             <div className="flex items-baseline gap-2.5 min-w-0">
               <h1
-                className="text-[24px] xl:text-[26px] font-bold tracking-tight truncate"
+                className="am-display-title text-[28px] xl:text-[32px] font-bold leading-tight truncate"
                 style={{ color: 'var(--text-primary)' }}
               >
                 {artist.name}
               </h1>
               {artist.alias && (
-                <span className="text-[13px] truncate" style={{ color: 'var(--text-muted)' }}>
+                <span className="text-[13.5px] truncate" style={{ color: 'var(--text-muted)' }}>
                   {artist.alias}
                 </span>
               )}
             </div>
 
+            <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[12px]" style={{ color: 'var(--text-muted)' }}>
+              <span className="font-semibold" style={{ color: 'var(--am-accent-text)' }}>
+                网易云歌手
+              </span>
+              {artist.musicCount ? (
+                <>
+                  <span>·</span>
+                  <span className="tabular-nums">单曲 {artist.musicCount}</span>
+                </>
+              ) : null}
+              {artist.albumCount ? (
+                <>
+                  <span>·</span>
+                  <span className="tabular-nums">专辑 {artist.albumCount}</span>
+                </>
+              ) : null}
+              {loadingArtist && <Loader2 className="w-3.5 h-3.5 animate-spin ml-1" />}
+            </div>
+
             {briefDesc && (
-              <div className="mt-1.5 max-w-[680px]">
+              <div className="mt-2 max-w-[680px]">
                 <p
                   className={`text-[12px] leading-relaxed ${descExpanded ? '' : 'line-clamp-2'}`}
                   style={{ color: 'var(--text-secondary)' }}
@@ -201,8 +200,8 @@ export function ArtistView() {
                   <button
                     type="button"
                     onClick={() => setDescExpanded((v) => !v)}
-                    className="text-[11px] mt-0.5 font-medium cursor-pointer hover:opacity-80"
-                    style={{ color: 'var(--text-muted)' }}
+                    className="text-[11.5px] mt-0.5 font-medium cursor-pointer hover:opacity-80"
+                    style={{ color: 'var(--am-accent-text)' }}
                   >
                     {descExpanded ? '收起简介' : '展开全部简介'}
                   </button>
@@ -210,20 +209,16 @@ export function ArtistView() {
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-3 mt-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 mt-5">
               <div className="flex items-center gap-2.5">
                 <button
                   type="button"
                   onClick={handlePlayAll}
                   disabled={hotTracks.length === 0}
                   data-ripple="accent"
-                  className="qianli-press qianli-ripple h-9 px-4 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-40 cursor-pointer"
-                  style={{
-                    background: 'var(--accent-btn-bg)',
-                    color: 'var(--accent-btn-text)'
-                  }}
+                  className="am-btn-primary qianli-ripple track-list-action"
                 >
-                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <PlayIcon />
                   <span>播放热门歌曲</span>
                 </button>
 
@@ -231,14 +226,9 @@ export function ArtistView() {
                   type="button"
                   onClick={handleShuffle}
                   disabled={hotTracks.length === 0}
-                  className="qianli-press qianli-ripple h-9 px-4 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-40 cursor-pointer"
-                  style={{
-                    background: 'var(--surface-2)',
-                    color: 'var(--text-primary)',
-                    border: '1px solid var(--divider)'
-                  }}
+                  className="am-btn-secondary qianli-ripple track-list-action"
                 >
-                  <Shuffle className="w-3.5 h-3.5" />
+                  <ShuffleIcon />
                   <span>随机混排</span>
                 </button>
               </div>
@@ -246,7 +236,7 @@ export function ArtistView() {
               <div
                 role="tablist"
                 aria-label="歌手内容分类"
-                className="inline-flex items-center gap-1 p-1 rounded-xl"
+                className="inline-flex items-center gap-0.5 p-[3px] rounded-[9px]"
                 style={{
                   background: 'var(--surface-1)',
                   border: '1px solid var(--divider)'
@@ -255,28 +245,22 @@ export function ArtistView() {
                 <button
                   type="button"
                   role="tab"
+                  data-active={tab === 'songs' ? 'true' : 'false'}
                   aria-selected={tab === 'songs'}
                   onClick={() => setTab('songs')}
-                  className="qianli-press h-7 px-3 rounded-lg text-[12px] font-medium cursor-pointer"
-                  style={
-                    tab === 'songs'
-                      ? { background: 'var(--pill-active-bg)', color: 'var(--pill-active-text)' }
-                      : { color: 'var(--text-secondary)' }
-                  }
+                  className="am-segmented-item qianli-press h-[26px] px-3 rounded-[7px] text-[12px] font-medium cursor-pointer"
+                  style={tab === 'songs' ? undefined : { color: 'var(--text-secondary)' }}
                 >
                   热门歌曲 ({hotTracks.length})
                 </button>
                 <button
                   type="button"
                   role="tab"
+                  data-active={tab === 'albums' ? 'true' : 'false'}
                   aria-selected={tab === 'albums'}
                   onClick={() => setTab('albums')}
-                  className="qianli-press h-7 px-3 rounded-lg text-[12px] font-medium cursor-pointer"
-                  style={
-                    tab === 'albums'
-                      ? { background: 'var(--pill-active-bg)', color: 'var(--pill-active-text)' }
-                      : { color: 'var(--text-secondary)' }
-                  }
+                  className="am-segmented-item qianli-press h-[26px] px-3 rounded-[7px] text-[12px] font-medium cursor-pointer"
+                  style={tab === 'albums' ? undefined : { color: 'var(--text-secondary)' }}
                 >
                   专辑 ({albums.length})
                 </button>
@@ -310,17 +294,29 @@ export function ArtistView() {
               {albums.map((album) => {
                 const showImg = Boolean(album.coverUrl) && !brokenCovers[`al:${album.uid}`];
                 const year = formatYear(album.publishTime);
+                const albumId = album.id?.trim() ?? '';
+                const handleOpenAlbumCard = () => {
+                  if (albumId && albumId !== '0') void openAlbum(albumId);
+                };
                 return (
                   <div
                     key={album.uid}
-                    onClick={() => void openAlbum(album.id)}
-                    className="qianli-card-lift group cursor-pointer min-w-0"
+                    role="button"
+                    tabIndex={0}
+                    onClick={handleOpenAlbumCard}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleOpenAlbumCard();
+                      }
+                    }}
+                    className="qianli-card-lift group cursor-pointer min-w-0 rounded-[10px]"
                   >
                     <div
-                      className="relative aspect-square rounded-[14px] overflow-hidden mb-2 flex items-center justify-center shadow-md"
+                      className="am-artwork-ring relative aspect-square rounded-[10px] overflow-hidden mb-2 flex items-center justify-center"
                       style={{
-                        background: 'var(--surface-2)',
-                        border: '1px solid var(--border-subtle)'
+                        background: 'var(--surface-2)'
                       }}
                     >
                       {showImg ? (

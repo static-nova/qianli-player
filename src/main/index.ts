@@ -1,7 +1,12 @@
+import createScanWorker from './local/scan-worker?nodeWorker';
 import path from 'node:path';
 import { app, BrowserWindow, globalShortcut, nativeTheme, session, type Tray } from 'electron';
 import { IPC_CHANNELS } from '@shared/ipc-channels';
-import { sanitizeAppSettings } from '@shared/settings';
+import {
+  DEFAULT_APP_SETTINGS,
+  sanitizeAppSettings,
+  sanitizeDesktopLyricsFontSize
+} from '@shared/settings';
 import type {
   CloseAction,
   DesktopLyricsBounds,
@@ -27,10 +32,13 @@ import {
   hideWindowToTray,
   isAllowedAppNavigation,
   prepareAnimatedWindowClose,
+  resolveEffectiveTheme,
   revealWindow
 } from './window/main-window';
+import { TrayMenuController } from './window/tray-menu-window';
 import {
   setupTrayAndShortcuts,
+  showNativeTrayMenu,
   syncGlobalMediaShortcuts,
   updateTrayDesktopLyricsState,
   updateTrayState
@@ -38,7 +46,6 @@ import {
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
-let stateStore: StateStore | null = null;
 let windowsReady = false;
 let isQuitting = false;
 let audioProxyStopped = false;
@@ -47,6 +54,7 @@ let runtimeCloseAction: CloseAction = 'tray';
 let runtimeThemePreference: ThemePreference = 'dark';
 let runtimeWindowMaterial: WindowMaterial = 'acrylic';
 let runtimeDesktopLyricsLocked = false;
+let runtimeDesktopLyricsFontSize = DEFAULT_APP_SETTINGS.desktopLyricsFontSize;
 let runtimeDesktopLyricsBounds: DesktopLyricsBounds | undefined;
 
 const QUIT_WATCHDOG_MS = 6000;
@@ -79,6 +87,12 @@ const desktopLyrics = new DesktopLyricsController({
       locked
     });
     notifyMainDesktopLyricsSettings({ locked });
+  }
+});
+
+const trayMenu = new TrayMenuController({
+  onLoadFailure: () => {
+    if (tray) showNativeTrayMenu(tray);
   }
 });
 
@@ -185,6 +199,7 @@ if (!gotLock) {
 
   function createAndBindMainWindow(startHidden = false): BrowserWindow {
     const win = createMainWindow({
+      localCoverPort: audioProxy?.getPort(),
       themePreference: runtimeThemePreference,
       windowMaterial: runtimeWindowMaterial,
       startHidden
@@ -197,6 +212,7 @@ if (!gotLock) {
       }
       isQuitting = true;
       desktopLyrics.destroy();
+      trayMenu.destroy();
       const canCloseNow = prepareAnimatedWindowClose(win, () => {
         if (!win.isDestroyed()) {
           win.close();
@@ -228,7 +244,6 @@ if (!gotLock) {
     .then(async () => {
       const credentialStore = new CredentialStore();
       const store = new StateStore();
-      stateStore = store;
 
       const initialSaved = store.load();
       const initialSettings = sanitizeAppSettings(
@@ -239,7 +254,10 @@ if (!gotLock) {
       runtimeThemePreference = initialSettings.themePreference;
       runtimeWindowMaterial = initialSettings.windowMaterial;
       runtimeDesktopLyricsLocked = initialSettings.desktopLyricsLocked;
+      runtimeDesktopLyricsFontSize = initialSettings.desktopLyricsFontSize;
       runtimeDesktopLyricsBounds = initialSettings.desktopLyricsBounds;
+      trayMenu.setMaterial(runtimeWindowMaterial);
+      trayMenu.setTheme(resolveEffectiveTheme(runtimeThemePreference));
 
       const audioCache = new AudioDiskCache(
         path.join(app.getPath('userData'), 'audio-cache'),
@@ -251,11 +269,18 @@ if (!gotLock) {
 
       const netease = new NeteaseProvider(credentialStore);
       const registry = new ProviderRegistry(netease);
-      const localLibrary = new LocalLibrary(app.getPath('userData'), audioProxy);
+      const localLibrary = new LocalLibrary(
+        app.getPath('userData'), undefined, createScanWorker, 'http://127.0.0.1:' + audioProxy.getPort() + '/cover/'
+      );
+      audioProxy.setCoverReader(async (id, digest) => {
+        await localLibrary.ensureScanned();
+        return localLibrary.readCover(id, digest);
+      });
 
       registerIpcHandlers({
         getWindow: () => mainWindow,
         getDesktopLyricsWindow: () => desktopLyrics.getWindow(),
+        getTrayMenuWindow: () => trayMenu.getWindow(),
         registry,
         audioProxy,
         audioCache,
@@ -263,14 +288,59 @@ if (!gotLock) {
         stateStore: store,
         logger,
         appUpdater,
+        onThemeUpdated: (effectiveTheme) => {
+          trayMenu.setTheme(effectiveTheme);
+        },
         onSystemSettingsChanged: (payload) => {
           runtimeCloseAction = payload.closeAction;
           runtimeThemePreference = payload.themePreference;
           runtimeWindowMaterial = payload.windowMaterial;
+          trayMenu.setMaterial(runtimeWindowMaterial);
           syncGlobalMediaShortcuts(payload.globalMediaShortcuts, () => mainWindow);
         },
         onTrayStateUpdated: (payload) => {
           updateTrayState(tray, payload);
+        },
+        onTrayMenuCommand: (cmd) => {
+          if (cmd.type === 'ready') return trayMenu.markReady();
+          if (cmd.type === 'load-failed') return trayMenu.loadFailed();
+          if (
+            cmd.type === 'play-pause' ||
+            cmd.type === 'prev' ||
+            cmd.type === 'next' ||
+            cmd.type === 'toggle-like'
+          ) {
+            if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+              mainWindow.webContents.send(IPC_CHANNELS.EVENT_MEDIA_ACTION, cmd.type);
+            }
+          } else if (cmd.type === 'seek') {
+            if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+              mainWindow.webContents.send(IPC_CHANNELS.EVENT_MEDIA_SEEK, cmd.timeMs);
+            }
+          } else if (cmd.type === 'toggle-desktop-lyrics') {
+            if (desktopLyrics.isOpen()) {
+              desktopLyrics.close();
+            } else {
+              desktopLyrics.open(runtimeDesktopLyricsBounds, runtimeDesktopLyricsLocked);
+            }
+          } else if (cmd.type === 'toggle-desktop-lyrics-lock') {
+            if (desktopLyrics.isOpen() || runtimeDesktopLyricsLocked) {
+              const nextLocked = !runtimeDesktopLyricsLocked;
+              runtimeDesktopLyricsLocked = nextLocked;
+              desktopLyrics.setLocked(nextLocked);
+            }
+          } else if (cmd.type === 'show-main-window') {
+            trayMenu.hide();
+            showMainWindow();
+          } else if (cmd.type === 'quit-app') {
+            trayMenu.hide();
+            isQuitting = true;
+            desktopLyrics.destroy();
+            trayMenu.destroy();
+            app.quit();
+          } else if (cmd.type === 'close-menu') {
+            trayMenu.hide();
+          }
         },
         onDesktopLyricsSetOpen: (open) => {
           if (open) {
@@ -286,19 +356,42 @@ if (!gotLock) {
           return desktopLyrics.isLocked();
         },
         onDesktopLyricsPushState: (payload) => {
+          runtimeDesktopLyricsFontSize = payload.fontSize;
           desktopLyrics.pushState(payload);
         },
         onDesktopLyricsCommand: (cmd) => {
+          if (cmd === 'drag-start') return desktopLyrics.beginDrag();
           if (cmd === 'close') {
             desktopLyrics.close();
           } else if (cmd === 'toggle-lock') {
             const nextLocked = !desktopLyrics.isLocked();
             runtimeDesktopLyricsLocked = nextLocked;
             desktopLyrics.setLocked(nextLocked);
+          } else if (cmd === 'font-up' || cmd === 'font-down') {
+            const delta = cmd === 'font-up' ? 2 : -2;
+            const nextFontSize = sanitizeDesktopLyricsFontSize(runtimeDesktopLyricsFontSize + delta);
+            if (nextFontSize !== runtimeDesktopLyricsFontSize) {
+              runtimeDesktopLyricsFontSize = nextFontSize;
+              desktopLyrics.setFontSize(nextFontSize);
+              notifyMainDesktopLyricsSettings({ fontSize: nextFontSize });
+            }
           }
         },
         onDesktopLyricsMoveBy: (dx, dy) => {
           desktopLyrics.moveBy(dx, dy);
+        },
+        onDesktopLyricsResizeBy: (edge, dx, dy) => {
+          desktopLyrics.resizeBy(edge, dx, dy);
+        },
+        onDesktopLyricsResetBounds: () => {
+          runtimeDesktopLyricsFontSize = DEFAULT_APP_SETTINGS.desktopLyricsFontSize;
+          desktopLyrics.setFontSize(runtimeDesktopLyricsFontSize);
+          const bounds = desktopLyrics.resetBounds();
+          notifyMainDesktopLyricsSettings({
+            fontSize: runtimeDesktopLyricsFontSize,
+            bounds
+          });
+          return bounds;
         }
       });
 
@@ -308,6 +401,7 @@ if (!gotLock) {
         () => {
           isQuitting = true;
           desktopLyrics.destroy();
+          trayMenu.destroy();
         },
         {
           getState: () => ({
@@ -326,6 +420,10 @@ if (!gotLock) {
             runtimeDesktopLyricsLocked = nextLocked;
             desktopLyrics.setLocked(nextLocked);
           }
+        },
+        {
+          toggle: (trayBounds, cursorPoint) => trayMenu.toggle(trayBounds, cursorPoint),
+          hide: () => trayMenu.hide()
         }
       );
       syncGlobalMediaShortcuts(initialSettings.globalMediaShortcuts, () => mainWindow);
@@ -353,13 +451,21 @@ if (!gotLock) {
         desktopLyrics.open(runtimeDesktopLyricsBounds, runtimeDesktopLyricsLocked);
       }
 
+      // 延迟预热自定义托盘弹窗，避免与主窗口首屏争抢资源，同时确保首次右键即可瞬时展开
+      if (tray && !tray.isDestroyed() && !isQuitting) {
+        setTimeout(() => {
+          if (!isQuitting && tray && !tray.isDestroyed()) {
+            trayMenu.prewarm();
+          }
+        }, 600);
+      }
+
       nativeTheme.on('updated', () => {
         if (runtimeThemePreference !== 'system') return;
         const effectiveTheme: ThemeMode = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+        trayMenu.setTheme(effectiveTheme);
         if (mainWindow && !mainWindow.isDestroyed()) {
-          if (runtimeWindowMaterial === 'solid') {
-            applyWindowMaterial(mainWindow, runtimeWindowMaterial, effectiveTheme);
-          }
+          applyWindowMaterial(mainWindow, runtimeWindowMaterial, effectiveTheme);
           mainWindow.webContents.send(IPC_CHANNELS.EVENT_SYSTEM_THEME_UPDATED, effectiveTheme);
         }
       });
@@ -379,6 +485,7 @@ if (!gotLock) {
   app.on('before-quit', () => {
     isQuitting = true;
     desktopLyrics.destroy();
+    trayMenu.destroy();
     // 退出看门狗：避免底层句柄或渲染进程阻塞导致进程常驻锁死单实例
     if (!quitWatchdog) {
       quitWatchdog = setTimeout(() => {
@@ -391,6 +498,7 @@ if (!gotLock) {
   app.on('will-quit', (event) => {
     isQuitting = true;
     desktopLyrics.destroy();
+    trayMenu.destroy();
     globalShortcut.unregisterAll();
     if (tray && !tray.isDestroyed()) {
       tray.destroy();

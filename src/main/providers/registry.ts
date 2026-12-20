@@ -78,8 +78,8 @@ export class ProviderRegistry {
     return this.get(provider).getUserPlaylists();
   }
 
-  getPlaylistTracks(provider: OnlineProviderId, playlistId: string, limit?: number, offset?: number): Promise<UnifiedTrack[]> {
-    return this.get(provider).getPlaylistTracks(playlistId, limit, offset);
+  getPlaylistTracks(provider: OnlineProviderId, playlistId: string, limit?: number, offset?: number, reportTotal?: (total: number) => void): Promise<UnifiedTrack[]> {
+    return this.get(provider).getPlaylistTracks(playlistId, limit, offset, reportTotal);
   }
 
   getLikedTrackIds(provider: OnlineProviderId): Promise<string[]> {

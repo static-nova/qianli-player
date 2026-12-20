@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { CalendarDays, Loader2, Play, RefreshCw, Shuffle } from 'lucide-react';
+import { CalendarDays, Loader2, RefreshCw } from 'lucide-react';
+import { PlayIcon, ShuffleIcon } from './PlaybackIcons';
 import type { UnifiedTrack } from '@shared/types';
 import { useAuthStore } from '@renderer/stores/auth-store';
 import { useLibraryStore } from '@renderer/stores/library-store';
@@ -104,20 +105,19 @@ export function DailyView() {
   );
 
   return (
-    <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-[112px]">
+    <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-7">
       <div className="w-full max-w-[1440px] mx-auto">
-        {/* 头部 */}
-        <div className="px-7 xl:px-9 pt-2 pb-6 flex items-end gap-6">
+        {/* Apple Music 风格每日推荐头部 */}
+        <div className="px-7 xl:px-10 pt-3 pb-7 flex items-end gap-6 xl:gap-7">
           <div
-            className="w-[128px] h-[128px] rounded-2xl shrink-0 flex flex-col items-center justify-center shadow-lg relative overflow-hidden"
+            className="am-artwork-hero w-[148px] h-[148px] xl:w-[172px] xl:h-[172px] rounded-[12px] shrink-0 flex flex-col items-center justify-center relative overflow-hidden"
             style={{
-              background: 'var(--surface-2)',
-              border: '1px solid var(--border-subtle)'
+              background: 'linear-gradient(145deg, rgba(56, 189, 248, 0.22) 0%, var(--surface-2) 100%)'
             }}
           >
-            <CalendarDays className="w-6 h-6 mb-1" style={{ color: 'var(--text-secondary)' }} />
+            <CalendarDays className="w-7 h-7 mb-1.5" style={{ color: 'var(--am-accent-text)' }} />
             <span
-              className="text-[22px] font-bold tracking-tight tabular-nums"
+              className="am-display-title text-[26px] font-bold tabular-nums"
               style={{ color: 'var(--text-primary)' }}
             >
               {todayLabel}
@@ -125,46 +125,36 @@ export function DailyView() {
           </div>
 
           <div className="min-w-0 flex-1 pb-0.5">
-            <div className="flex items-center gap-2 mb-2">
-              <span
-                className="text-[11px] px-2 py-0.5 rounded-full font-medium"
-                style={{
-                  background: 'var(--badge-netease-bg)',
-                  color: 'var(--badge-netease-text)'
-                }}
-              >
-                {homeDiscover?.dailyIsPersonalized ? '网易云私人日推' : '网易云新歌精选'}
-              </span>
-              <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                {tracks.length} 首曲目
-              </span>
-            </div>
-
             <h1
-              className="text-[24px] font-bold tracking-tight truncate"
+              className="am-display-title text-[26px] xl:text-[30px] font-bold leading-tight truncate"
               style={{ color: 'var(--text-primary)' }}
             >
               每日推荐
             </h1>
-            <p className="text-[12.5px] mt-1" style={{ color: 'var(--text-secondary)' }}>
+            <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[12.5px]">
+              <span className="font-semibold" style={{ color: 'var(--am-accent-text)' }}>
+                {homeDiscover?.dailyIsPersonalized ? '网易云私人日推' : '网易云新歌精选'}
+              </span>
+              <span style={{ color: 'var(--text-muted)' }}>·</span>
+              <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                {tracks.length} 首曲目
+              </span>
+            </div>
+            <p className="text-[12.5px] mt-1.5" style={{ color: 'var(--text-secondary)' }}>
               {homeDiscover?.dailyIsPersonalized
                 ? '根据你的音乐口味生成，每天 6:00 更新'
                 : '登录网易云账号后即可切换为你的专属个性化每日推荐'}
             </p>
 
-            <div className="flex flex-wrap items-center gap-2.5 mt-4">
+            <div className="flex flex-wrap items-center gap-2.5 mt-5">
               <button
                 type="button"
                 onClick={handlePlayAll}
                 disabled={tracks.length === 0}
                 data-ripple="accent"
-                className="qianli-press qianli-ripple h-9 px-4 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-40 cursor-pointer"
-                style={{
-                  background: 'var(--accent-btn-bg)',
-                  color: 'var(--accent-btn-text)'
-                }}
+                className="am-btn-primary qianli-ripple track-list-action"
               >
-                <Play className="w-3.5 h-3.5 fill-current" />
+                <PlayIcon />
                 <span>播放全部</span>
               </button>
 
@@ -172,14 +162,9 @@ export function DailyView() {
                 type="button"
                 onClick={handleShuffle}
                 disabled={tracks.length === 0}
-                className="qianli-press qianli-ripple h-9 px-4 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-40 cursor-pointer"
-                style={{
-                  background: 'var(--surface-2)',
-                  color: 'var(--text-primary)',
-                  border: '1px solid var(--divider)'
-                }}
+                className="am-btn-secondary qianli-ripple track-list-action"
               >
-                <Shuffle className="w-3.5 h-3.5" />
+                <ShuffleIcon />
                 <span>随机混排</span>
               </button>
 
@@ -187,7 +172,7 @@ export function DailyView() {
                 type="button"
                 onClick={() => void fetchHomeDiscover(true)}
                 disabled={loadingHome}
-                className="qianli-press qianli-ripple h-9 px-3.5 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-40 cursor-pointer"
+                className="qianli-press qianli-ripple h-9 px-3.5 rounded-[10px] text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-40 cursor-pointer"
                 style={{
                   background: 'var(--surface-1)',
                   color: 'var(--text-secondary)',
@@ -206,10 +191,10 @@ export function DailyView() {
                 <button
                   type="button"
                   onClick={() => openAuthModal('netease')}
-                  className="qianli-press qianli-ripple h-9 px-3.5 rounded-xl text-[12px] font-medium cursor-pointer"
+                  className="qianli-press qianli-ripple h-9 px-3.5 rounded-[10px] text-[12px] font-medium cursor-pointer"
                   style={{
-                    background: 'var(--pill-bg)',
-                    color: 'var(--text-primary)'
+                    background: 'var(--am-accent-soft)',
+                    color: 'var(--am-accent-text)'
                   }}
                 >
                   扫码登录网易云解锁私人日推

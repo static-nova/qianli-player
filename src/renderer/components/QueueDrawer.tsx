@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react';
-import { GripVertical, Music2, Trash2, X } from 'lucide-react';
+import { QueueShelf } from './QueueShelf';
+import { GripVertical, Music2, Play, Trash2, X } from 'lucide-react';
 import type { ProviderId, UnifiedTrack } from '@shared/types';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useActiveQueue } from '@renderer/stores/use-active-queue';
@@ -259,20 +260,20 @@ export function QueueDrawer() {
             void playIndex(queueIndex);
           }
         }}
-        className={`qianli-press-row qianli-ripple group relative h-[54px] px-2 rounded-xl flex items-center gap-2 cursor-pointer transition-opacity ${
+        className={`qianli-press-row qianli-ripple group relative h-[54px] px-2 rounded-[9px] flex items-center gap-2 cursor-pointer transition-opacity ${
           isDragging ? 'opacity-45' : ''
         }`}
       >
         {showTopIndicator && (
           <div
             className="pointer-events-none absolute inset-x-2 top-0 h-[2px] rounded-full z-10"
-            style={{ background: 'var(--text-primary)' }}
+            style={{ background: 'var(--am-accent)' }}
           />
         )}
         {showBottomIndicator && (
           <div
             className="pointer-events-none absolute inset-x-2 bottom-0 h-[2px] rounded-full z-10"
-            style={{ background: 'var(--text-primary)' }}
+            style={{ background: 'var(--am-accent)' }}
           />
         )}
 
@@ -289,24 +290,57 @@ export function QueueDrawer() {
         {/* 序号 / 播放动效 */}
         <div className="w-5 shrink-0 flex items-center justify-center">
           {isCurrent && isPlaying ? (
-            <div className="flex items-end gap-[2px] h-3">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                usePlayerStore.getState().togglePlay();
+              }}
+              title="暂停"
+              aria-label={`暂停 ${track.title}`}
+              className="qianli-press-icon w-5 h-5 rounded-[5px] flex items-center justify-center cursor-pointer"
+            >
+              <span className="flex items-end gap-[2px] h-3" aria-hidden="true">
+                <span
+                  className="w-[2px] h-full rounded-full eq-bar-1"
+                  style={{ background: 'var(--am-accent)' }}
+                />
+                <span
+                  className="w-[2px] h-full rounded-full eq-bar-2"
+                  style={{ background: 'var(--am-accent)' }}
+                />
+                <span
+                  className="w-[2px] h-full rounded-full eq-bar-3"
+                  style={{ background: 'var(--am-accent)' }}
+                />
+              </span>
+            </button>
+          ) : isCurrent ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                usePlayerStore.getState().togglePlay();
+              }}
+              title="继续播放"
+              aria-label={`继续播放 ${track.title}`}
+              className="qianli-press-icon w-5 h-5 rounded-[5px] flex items-center justify-center cursor-pointer"
+            >
               <span
-                className="w-[2px] h-full rounded-full eq-bar-1"
-                style={{ background: 'var(--badge-netease-text)' }}
+                className="text-[11px] tabular-nums group-hover:hidden"
+                style={{ color: 'var(--am-accent-text)' }}
+              >
+                {displayIdx + 1}
+              </span>
+              <Play
+                className="w-3 h-3 hidden group-hover:block fill-current"
+                style={{ color: 'var(--am-accent)' }}
               />
-              <span
-                className="w-[2px] h-full rounded-full eq-bar-2"
-                style={{ background: 'var(--badge-netease-text)' }}
-              />
-              <span
-                className="w-[2px] h-full rounded-full eq-bar-3"
-                style={{ background: 'var(--badge-netease-text)' }}
-              />
-            </div>
+            </button>
           ) : (
             <span
               className="text-[11px] tabular-nums"
-              style={{ color: isCurrent ? 'var(--text-primary)' : 'var(--text-muted)' }}
+              style={{ color: 'var(--text-muted)' }}
             >
               {displayIdx + 1}
             </span>
@@ -315,8 +349,11 @@ export function QueueDrawer() {
 
         {/* 封面缩略图 */}
         <div
-          className="w-8 h-8 rounded-lg overflow-hidden shrink-0 flex items-center justify-center"
-          style={{ background: 'var(--surface-1)' }}
+          className="w-9 h-9 rounded-[6px] overflow-hidden shrink-0 flex items-center justify-center"
+          style={{
+            background: 'var(--surface-1)',
+            boxShadow: 'inset 0 0 0 1px var(--artwork-ring)'
+          }}
         >
           {showCover ? (
             <img
@@ -338,8 +375,8 @@ export function QueueDrawer() {
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 min-w-0">
             <span
-              className="text-[12.5px] font-medium truncate"
-              style={{ color: 'var(--text-primary)' }}
+              className={`text-[12.5px] truncate ${isCurrent ? 'font-semibold' : 'font-medium'}`}
+              style={{ color: isCurrent ? 'var(--am-accent-text)' : 'var(--text-primary)' }}
             >
               {track.title}
             </span>
@@ -410,15 +447,15 @@ export function QueueDrawer() {
         aria-hidden="true"
       />
 
-      {/* 右下角锚定展开的磨砂播放列表抽屉 */}
+      {/* 右下角锚定展开的 Apple Music 风格磨砂播放列表抽屉 */}
       <aside
         data-state={stateAttr}
         aria-label={providerMeta ? `${providerMeta.name}播放列表` : '播放列表'}
-        className="queue-drawer-panel fixed top-[56px] right-4 bottom-[100px] w-[348px] xl:w-[388px] rounded-2xl z-30 flex flex-col overflow-hidden backdrop-blur-2xl"
+        className="queue-drawer-panel am-glass-vibrancy fixed top-[56px] right-4 bottom-[80px] w-[352px] xl:w-[392px] rounded-[16px] z-30 flex flex-col overflow-hidden"
         style={{
           background: 'var(--modal-bg)',
           border: '1px solid var(--dock-border)',
-          boxShadow: 'var(--shadow-dock)'
+          boxShadow: 'var(--shadow-dock), inset 0 1px 0 var(--dock-specular)'
         }}
       >
         {/* 头部 */}
@@ -481,8 +518,8 @@ export function QueueDrawer() {
                 type="button"
                 onClick={() => clearQueue(activeProvider ?? undefined)}
                 title={providerMeta ? `清空${providerMeta.name}播放列表` : '清空播放列表'}
-                className="qianli-press qianli-ripple h-7 px-2 rounded-lg text-[11.5px] inline-flex items-center gap-1 acrylic-hover cursor-pointer"
-                style={{ color: 'var(--text-secondary)' }}
+                className="qianli-press qianli-ripple h-7 px-2.5 rounded-[8px] text-[11.5px] font-medium inline-flex items-center gap-1 acrylic-hover cursor-pointer"
+                style={{ color: 'var(--am-accent-text)' }}
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>清空</span>
@@ -501,6 +538,7 @@ export function QueueDrawer() {
           </div>
         </div>
 
+        <QueueShelf />
         {/* 虚拟化队列曲目列表 */}
         <div
           ref={listRef}

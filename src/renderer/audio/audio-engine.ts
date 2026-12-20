@@ -112,6 +112,7 @@ export class AudioEngine {
   private pendingLoadedMetadataCleanup: (() => void) | null = null;
   private lastPositionSyncAt = 0;
   private targetVolume = 1;
+  private fallbackOutgoingGain = 1;
   private fadeEnabled = false;
   private fadeTimer: ReturnType<typeof setInterval> | null = null;
   private fadeCompleteTimer: ReturnType<typeof setTimeout> | null = null;
@@ -123,7 +124,6 @@ export class AudioEngine {
   private eqNodes: BiquadFilterNode[] = [];
   private loudnessGain: GainNode | null = null;
   private loudnessAnalyser: AnalyserNode | null = null;
-  private compressor: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
   private deckNodes = new WeakMap<HTMLAudioElement, DeckAudioNodes>();
   private deckRampTrackers = new WeakMap<HTMLAudioElement, DeckRampTracker>();
@@ -255,7 +255,6 @@ export class AudioEngine {
         this.eqNodes = eqNodes;
         this.loudnessGain = loudnessGain;
         this.loudnessAnalyser = loudnessAnalyser;
-        this.compressor = compressor;
         this.masterGain = masterGain;
 
         if (this.outputDeviceId) {
@@ -646,27 +645,31 @@ export class AudioEngine {
 
   async setOutputDevice(deviceId: string): Promise<boolean> {
     const cleanId = typeof deviceId === 'string' ? deviceId.trim() : '';
+    if (cleanId && this.audio && !this.audioCtx) this.ensureAudioGraph();
     this.outputDeviceId = cleanId;
     let applied = false;
+    const viaContext = !!this.audioCtx && !!this.audio && this.deckNodes.has(this.audio) && !this.webAudioFailed;
 
     const decks: Array<HTMLAudioElement | null> = [this.audio, this.spareAudio, this.outgoingAudio];
     for (const deck of decks) {
+      if (this.outputDeviceId !== cleanId) return false;
       const sinkDeck = deck as SinkCapableElement | null;
       if (sinkDeck && typeof sinkDeck.setSinkId === 'function') {
         try {
           await sinkDeck.setSinkId(cleanId);
-          applied = true;
+          if (deck === this.audio && !viaContext) applied = true;
         } catch {
           // 忽略单个音轨设备切换失败
         }
       }
     }
 
+    if (this.outputDeviceId !== cleanId) return false;
     const sinkCtx = this.audioCtx as SinkCapableAudioContext | null;
     if (sinkCtx && typeof sinkCtx.setSinkId === 'function') {
       try {
         await sinkCtx.setSinkId(cleanId);
-        applied = true;
+        if (viaContext) applied = true;
       } catch {
         // 忽略 AudioContext setSinkId 不支持或设备不存在
       }
@@ -677,6 +680,7 @@ export class AudioEngine {
 
   setFadeEnabled(enabled: boolean): void {
     this.fadeEnabled = enabled;
+    if (!enabled && this.isFadingOut) this.pause(true);
     if (!enabled) {
       this.cancelFade(true);
     }
@@ -772,6 +776,7 @@ export class AudioEngine {
     }
     const old = this.outgoingAudio;
     this.outgoingAudio = null;
+    this.fallbackOutgoingGain = 1;
     if (old) {
       this.releaseElement(old);
       if (!this.spareAudio && old !== this.audio) {
@@ -879,9 +884,9 @@ export class AudioEngine {
       return;
     }
 
-    const fromVol = outgoing.volume;
-    const toVol = clampUnit(this.targetVolume * targetGain);
-    if (fromVol <= toVol + 0.005) return;
+    // 只记录过渡比例，每帧都使用最新主音量，以免覆盖静音或调音。
+    this.fallbackOutgoingGain = current.gain;
+    if (current.gain <= targetGain + 0.005) return;
     const totalSteps = Math.max(1, Math.round(PRE_DUCK_DURATION_MS / FADE_TICK_MS));
     let step = 0;
     this.preDuckTimer = setInterval(() => {
@@ -898,11 +903,13 @@ export class AudioEngine {
           clearInterval(this.preDuckTimer);
           this.preDuckTimer = null;
         }
-        outgoing.volume = toVol;
+        this.fallbackOutgoingGain = targetGain;
+        outgoing.volume = clampUnit(this.targetVolume * targetGain);
         return;
       }
       const eased = 0.5 - 0.5 * Math.cos((step / totalSteps) * Math.PI);
-      outgoing.volume = clampUnit(fromVol + (toVol - fromVol) * eased);
+      this.fallbackOutgoingGain = current.gain + (targetGain - current.gain) * eased;
+      outgoing.volume = clampUnit(this.targetVolume * this.fallbackOutgoingGain);
     }, FADE_TICK_MS);
   }
 
@@ -994,7 +1001,7 @@ export class AudioEngine {
       if (el !== this.audio || !this.hasActiveSource) return;
       this.stopTailMonitor();
       this.stopLoudnessMonitor(true);
-      this.callbacks?.onEnded();
+      if (!this.userPausedDuringRecovery) this.callbacks?.onEnded();
     });
     el.addEventListener('error', async () => {
       if (el !== this.audio || !this.hasActiveSource || !el.src) return;
@@ -1218,7 +1225,6 @@ export class AudioEngine {
       return;
     }
 
-    const startVol = outgoing.volume;
     const totalSteps = Math.max(1, Math.round(fadeMs / FADE_TICK_MS));
     let step = 0;
     this.outgoingFadeTimer = setInterval(() => {
@@ -1232,7 +1238,8 @@ export class AudioEngine {
         return;
       }
       const ratio = 0.5 + 0.5 * Math.cos((step / totalSteps) * Math.PI);
-      outgoing.volume = clampUnit(startVol * ratio);
+      this.fallbackOutgoingGain = current.gain * ratio;
+      outgoing.volume = clampUnit(this.targetVolume * this.fallbackOutgoingGain);
     }, FADE_TICK_MS);
   }
 
@@ -1620,6 +1627,8 @@ export class AudioEngine {
     if (!Number.isFinite(volume)) return;
     const clamped = clampUnit(volume);
     this.targetVolume = clamped;
+    // 淡出完成回调负责真正暂停，调音前先兑现暂停请求。
+    if (this.isFadingOut) this.pause(true);
 
     // Web Audio 模式：通过独立 masterGain 平滑调音，绝不打断正在运行的双轨交叉曲线
     if (this.masterGain && this.audioCtx && !this.webAudioFailed) {
@@ -1633,9 +1642,6 @@ export class AudioEngine {
         }
       } catch {
         this.masterGain.gain.value = clamped;
-      }
-      if (!this.isCrossfading && (this.fadeTimer || this.fadeCompleteTimer)) {
-        this.cancelFade(true);
       }
       return;
     }
@@ -1660,10 +1666,11 @@ export class AudioEngine {
     }
     this.cancelFade(false);
     if (this.audio) {
-      this.audio.volume = clamped;
+      // 切歌等待解码期间，新音轨须保持静音直到交叉淡入开始。
+      this.audio.volume = this.outgoingAudio ? 0 : clamped;
     }
     if (this.outgoingAudio) {
-      this.outgoingAudio.volume = clamped;
+      this.outgoingAudio.volume = clampUnit(clamped * this.fallbackOutgoingGain);
     }
   }
 
