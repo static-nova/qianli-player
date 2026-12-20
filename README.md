@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/static-nova/qianli-player/releases/download/v0.1.0/Qianli-Setup-0.1.0-x64.exe"><strong>下载浅璃 v0.1.0（Windows x64 安装包）</strong></a>
+  <a href="https://github.com/static-nova/qianli-player/releases/latest/download/Qianli-Setup-x64.exe"><strong>下载最新版浅璃（Windows x64 安装包）</strong></a>
   · <a href="https://github.com/static-nova/qianli-player/releases/latest">查看最新版本</a>
 </p>
 

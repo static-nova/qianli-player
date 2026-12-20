@@ -38,6 +38,7 @@
       "signAndEditExecutable": true
     },
     "nsis": {
+      "artifactName": "Qianli-Setup-${arch}.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "installerIcon": "resources/icon.ico",
