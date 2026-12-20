@@ -12,6 +12,11 @@
   基于 Electron + React + TypeScript + Tailwind CSS 构建，融合 Windows 亚克力、动态封面氛围光效。
 </p>
 
+<p align="center">
+  <a href="https://github.com/static-nova/qianli-player/releases/download/v0.1.0/Qianli-Setup-0.1.0-x64.exe"><strong>下载浅璃 v0.1.0（Windows x64 安装包）</strong></a>
+  · <a href="https://github.com/static-nova/qianli-player/releases/latest">查看最新版本</a>
+</p>
+
 ---
 
 ## 核心特性
