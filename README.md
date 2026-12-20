@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  基于 Electron + React + TypeScript + Tailwind CSS 构建，融合 Windows 亚克力、动态封面氛围光效与 Apple Music 风格排版美学。
+  基于 Electron + React + TypeScript + Tailwind CSS 构建，融合 Windows 亚克力、动态封面氛围光效。
 </p>
 
 ---
