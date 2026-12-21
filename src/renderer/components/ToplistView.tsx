@@ -1,3 +1,5 @@
+import { getProvidersWithCapability, PROVIDER_META } from '@shared/providers';
+import { ProviderTabs } from './ProviderTabs';
 import { useEffect, useMemo, useState } from 'react';
 import { Disc3, Loader2, Play, RefreshCw, Trophy } from 'lucide-react';
 import { useLibraryStore } from '@renderer/stores/library-store';
@@ -9,7 +11,11 @@ function formatPlayCount(count?: number): string {
   return String(count);
 }
 
+const sources = getProvidersWithCapability('discover.toplist');
+
 export function ToplistView() {
+  const provider = useLibraryStore(s => s.toplistProvider);
+  const meta = PROVIDER_META[provider];
   const toplists = useLibraryStore((s) => s.toplists);
   const loadingToplists = useLibraryStore((s) => s.loadingToplists);
   const fetchToplists = useLibraryStore((s) => s.fetchToplists);
@@ -45,13 +51,19 @@ export function ToplistView() {
           <div>
             <div className="flex items-center gap-1.5 text-[11.5px] font-medium mb-0.5" style={{ color: 'var(--text-muted)' }}>
               <Trophy className="w-3.5 h-3.5" style={{ color: 'var(--am-accent)' }} />
-              <span>网易云音乐官方及全球热门榜单</span>
+              <span>{meta.name}官方及全球热门榜单</span>
             </div>
             <h1 className="am-display-title text-[26px] xl:text-[30px] font-bold leading-tight" style={{ color: 'var(--text-primary)' }}>
               排行榜
             </h1>
           </div>
 
+          <ProviderTabs
+            label="榜单来源"
+            options={sources}
+            selected={provider}
+            onSelect={id => void fetchToplists(false, id)}
+          />
           <button
             type="button"
             onClick={() => void fetchToplists(true)}
@@ -72,7 +84,7 @@ export function ToplistView() {
           <div className="py-20 flex flex-col items-center justify-center gap-2.5">
             <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--text-secondary)' }} />
             <span className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
-              正在同步云音乐排行榜…
+              正在同步{meta.name}排行榜…
             </span>
           </div>
         ) : toplists.length === 0 ? (
@@ -159,7 +171,7 @@ export function ToplistView() {
                               >
                                 <span
                                   className="text-[11px] font-bold tabular-nums w-3 shrink-0"
-                                  style={{ color: idx === 0 ? 'var(--badge-netease-text)' : 'var(--text-muted)' }}
+                                  style={{ color: idx === 0 ? meta.badgeText : 'var(--text-muted)' }}
                                 >
                                   {idx + 1}
                                 </span>

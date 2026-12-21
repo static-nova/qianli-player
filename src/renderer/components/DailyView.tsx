@@ -28,7 +28,6 @@ export function DailyView() {
   const neteaseLoggedIn = useAuthStore((s) => s.statuses.netease.loggedIn);
   const homeDiscover = useLibraryStore((s) => s.homeDiscover);
   const loadingHome = useLibraryStore((s) => s.loadingHome);
-  const likedIds = useLibraryStore((s) => s.likedIds.netease);
   const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
   const fetchHomeDiscover = useLibraryStore((s) => s.fetchHomeDiscover);
 
@@ -44,7 +43,6 @@ export function DailyView() {
 
   const tracks = homeDiscover?.dailyTracks ?? [];
   const playableTracks = useMemo(() => tracks.filter((t) => t.playable), [tracks]);
-  const likedIdSet = useMemo(() => new Set(likedIds), [likedIds]);
 
   const [todayLabel, setTodayLabel] = useState(getTodayLabel);
   useEffect(() => {
@@ -223,7 +221,6 @@ export function DailyView() {
               scrollContainerRef={scrollRef}
               currentTrackUid={currentTrackUid}
               isPlaying={isPlaying}
-              likedIdSet={likedIdSet}
               onPlayTrack={handlePlayRow}
               onEnqueueTrack={handleEnqueueRow}
               onToggleLike={handleToggleLike}

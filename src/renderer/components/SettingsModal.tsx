@@ -1,5 +1,6 @@
+import { ONLINE_PROVIDERS, getProviderDescriptor, getProvidersWithCapability } from '@shared/providers';
 import { SettingsBackup } from './SettingsBackup';
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AlignLeft,
   AudioLines,
@@ -25,7 +26,7 @@ import {
   X
 } from 'lucide-react';
 import { PLAYBACK_RATE_OPTIONS } from '@shared/audio-eq';
-import { AUDIO_QUALITY_OPTIONS } from '@shared/audio-quality';
+import { AUDIO_QUALITY_OPTIONS, QQ_QUALITIES, type AudioQualityOption } from '@shared/audio-quality';
 import {
   DEFAULT_APP_SETTINGS,
   DESKTOP_LYRICS_FONT_SIZE_MAX,
@@ -51,6 +52,20 @@ import { useUiStore } from '@renderer/stores/ui-store';
 import { usePresence } from '@renderer/utils/use-presence';
 
 type SettingsTab = 'appearance' | 'playback' | 'lyrics' | 'window' | 'account' | 'about';
+
+function qualityDescription({ value, desc }: AudioQualityOption): string {
+  if (!QQ_QUALITIES.includes(value)) return `${desc} · 仅网易云支持，QQ 音乐自动回退 Hi-Res`;
+  if (value === 'higher') return '网易云 192k / QQ 128k MP3';
+  if (value === 'standard') return '网易云 128k / QQ 96k M4A';
+  return desc;
+}
+
+const romanizationProviders = getProvidersWithCapability('lyrics.romanization');
+const romanizationHint = romanizationProviders.length === ONLINE_PROVIDERS.length
+  ? ''
+  : romanizationProviders.length
+    ? `，当前仅支持${romanizationProviders.map(id => getProviderDescriptor(id).name).join('、')}`
+    : '，当前暂无平台支持';
 
 interface TabMeta {
   id: SettingsTab;
@@ -98,8 +113,8 @@ const TABS: ReadonlyArray<TabMeta> = [
     id: 'account',
     short: '账号',
     title: '音乐账号',
-    desc: '网易云登录与同步',
-    subtitle: '管理网易云音乐登录状态与歌单同步',
+    desc: '账号登录与同步',
+    subtitle: '管理各平台登录状态与歌单同步',
     icon: UserRound
   },
   {
@@ -368,7 +383,13 @@ export function SettingsModal() {
 
   const audioQuality = usePlayerStore((s) => s.audioQuality);
   const setAudioQuality = usePlayerStore((s) => s.setAudioQuality);
-  const neteaseStatus = useAuthStore((s) => s.statuses.netease);
+  const statuses = useAuthStore((s) => s.statuses);
+  const primaryStatus = statuses[
+    ONLINE_PROVIDERS.find(p => statuses[p]?.loggedIn)
+      ?? ONLINE_PROVIDERS.find(p => statuses[p]?.expired)
+      ?? ONLINE_PROVIDERS.find(p => statuses[p]?.offline)
+      ?? ONLINE_PROVIDERS[0]
+  ];
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('appearance');
   const [brokenAvatarUrl, setBrokenAvatarUrl] = useState<string | null>(null);
@@ -379,6 +400,7 @@ export function SettingsModal() {
   const [isOpeningLogs, setIsOpeningLogs] = useState(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [isInstallingUpdate, setIsInstallingUpdate] = useState(false);
+  const installingUpdateRef = useRef(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [updateProgress, setUpdateProgress] = useState<UpdateDownloadProgress | null>(null);
   const { rendered, stateAttr } = usePresence(settingsOpen, MODAL_CLOSE_MS);
@@ -527,12 +549,14 @@ export function SettingsModal() {
 
   const handleDownloadAndInstallUpdate = async () => {
     if (
+      installingUpdateRef.current ||
       isInstallingUpdate ||
       typeof window === 'undefined' ||
       !window.qianliAPI?.downloadAndInstallUpdate
     ) {
       return;
     }
+    installingUpdateRef.current = true;
     setIsInstallingUpdate(true);
     setUpdateProgress({ percent: 0, transferredBytes: 0, totalBytes: 0, bytesPerSecond: 0 });
     try {
@@ -545,6 +569,7 @@ export function SettingsModal() {
       showToast('更新下载失败，请稍后重试');
       setUpdateProgress(null);
     } finally {
+      installingUpdateRef.current = false;
       setIsInstallingUpdate(false);
     }
   };
@@ -552,14 +577,16 @@ export function SettingsModal() {
   if (!rendered) return null;
 
   const activeTabMeta = TABS.find((t) => t.id === activeTab) ?? TABS[0];
-  const isNeteaseHealthy = neteaseStatus.loggedIn && !neteaseStatus.expired;
-  const showAvatar = Boolean(neteaseStatus.avatarUrl) && brokenAvatarUrl !== neteaseStatus.avatarUrl;
+  const isPrimaryHealthy = primaryStatus.loggedIn && !primaryStatus.expired;
+  const showAvatar = Boolean(primaryStatus.avatarUrl) && brokenAvatarUrl !== primaryStatus.avatarUrl;
 
-  const accountSubtitle = isNeteaseHealthy
-    ? neteaseStatus.vipLabel
-      ? `${neteaseStatus.vipLabel} · 已连接`
-      : '已连接 · 凭证加密'
-    : neteaseStatus.expired
+  const accountSubtitle = isPrimaryHealthy
+    ? primaryStatus.offline
+      ? `${getProviderDescriptor(primaryStatus.provider).shortName} · 离线`
+      : primaryStatus.vipLabel
+        ? `${primaryStatus.vipLabel} · 已连接`
+        : '已连接 · 凭证加密'
+    : primaryStatus.expired
       ? '登录态已失效'
       : '点击登录同步歌单';
 
@@ -626,11 +653,11 @@ export function SettingsModal() {
             >
               <span className="relative shrink-0">
                 <span className="grid size-9 place-items-center overflow-hidden rounded-full bg-[var(--surface-2)]">
-                  {showAvatar && neteaseStatus.avatarUrl ? (
+                  {showAvatar && primaryStatus.avatarUrl ? (
                     <img
-                      src={neteaseStatus.avatarUrl}
+                      src={primaryStatus.avatarUrl}
                       alt=""
-                      onError={() => setBrokenAvatarUrl(neteaseStatus.avatarUrl ?? null)}
+                      onError={() => setBrokenAvatarUrl(primaryStatus.avatarUrl ?? null)}
                       className="size-full object-cover"
                     />
                   ) : (
@@ -640,9 +667,9 @@ export function SettingsModal() {
                 <span
                   className="absolute right-0 bottom-0 size-2.5 rounded-full border-2 border-[var(--settings-dot-border)]"
                   style={{
-                    background: isNeteaseHealthy
+                    background: isPrimaryHealthy && !primaryStatus.offline
                       ? 'var(--status-success)'
-                      : neteaseStatus.expired
+                      : primaryStatus.expired || primaryStatus.offline
                         ? 'var(--status-warning)'
                         : 'var(--text-muted)'
                   }}
@@ -650,7 +677,7 @@ export function SettingsModal() {
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[13px] font-semibold">
-                  {neteaseStatus.loggedIn ? neteaseStatus.nickname || '网易云音乐账号' : '未登录账号'}
+                  {primaryStatus.loggedIn ? primaryStatus.nickname || getProviderDescriptor(primaryStatus.provider).name + '账号' : '未登录账号'}
                 </span>
                 <span className="qianli-settings-row-desc mt-0.5 block truncate" title={accountSubtitle}>
                   {accountSubtitle}
@@ -762,13 +789,14 @@ export function SettingsModal() {
                   <div className="qianli-settings-quality-grid grid grid-cols-3 gap-2.5">
                     {AUDIO_QUALITY_OPTIONS.map((opt) => {
                       const active = audioQuality === opt.value;
+                      const description = qualityDescription(opt);
                       return (
                         <button
                           key={opt.value}
                           type="button"
                           onClick={() => void setAudioQuality(opt.value)}
                           aria-pressed={active}
-                          title={opt.desc}
+                          title={description}
                           className="qianli-press qianli-ripple qianli-settings-choice flex min-w-0 flex-col text-left"
                         >
                           <span className="flex items-center justify-between gap-1">
@@ -787,7 +815,7 @@ export function SettingsModal() {
                             </span>
                           </span>
                           <span className="qianli-settings-quality-desc qianli-settings-row-desc">
-                            {opt.desc}
+                            {description}
                           </span>
                         </button>
                       );
@@ -954,7 +982,7 @@ export function SettingsModal() {
                       </div>
                       <button
                         type="button"
-                        disabled={isClearingCache || (cacheStats !== null && cacheStats.files === 0)}
+                        disabled={isClearingCache || (cacheStats !== null && cacheStats.files === 0 && cacheStats.bytes === 0)}
                         onClick={() => void handleClearAudioCache()}
                         className="qianli-press qianli-ripple qianli-settings-action"
                       >
@@ -1068,7 +1096,7 @@ export function SettingsModal() {
                     />
                     <SettingSwitchRow
                       title="显示日韩歌词罗马音"
-                      desc="在主歌词下方显示网易云提供的罗马音"
+                      desc={`在主歌词下方显示平台提供的罗马音${romanizationHint}`}
                       checked={settings.lyricShowRomanization}
                       onChange={(v) => updateSettings({ lyricShowRomanization: v })}
                     />
@@ -1263,49 +1291,56 @@ export function SettingsModal() {
 
             {activeTab === 'account' && (
               <>
-                <GlassCard className="qianli-settings-profile flex items-center gap-4 py-6">
-                  <div className="grid size-14 shrink-0 place-items-center overflow-hidden rounded-full bg-[var(--surface-2)]">
-                    {showAvatar && neteaseStatus.avatarUrl ? (
-                      <img
-                        src={neteaseStatus.avatarUrl}
-                        alt=""
-                        onError={() => setBrokenAvatarUrl(neteaseStatus.avatarUrl ?? null)}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <UserRound className="w-6 h-6" />
-                    )}
-                  </div>
+                {ONLINE_PROVIDERS.map(provider => {
+                  const status = statuses[provider];
+                  const descriptor = getProviderDescriptor(provider);
+                  const connected = status.loggedIn && !status.expired;
+                  return (
+                    <GlassCard key={provider} className="qianli-settings-profile flex items-center gap-4 py-6">
+                      <div className="grid size-14 shrink-0 place-items-center overflow-hidden rounded-full bg-[var(--surface-2)]">
+                        {brokenAvatarUrl !== status.avatarUrl && status.avatarUrl ? (
+                          <img
+                            src={status.avatarUrl}
+                            alt=""
+                            onError={() => setBrokenAvatarUrl(status.avatarUrl ?? null)}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <UserRound className="w-6 h-6" />
+                        )}
+                      </div>
 
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-base font-bold" title={neteaseStatus.nickname}>
-                        {neteaseStatus.loggedIn
-                          ? neteaseStatus.nickname || '网易云音乐账号'
-                          : '网易云音乐未登录'}
-                      </span>
-                      {isNeteaseHealthy && neteaseStatus.vipLabel && (
-                        <span className="shrink-0 rounded-full bg-[var(--badge-netease-bg)] px-2 py-0.5 text-xs font-medium text-[var(--badge-netease-text)]">
-                          {neteaseStatus.vipLabel}
-                        </span>
-                      )}
-                    </div>
-                    <p className="qianli-settings-row-desc mt-1">
-                      {isNeteaseHealthy
-                        ? '网易云音乐已连接 · 已同步个人歌单、红心与每日推荐'
-                        : neteaseStatus.expired
-                          ? '当前登录凭证已过期，请重新扫码或导入 Cookie 恢复同步'
-                          : '扫码或导入 Cookie 即可同步个人歌单、红心收藏与每日推荐'}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => openAuthModal('netease')}
-                    className="qianli-press qianli-ripple qianli-settings-action am-btn-primary"
-                  >
-                    {neteaseStatus.loggedIn ? '管理账号' : '去登录'}
-                  </button>
-                </GlassCard>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-base font-bold" title={status.nickname}>
+                            {status.loggedIn
+                              ? status.nickname || descriptor.name + '账号'
+                              : descriptor.name + '未登录'}
+                          </span>
+                          {connected && status.vipLabel && (
+                            <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium" style={{background: descriptor.badgeBg, color: descriptor.badgeText}}>
+                              {status.vipLabel}
+                            </span>
+                          )}
+                        </div>
+                        <p className="qianli-settings-row-desc mt-1">
+                          {connected
+                            ? descriptor.name + (status.offline ? ' · 离线' : ' · 已连接')
+                            : status.expired
+                              ? '当前登录凭证已过期，请重新扫码或导入 Cookie 恢复同步'
+                              : '扫码或导入 Cookie 即可同步个人歌单、红心收藏'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openAuthModal(provider)}
+                        className="qianli-press qianli-ripple qianli-settings-action am-btn-primary"
+                      >
+                        {status.loggedIn ? '管理账号' : '去登录'}
+                      </button>
+                    </GlassCard>
+                  );
+                })}
 
                 <GlassCard>
                   <SettingRow
@@ -1379,7 +1414,7 @@ export function SettingsModal() {
                     >
                       <button
                         type="button"
-                        disabled={isClearingCache || (cacheStats !== null && cacheStats.files === 0)}
+                        disabled={isClearingCache || (cacheStats !== null && cacheStats.files === 0 && cacheStats.bytes === 0)}
                         onClick={() => void handleClearAudioCache()}
                         className="qianli-press qianli-ripple qianli-settings-action"
                       >
@@ -1461,7 +1496,7 @@ export function SettingsModal() {
                         {updateResult?.status === 'available' && (
                           <button
                             type="button"
-                            disabled={isInstallingUpdate}
+                            disabled={isInstallingUpdate || isCheckingUpdate}
                             onClick={() => void handleDownloadAndInstallUpdate()}
                             className="qianli-press qianli-ripple qianli-settings-action am-btn-primary"
                           >

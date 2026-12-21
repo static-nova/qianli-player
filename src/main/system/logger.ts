@@ -22,6 +22,8 @@ export function sanitizeLogText(input: string): string {
     .replace(/\/cover\/[^\s'"`,;)\]}>]+/gi, '/cover/[REDACTED]')
     .replace(/MUSIC_U=[^;\s,'"&\r\n]*/gi, 'MUSIC_U=***')
     .replace(/MUSIC_A=[^;\s,'"&\r\n]*/gi, 'MUSIC_A=***')
+    .replace(/\b(qm_keyst|qqmusic_key|p_skey|qrsig|ptsigx|vkey|musickey|authst|refresh_token|access_token|refresh_key)=[^;\s,'"&\r\n]*/gi, '$1=***')
+    .replace(/"(qm_keyst|qqmusic_key|p_skey|qrsig|ptsigx|vkey|musickey|authst|refresh_token|access_token|refresh_key)"\s*:\s*"(?:\\.|[^"\\])*"/gi, '"$1":"[REDACTED]"')
     .replace(/"Set-Cookie"\s*:\s*\[(?:[^\]"]|"(?:\\.|[^"\\])*")*\]/gi, '"Set-Cookie":["[REDACTED]"]')
     .replace(/"Cookie"\s*:\s*\[(?:[^\]"]|"(?:\\.|[^"\\])*")*\]/gi, '"Cookie":["[REDACTED]"]')
     .replace(/"Set-Cookie"\s*:\s*"(?:\\.|[^"\\])*"/gi, '"Set-Cookie":"[REDACTED]"')

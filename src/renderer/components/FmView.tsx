@@ -21,7 +21,7 @@ export function FmView() {
   const neteaseHealthy = neteaseStatus.loggedIn && !neteaseStatus.expired;
 
   const fmTracks = useLibraryStore((s) => s.fmTracks);
-  const accountEpoch = useLibraryStore((s) => s.accountEpoch);
+  const accountEpoch = useLibraryStore((s) => s.providerEpochs.netease);
   const loadingFm = useLibraryStore((s) => s.loadingFm);
   const likedIds = useLibraryStore((s) => s.likedIds.netease);
   const fetchPersonalFm = useLibraryStore((s) => s.fetchPersonalFm);

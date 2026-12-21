@@ -18,6 +18,7 @@ import type {
   LocalLibrarySnapshot,
   LyricLine,
   OnlineProviderId,
+  PersistedPlayerMetaState,
   PersistedPlayerState,
   ProviderId,
   QrLoginPollResult,
@@ -27,6 +28,7 @@ import type {
   SearchSuggestResult,
   SearchType,
   ShareResolveResult,
+  StateSaveMetaResult,
   StreamResolution,
   SystemSettingsPayload,
   SystemSettingsResult,
@@ -49,8 +51,12 @@ export const IPC_CHANNELS = {
   SETTINGS_APPLY_SYSTEM: 'settings:apply-system',
 
   AUTH_GET_ALL: 'auth:get-all',
+  AUTH_QR_START: 'auth:qr-start',
+  AUTH_QR_POLL: 'auth:qr-poll',
+  AUTH_QR_CANCEL: 'auth:qr-cancel',
   AUTH_NETEASE_QR_START: 'auth:netease-qr-start',
   AUTH_NETEASE_QR_POLL: 'auth:netease-qr-poll',
+  AUTH_NETEASE_QR_CANCEL: 'auth:netease-qr-cancel',
   AUTH_SET_COOKIE: 'auth:set-cookie',
   AUTH_LOGOUT: 'auth:logout',
 
@@ -96,6 +102,8 @@ export const IPC_CHANNELS = {
   STATE_LOAD: 'state:load',
   STATE_SAVE: 'state:save',
   STATE_SAVE_SYNC: 'state:save-sync',
+  STATE_SAVE_META: 'state:save-meta',
+  STATE_SAVE_META_SYNC: 'state:save-meta-sync',
   TRAY_UPDATE_STATE: 'tray:update-state',
   TRAY_MENU_COMMAND: 'tray-menu:command',
 
@@ -171,48 +179,60 @@ export interface QianliAPI {
   applySystemSettings(payload: SystemSettingsPayload): Promise<AppResult<SystemSettingsResult>>;
 
   getAllAuthStatus(): Promise<AppResult<Record<OnlineProviderId, AuthStatus>>>;
+  startQrLogin(provider: OnlineProviderId, variant?: string): Promise<AppResult<QrLoginSession>>;
+  pollQrLogin(provider: OnlineProviderId, key: string): Promise<AppResult<QrLoginPollResult>>;
+  cancelQrLogin(provider: OnlineProviderId, key?: string): Promise<AppResult<boolean>>;
   startNeteaseQrLogin(): Promise<AppResult<QrLoginSession>>;
   pollNeteaseQrLogin(key: string): Promise<AppResult<QrLoginPollResult>>;
+  cancelNeteaseQrLogin?(key?: string): Promise<AppResult<boolean>>;
   setManualCookie(provider: OnlineProviderId, cookie: string): Promise<AppResult<AuthStatus>>;
   logout(provider: OnlineProviderId): Promise<AppResult<AuthStatus>>;
 
   getPlaylists(provider: OnlineProviderId): Promise<AppResult<UnifiedPlaylist[]>>;
-  getPlaylistTracks(provider: OnlineProviderId, playlistId: string, limit?: number, offset?: number): Promise<AppResult<UnifiedTrack[]> & { total?: number }>;
+  getPlaylistTracks(provider: OnlineProviderId, playlistId: string, limit?: number, offset?: number): Promise<AppResult<UnifiedTrack[]> & { total?: number; nextOffset?: number }>;
   getLikedTrackIds(provider: OnlineProviderId): Promise<AppResult<string[]>>;
   toggleLikeTrack(provider: OnlineProviderId, trackId: string, liked: boolean): Promise<AppResult<boolean>>;
   addTrackToPlaylist(provider: OnlineProviderId, playlistId: string, trackId: string): Promise<AppResult<boolean>>;
-  createPlaylist?(name: string, privacy?: boolean): Promise<AppResult<UnifiedPlaylist>>;
-  renamePlaylist?(playlistId: string, name: string): Promise<AppResult<boolean>>;
-  deletePlaylist?(playlistId: string): Promise<AppResult<boolean>>;
-  removeTrackFromPlaylist?(playlistId: string, trackId: string): Promise<AppResult<boolean>>;
-  toggleSubscribePlaylist?(playlistId: string, subscribe: boolean): Promise<AppResult<boolean>>;
-  getHomeDiscover(): Promise<AppResult<HomeDiscoverData>>;
-  searchTracks(keyword: string, provider: OnlineProviderId | 'all', limit?: number): Promise<AppResult<UnifiedTrack[]>>;
+  createPlaylist?(name: string, privacy?: boolean, provider?: OnlineProviderId): Promise<AppResult<UnifiedPlaylist>>;
+  renamePlaylist?(playlistId: string, name: string, provider?: OnlineProviderId): Promise<AppResult<boolean>>;
+  deletePlaylist?(playlistId: string, provider?: OnlineProviderId): Promise<AppResult<boolean>>;
+  removeTrackFromPlaylist?(playlistId: string, trackId: string, provider?: OnlineProviderId): Promise<AppResult<boolean>>;
+  toggleSubscribePlaylist?(playlistId: string, subscribe: boolean, provider?: OnlineProviderId): Promise<AppResult<boolean>>;
+  getHomeDiscover(provider?: OnlineProviderId): Promise<AppResult<HomeDiscoverData>>;
+  searchTracks(keyword: string, provider: OnlineProviderId | 'all', limit?: number): Promise<AppResult<UnifiedTrack[]> & { failedProviders?: OnlineProviderId[] }>;
   searchComposite(
     keyword: string,
     type: SearchType,
     limit?: number,
-    offset?: number
+    offset?: number,
+    provider?: OnlineProviderId
   ): Promise<AppResult<SearchPageResult>>;
-  getSearchSuggestions(keyword: string): Promise<AppResult<SearchSuggestResult>>;
-  getHotSearches(): Promise<AppResult<HotSearchItem[]>>;
+  getSearchSuggestions(keyword: string, provider?: OnlineProviderId): Promise<AppResult<SearchSuggestResult>>;
+  getHotSearches(provider?: OnlineProviderId): Promise<AppResult<HotSearchItem[]>>;
   resolveShareUrl(url: string): Promise<AppResult<ShareResolveResult>>;
 
-  getArtistDetail(artistId: string): Promise<AppResult<ArtistDetailData>>;
-  getAlbumDetail(albumId: string): Promise<AppResult<AlbumDetailData>>;
-  getToplists(): Promise<AppResult<ToplistItem[]>>;
-  getPersonalFm(): Promise<AppResult<UnifiedTrack[]>>;
-  trashPersonalFm(trackId: string): Promise<AppResult<boolean>>;
-  getUserCloud(limit?: number, offset?: number): Promise<AppResult<CloudTracksPage>>;
-  getRecentPlayed(limit?: number): Promise<AppResult<RecentTrackEntry[]>>;
-  scrobbleTrack(trackId: string, sourceId: string, timeSec: number): Promise<AppResult<boolean>>;
+  getArtistDetail(artistId: string, provider?: OnlineProviderId): Promise<AppResult<ArtistDetailData>>;
+  getAlbumDetail(albumId: string, provider?: OnlineProviderId): Promise<AppResult<AlbumDetailData>>;
+  getToplists(provider?: OnlineProviderId): Promise<AppResult<ToplistItem[]>>;
+  getPersonalFm(provider?: OnlineProviderId): Promise<AppResult<UnifiedTrack[]>>;
+  trashPersonalFm(trackId: string, provider?: OnlineProviderId): Promise<AppResult<boolean>>;
+  getUserCloud(limit?: number, offset?: number, provider?: OnlineProviderId): Promise<AppResult<CloudTracksPage>>;
+  getRecentPlayed(limit?: number, provider?: OnlineProviderId): Promise<AppResult<RecentTrackEntry[]>>;
+  scrobbleTrack(trackId: string, sourceId: string, timeSec: number, provider?: OnlineProviderId): Promise<AppResult<boolean>>;
 
-  getTrackStream(provider: ProviderId, trackId: string, quality?: AudioQuality): Promise<AppResult<StreamResolution>>;
+  getTrackStream(
+    provider: ProviderId,
+    trackId: string,
+    quality?: AudioQuality,
+    options?: { bypassCache?: boolean }
+  ): Promise<AppResult<StreamResolution>>;
   getTrackLyrics(provider: ProviderId, trackId: string): Promise<AppResult<LyricLine[]>>;
 
   loadState(): Promise<AppResult<PersistedPlayerState | null>>;
-  saveState(state: PersistedPlayerState): Promise<AppResult<void>>;
-  saveStateSync?(state: PersistedPlayerState): boolean;
+  saveState(state: PersistedPlayerState, queueVersion?: number): Promise<AppResult<void>>;
+  saveStateSync?(state: PersistedPlayerState, queueVersion?: number): boolean;
+  saveStateMeta?(meta: PersistedPlayerMetaState): Promise<AppResult<StateSaveMetaResult>>;
+  saveStateMetaSync?(meta: PersistedPlayerMetaState): StateSaveMetaResult;
   updateTrayPlaybackState?(payload: TrayPlaybackState): void;
   onTrayMenuState?(cb: (state: TrayMenuState) => void): () => void;
   sendTrayMenuCommand?(cmd: TrayMenuCommand): void;

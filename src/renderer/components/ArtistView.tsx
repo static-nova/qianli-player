@@ -1,8 +1,9 @@
+import { PROVIDER_META } from '@shared/providers';
 import { useCallback, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Disc3, Loader2, User } from 'lucide-react';
 import { PlayIcon, ShuffleIcon } from './PlaybackIcons';
 import type { UnifiedTrack } from '@shared/types';
-import { useLibraryStore } from '@renderer/stores/library-store';
+import { canOpenDetail, useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { openTrackContextMenu } from './TrackContextMenu';
@@ -29,7 +30,6 @@ export function ArtistView() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const activeArtist = useLibraryStore((s) => s.activeArtist);
   const loadingArtist = useLibraryStore((s) => s.loadingArtist);
-  const likedIds = useLibraryStore((s) => s.likedIds.netease);
   const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
   const openAlbum = useLibraryStore((s) => s.openAlbum);
 
@@ -50,7 +50,6 @@ export function ArtistView() {
   const [descExpanded, setDescExpanded] = useState(false);
   const [brokenCovers, setBrokenCovers] = useState<Record<string, boolean>>({});
 
-  const likedIdSet = useMemo(() => new Set(likedIds), [likedIds]);
   const hotTracks = activeArtist?.hotTracks ?? [];
   const albums = activeArtist?.albums ?? [];
   const playableTracks = useMemo(() => hotTracks.filter((t) => t.playable), [hotTracks]);
@@ -171,7 +170,7 @@ export function ArtistView() {
 
             <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[12px]" style={{ color: 'var(--text-muted)' }}>
               <span className="font-semibold" style={{ color: 'var(--am-accent-text)' }}>
-                网易云歌手
+                {PROVIDER_META[artist.provider].shortName}歌手
               </span>
               {artist.musicCount ? (
                 <>
@@ -278,7 +277,6 @@ export function ArtistView() {
                 scrollContainerRef={scrollRef}
                 currentTrackUid={currentTrackUid}
                 isPlaying={isPlaying}
-                likedIdSet={likedIdSet}
                 onPlayTrack={handlePlayRow}
                 onEnqueueTrack={handleEnqueueRow}
                 onToggleLike={handleToggleLike}
@@ -295,15 +293,16 @@ export function ArtistView() {
                 const showImg = Boolean(album.coverUrl) && !brokenCovers[`al:${album.uid}`];
                 const year = formatYear(album.publishTime);
                 const albumId = album.id?.trim() ?? '';
+                const canOpen = canOpenDetail(album.provider, 'album', albumId);
                 const handleOpenAlbumCard = () => {
-                  if (albumId && albumId !== '0') void openAlbum(albumId);
+                  if (canOpen) void openAlbum(albumId, album.provider);
                 };
                 return (
                   <div
                     key={album.uid}
-                    role="button"
-                    tabIndex={0}
-                    onClick={handleOpenAlbumCard}
+                    role={canOpen ? "button" : undefined}
+                    tabIndex={canOpen ? 0 : undefined}
+                    onClick={canOpen ? handleOpenAlbumCard : undefined}
                     onKeyDown={(e) => {
                       if (e.target !== e.currentTarget) return;
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -311,7 +310,7 @@ export function ArtistView() {
                         handleOpenAlbumCard();
                       }
                     }}
-                    className="qianli-card-lift group cursor-pointer min-w-0 rounded-[10px]"
+                    className={canOpen ? "qianli-card-lift group cursor-pointer min-w-0 rounded-[10px]" : "min-w-0 rounded-[10px]"}
                   >
                     <div
                       className="am-artwork-ring relative aspect-square rounded-[10px] overflow-hidden mb-2 flex items-center justify-center"

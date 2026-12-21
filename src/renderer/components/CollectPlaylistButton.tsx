@@ -1,3 +1,4 @@
+import { hasProviderCapability, isOnlineProviderId } from '@shared/providers';
 import { useEffect, useRef, useState } from 'react';
 import { Disc3, Loader2, X } from 'lucide-react';
 import type { UnifiedTrack } from '@shared/types';
@@ -74,7 +75,7 @@ export function CollectPlaylistButton({
     };
   }, [open]);
 
-  if (track.provider !== 'netease') {
+  if (!isOnlineProviderId(track.provider) || !hasProviderCapability(track.provider, 'library.addToPlaylist')) {
     return null;
   }
 
@@ -83,7 +84,7 @@ export function CollectPlaylistButton({
   const providerStatus = authStatuses[onlineProvider];
   const providerLoggedIn = Boolean(providerStatus?.loggedIn && !providerStatus?.expired);
   const providerPlaylists = playlists[onlineProvider] ?? [];
-  const list = providerPlaylists.filter((pl) => pl.isMine !== false && !pl.isLiked);
+  const list = providerPlaylists.filter((pl) => pl.provider === onlineProvider && pl.isMine && !pl.isLiked);
 
   return (
     <div ref={wrapRef} className="relative shrink-0">

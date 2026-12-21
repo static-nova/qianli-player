@@ -19,13 +19,27 @@ import type {
   UnifiedTrack
 } from '@shared/types';
 import { ProviderError, type MusicProvider, type RawStreamResult } from './provider.interface';
-import type { NeteaseProvider } from './netease/netease-provider';
+import { createProviderRecord } from '@shared/providers';
+
+// 旧版扩展接口在未指定平台时沿用网易云。
+export const DEFAULT_PROVIDER: OnlineProviderId = 'netease';
+
+type Operation = Exclude<keyof MusicProvider, 'id' | 'capabilities'>;
+
+function requireMethod<K extends Operation>(provider: MusicProvider, method: K, supported: boolean) {
+  const fn = provider[method];
+  if (!supported || typeof fn !== 'function') {
+    throw new ProviderError('UNSUPPORTED_CAPABILITY', '该平台暂不支持此功能', provider.id);
+  }
+  return fn.bind(provider) as NonNullable<MusicProvider[K]>;
+}
 
 export class ProviderRegistry {
   private readonly map: Map<OnlineProviderId, MusicProvider>;
 
-  constructor(public readonly netease: NeteaseProvider) {
-    this.map = new Map<OnlineProviderId, MusicProvider>([['netease', netease]]);
+  constructor(providers: MusicProvider | MusicProvider[]) {
+    const entries = Array.isArray(providers) ? providers : [providers];
+    this.map = new Map(entries.map(provider => [provider.id, provider]));
   }
 
   get(id: OnlineProviderId): MusicProvider {
@@ -37,124 +51,175 @@ export class ProviderRegistry {
   }
 
   async getAllAuthStatus(): Promise<Record<OnlineProviderId, AuthStatus>> {
-    const netease = await this.netease.getAuthStatus();
-    return { netease };
+    const statuses = createProviderRecord<AuthStatus>(provider => ({ provider, loggedIn: false, offline: true }));
+    await Promise.all(Array.from(this.map.values(), async provider => {
+      try {
+        statuses[provider.id] = await provider.getAuthStatus();
+      } catch (err) {
+        if (err instanceof ProviderError && err.code === 'AUTH_EXPIRED') {
+          statuses[provider.id] = { provider: provider.id, loggedIn: false, expired: true };
+        }
+      }
+    }));
+    return statuses;
   }
 
-  async search(keyword: string, scope: OnlineProviderId | 'all', limit = 25): Promise<UnifiedTrack[]> {
+  async search(
+    keyword: string,
+    scope: OnlineProviderId | 'all',
+    limit = 25,
+    reportFailure?: (provider: OnlineProviderId, error: unknown) => void
+  ): Promise<UnifiedTrack[]> {
     const q = keyword.trim();
     if (!q) return [];
-    const provider = scope === 'all' ? this.netease : this.get(scope);
-    return provider.searchTracks(q, limit);
+    if (scope !== 'all') {
+      const p = this.get(scope);
+      return requireMethod(p, 'searchTracks', p.capabilities.search.track)(q, limit);
+    }
+    const providers = Array.from(this.map.values()).filter(p => p.capabilities.search.track);
+    const results = await Promise.allSettled(providers.map(async p => {
+      try {
+        return await p.searchTracks(q, limit);
+      } catch (error) {
+        // 及时处理登录失效，避免等待其他平台期间误清用户重新登录的会话。
+        reportFailure?.(p.id, error);
+        throw error;
+      }
+    }));
+    return results.flatMap(result => result.status === 'fulfilled' ? result.value : []);
   }
 
-  searchComposite(
-    keyword: string,
-    type: SearchType,
-    limit = 30,
-    offset = 0
-  ): Promise<SearchPageResult> {
-    return this.netease.searchComposite(keyword, type, limit, offset);
+  async searchComposite(keyword: string, type: SearchType, limit = 30, offset = 0, provider: OnlineProviderId = DEFAULT_PROVIDER): Promise<SearchPageResult> {
+    const p = this.get(provider);
+    return requireMethod(p, 'searchComposite', p.capabilities.search[type === 'song' ? 'track' : type])(keyword, type, limit, offset);
   }
 
-  getSearchSuggestions(keyword: string): Promise<SearchSuggestResult> {
-    return this.netease.getSearchSuggestions(keyword);
+  async getSearchSuggestions(keyword: string, provider: OnlineProviderId = DEFAULT_PROVIDER): Promise<SearchSuggestResult> {
+    const p = this.get(provider);
+    return requireMethod(p, 'getSearchSuggestions', p.capabilities.search.suggest)(keyword);
   }
 
-  getHotSearches(): Promise<HotSearchItem[]> {
-    return this.netease.getHotSearches();
+  async getHotSearches(provider: OnlineProviderId = DEFAULT_PROVIDER): Promise<HotSearchItem[]> {
+    const p = this.get(provider);
+    return requireMethod(p, 'getHotSearches', p.capabilities.search.hot)();
   }
 
   async resolveShareUrl(input: string): Promise<ShareResolveResult> {
     const target = detectShareTarget(input);
     if (!target) {
-      throw new ProviderError('INVALID_SHARE_URL', '未识别到有效的网易云音乐分享链接');
+      throw new ProviderError('INVALID_SHARE_URL', '未识别到有效的音乐分享链接');
     }
     const provider = this.get(target.provider);
-    return provider.resolveShare(target.kind, target.id ?? target.url);
+    return requireMethod(provider, 'resolveShare', provider.capabilities.discover.shareUrl)(target.kind, target.id ?? target.url);
   }
 
-  getUserPlaylists(provider: OnlineProviderId): Promise<UnifiedPlaylist[]> {
-    return this.get(provider).getUserPlaylists();
+  async getUserPlaylists(provider: OnlineProviderId): Promise<UnifiedPlaylist[]> {
+    const p = this.get(provider);
+    return requireMethod(p, 'getUserPlaylists', p.capabilities.library.userPlaylists)();
   }
 
-  getPlaylistTracks(provider: OnlineProviderId, playlistId: string, limit?: number, offset?: number, reportTotal?: (total: number) => void): Promise<UnifiedTrack[]> {
-    return this.get(provider).getPlaylistTracks(playlistId, limit, offset, reportTotal);
+  async getPlaylistTracks(provider: OnlineProviderId, playlistId: string, limit?: number, offset?: number, reportTotal?: (total: number, nextOffset?: number) => void): Promise<UnifiedTrack[]> {
+    const p = this.get(provider);
+    return requireMethod(
+      p,
+      'getPlaylistTracks',
+      p.capabilities.search.playlist || p.capabilities.library.userPlaylists || p.capabilities.discover.toplist
+    )(playlistId, limit, offset, reportTotal);
   }
 
-  getLikedTrackIds(provider: OnlineProviderId): Promise<string[]> {
-    return this.get(provider).getLikedTrackIds();
+  async getLikedTrackIds(provider: OnlineProviderId): Promise<string[]> {
+    const p = this.get(provider);
+    return requireMethod(p, 'getLikedTrackIds', p.capabilities.library.likedList)();
   }
 
-  toggleLikeTrack(provider: OnlineProviderId, trackId: string, liked: boolean): Promise<boolean> {
-    return this.get(provider).toggleLikeTrack(trackId, liked);
+  async toggleLikeTrack(provider: OnlineProviderId, trackId: string, liked: boolean): Promise<boolean> {
+    const p = this.get(provider);
+    return requireMethod(p, 'toggleLikeTrack', p.capabilities.library.toggleLike)(trackId, liked);
   }
 
-  addTrackToPlaylist(provider: OnlineProviderId, playlistId: string, trackId: string): Promise<boolean> {
-    return this.get(provider).addTrackToPlaylist(playlistId, trackId);
+  async addTrackToPlaylist(provider: OnlineProviderId, playlistId: string, trackId: string): Promise<boolean> {
+    const p = this.get(provider);
+    return requireMethod(p, 'addTrackToPlaylist', p.capabilities.library.addToPlaylist)(playlistId, trackId);
   }
 
-  createPlaylist(name: string, privacy = false): Promise<UnifiedPlaylist> {
-    return this.netease.createPlaylist(name, privacy);
+  async createPlaylist(name: string, privacy = false, provider: OnlineProviderId = DEFAULT_PROVIDER): Promise<UnifiedPlaylist> {
+    const p = this.get(provider);
+    return requireMethod(p, 'createPlaylist', p.capabilities.library.playlistCrud)(name, privacy);
   }
 
-  renamePlaylist(playlistId: string, name: string): Promise<boolean> {
-    return this.netease.renamePlaylist(playlistId, name);
+  async renamePlaylist(playlistId: string, name: string, provider: OnlineProviderId = DEFAULT_PROVIDER): Promise<boolean> {
+    const p = this.get(provider);
+    return requireMethod(p, 'renamePlaylist', p.capabilities.library.playlistCrud)(playlistId, name);
   }
 
-  deletePlaylist(playlistId: string): Promise<boolean> {
-    return this.netease.deletePlaylist(playlistId);
+  async deletePlaylist(playlistId: string, provider: OnlineProviderId = DEFAULT_PROVIDER): Promise<boolean> {
+    const p = this.get(provider);
+    return requireMethod(p, 'deletePlaylist', p.capabilities.library.playlistCrud)(playlistId);
   }
 
-  removeTrackFromPlaylist(playlistId: string, trackId: string): Promise<boolean> {
-    return this.netease.removeTrackFromPlaylist(playlistId, trackId);
+  async removeTrackFromPlaylist(playlistId: string, trackId: string, provider: OnlineProviderId = DEFAULT_PROVIDER): Promise<boolean> {
+    const p = this.get(provider);
+    return requireMethod(p, 'removeTrackFromPlaylist', p.capabilities.library.removeFromPlaylist)(playlistId, trackId);
   }
 
-  toggleSubscribePlaylist(playlistId: string, subscribe: boolean): Promise<boolean> {
-    return this.netease.toggleSubscribePlaylist(playlistId, subscribe);
+  async toggleSubscribePlaylist(playlistId: string, subscribe: boolean, provider: OnlineProviderId = DEFAULT_PROVIDER): Promise<boolean> {
+    const p = this.get(provider);
+    return requireMethod(p, 'toggleSubscribePlaylist', p.capabilities.library.subscribePlaylist)(playlistId, subscribe);
   }
 
-  resolveRawStream(provider: OnlineProviderId, trackId: string, quality?: AudioQuality): Promise<RawStreamResult> {
-    return this.get(provider).resolveRawStream(trackId, quality);
+  async resolveRawStream(provider: OnlineProviderId, trackId: string, quality?: AudioQuality): Promise<RawStreamResult> {
+    const p = this.get(provider);
+    return requireMethod(p, 'resolveRawStream', p.capabilities.playback.stream)(trackId, quality);
   }
 
-  getLyrics(provider: OnlineProviderId, trackId: string): Promise<LyricLine[]> {
-    return this.get(provider).getLyrics(trackId);
+  async getLyrics(provider: OnlineProviderId, trackId: string): Promise<LyricLine[]> {
+    const p = this.get(provider);
+    if (!p.capabilities.lyrics.lrc) return [];
+    return p.getLyrics(trackId);
   }
 
-  getHomeDiscover(): Promise<HomeDiscoverData> {
-    return this.netease.getHomeDiscover();
+  async getHomeDiscover(provider: OnlineProviderId = DEFAULT_PROVIDER): Promise<HomeDiscoverData> {
+    const p = this.get(provider);
+    return requireMethod(p, 'getHomeDiscover', p.capabilities.discover.home)();
   }
 
-  getArtistDetail(artistId: string): Promise<ArtistDetailData> {
-    return this.netease.getArtistDetail(artistId);
+  async getArtistDetail(artistId: string, provider: OnlineProviderId = DEFAULT_PROVIDER): Promise<ArtistDetailData> {
+    const p = this.get(provider);
+    return requireMethod(p, 'getArtistDetail', p.capabilities.discover.artistDetail)(artistId);
   }
 
-  getAlbumDetail(albumId: string): Promise<AlbumDetailData> {
-    return this.netease.getAlbumDetail(albumId);
+  async getAlbumDetail(albumId: string, provider: OnlineProviderId = DEFAULT_PROVIDER): Promise<AlbumDetailData> {
+    const p = this.get(provider);
+    return requireMethod(p, 'getAlbumDetail', p.capabilities.discover.albumDetail)(albumId);
   }
 
-  getToplists(): Promise<ToplistItem[]> {
-    return this.netease.getToplists();
+  async getToplists(provider: OnlineProviderId = DEFAULT_PROVIDER): Promise<ToplistItem[]> {
+    const p = this.get(provider);
+    return requireMethod(p, 'getToplists', p.capabilities.discover.toplist)();
   }
 
-  getPersonalFm(): Promise<UnifiedTrack[]> {
-    return this.netease.getPersonalFm();
+  async getPersonalFm(provider: OnlineProviderId = DEFAULT_PROVIDER): Promise<UnifiedTrack[]> {
+    const p = this.get(provider);
+    return requireMethod(p, 'getPersonalFm', p.capabilities.discover.personalFm)();
   }
 
-  trashPersonalFm(trackId: string): Promise<boolean> {
-    return this.netease.trashPersonalFm(trackId);
+  async trashPersonalFm(trackId: string, provider: OnlineProviderId = DEFAULT_PROVIDER): Promise<boolean> {
+    const p = this.get(provider);
+    return requireMethod(p, 'trashPersonalFm', p.capabilities.discover.personalFm)(trackId);
   }
 
-  getUserCloud(limit?: number, offset?: number): Promise<CloudTracksPage> {
-    return this.netease.getUserCloud(limit, offset);
+  async getUserCloud(limit?: number, offset?: number, provider: OnlineProviderId = DEFAULT_PROVIDER): Promise<CloudTracksPage> {
+    const p = this.get(provider);
+    return requireMethod(p, 'getUserCloud', p.capabilities.discover.cloudDisk)(limit, offset);
   }
 
-  getRecentPlayed(limit?: number): Promise<RecentTrackEntry[]> {
-    return this.netease.getRecentPlayed(limit);
+  async getRecentPlayed(limit?: number, provider: OnlineProviderId = DEFAULT_PROVIDER): Promise<RecentTrackEntry[]> {
+    const p = this.get(provider);
+    return requireMethod(p, 'getRecentPlayed', p.capabilities.discover.recentPlayed)(limit);
   }
 
-  scrobbleTrack(trackId: string, sourceId: string, timeSec: number): Promise<boolean> {
-    return this.netease.scrobbleTrack(trackId, sourceId, timeSec);
+  async scrobbleTrack(trackId: string, sourceId: string, timeSec: number, provider: OnlineProviderId = DEFAULT_PROVIDER): Promise<boolean> {
+    const p = this.get(provider);
+    return requireMethod(p, 'scrobbleTrack', p.capabilities.discover.scrobble)(trackId, sourceId, timeSec);
   }
 }

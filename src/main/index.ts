@@ -18,6 +18,7 @@ import type {
 import { registerIpcHandlers } from './ipc/register-handlers';
 import { LocalLibrary } from './local/local-library';
 import { NeteaseProvider } from './providers/netease/netease-provider';
+import { QQProvider } from './providers/qq/qq-provider';
 import { ProviderRegistry } from './providers/registry';
 import { AudioDiskCache } from './proxy/audio-cache';
 import { AudioProxyServer } from './proxy/audio-proxy';
@@ -33,6 +34,7 @@ import {
   isAllowedAppNavigation,
   prepareAnimatedWindowClose,
   resolveEffectiveTheme,
+  resolveTrustedDevRendererUrl,
   revealWindow
 } from './window/main-window';
 import { TrayMenuController } from './window/tray-menu-window';
@@ -61,6 +63,7 @@ const QUIT_WATCHDOG_MS = 6000;
 const PROXY_STOP_TIMEOUT_MS = 2500;
 
 let audioProxy: AudioProxyServer | null = null;
+let stateStoreRef: StateStore | null = null;
 
 function notifyMainDesktopLyricsSettings(patch: DesktopLyricsSettingsPatch): void {
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
@@ -105,15 +108,9 @@ function configureSessionSecurity(audioProxyPort: number): void {
 
   // 非开发服务器环境注入严格生产 CSP，避免破坏 Vite HMR；同时仅在应用内部会话中
   // 为本地音频代理补充 CORS 响应头，供 Web Audio API 安全读取音频帧而不对外暴露通配 CORS
-  const isDevServer = !app.isPackaged && Boolean(process.env.ELECTRON_RENDERER_URL);
-  let allowedAudioCorsOrigin = '*';
-  if (isDevServer && process.env.ELECTRON_RENDERER_URL) {
-    try {
-      allowedAudioCorsOrigin = new URL(process.env.ELECTRON_RENDERER_URL).origin;
-    } catch {
-      allowedAudioCorsOrigin = '*';
-    }
-  }
+  const trustedDevUrl = resolveTrustedDevRendererUrl();
+  const isDevServer = trustedDevUrl !== null;
+  const allowedAudioCorsOrigin = trustedDevUrl ? trustedDevUrl.origin : '*';
   const audioProxyPrefix = audioProxyPort > 0 ? `http://127.0.0.1:${audioProxyPort}/stream/` : '';
   const coverProxyPrefix = audioProxyPort > 0 ? `http://127.0.0.1:${audioProxyPort}/cover/` : '';
   const csp = [
@@ -244,6 +241,7 @@ if (!gotLock) {
     .then(async () => {
       const credentialStore = new CredentialStore();
       const store = new StateStore();
+      stateStoreRef = store;
 
       const initialSaved = store.load();
       const initialSettings = sanitizeAppSettings(
@@ -268,7 +266,8 @@ if (!gotLock) {
       configureSessionSecurity(audioProxy.getPort());
 
       const netease = new NeteaseProvider(credentialStore);
-      const registry = new ProviderRegistry(netease);
+      const qq = new QQProvider(credentialStore);
+      const registry = new ProviderRegistry([netease, qq]);
       const localLibrary = new LocalLibrary(
         app.getPath('userData'), undefined, createScanWorker, 'http://127.0.0.1:' + audioProxy.getPort() + '/cover/'
       );
@@ -276,6 +275,9 @@ if (!gotLock) {
         await localLibrary.ensureScanned();
         return localLibrary.readCover(id, digest);
       });
+      audioProxy.setLocalFileAuthorizer(({ filePath, trackId }) =>
+        trackId ? localLibrary.resolveAuthorizedTrackFile(trackId) : localLibrary.isFilePathAuthorized(filePath)
+      );
 
       registerIpcHandlers({
         getWindow: () => mainWindow,
@@ -510,10 +512,16 @@ if (!gotLock) {
       audioProxyStopped = true;
       const timeout = new Promise<void>((resolve) => setTimeout(resolve, PROXY_STOP_TIMEOUT_MS));
       void Promise.race([
-        (audioProxy?.stop() ?? Promise.resolve()).catch((err) => {
-          console.error('[qianli] audioProxy stop failed:', err);
-          logger.log('error', 'audioProxy stop failed', err);
-        }),
+        Promise.allSettled([
+          (audioProxy?.stop() ?? Promise.resolve()).catch((err) => {
+            console.error('[qianli] audioProxy stop failed:', err);
+            logger.log('error', 'audioProxy stop failed', err);
+          }),
+          (stateStoreRef?.flushPendingWrites() ?? Promise.resolve()).catch((err) => {
+            console.error('[qianli] stateStore flush failed:', err);
+            logger.log('error', 'stateStore flush failed', err);
+          })
+        ]),
         timeout
       ]).finally(() => {
         app.exit(0);

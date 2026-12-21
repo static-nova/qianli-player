@@ -11,13 +11,21 @@ function rgbToHex(r: number, g: number, b: number): string {
 }
 
 /**
- * 为网易云图片追加独立尺寸参数，避免命中页面普通 <img> 的非 CORS 缓存条目导致 canvas 污染/加载失败
+ * 为网易云与 QQ 音乐图片追加独立尺寸/参数，避免命中页面普通 <img> 的非 CORS 缓存条目导致 canvas 污染/加载失败
  */
 function buildCorsSafeCoverUrl(coverUrl: string): string {
   try {
     const parsed = new URL(coverUrl);
     if (parsed.hostname.endsWith('music.126.net')) {
       parsed.searchParams.set('param', '120y120');
+      return parsed.toString();
+    }
+    if (parsed.hostname.endsWith('gtimg.cn') || parsed.hostname.endsWith('qpic.cn')) {
+      if (parsed.pathname.includes('R300x300')) {
+        parsed.pathname = parsed.pathname.replace('R300x300', 'R150x150');
+        return parsed.toString();
+      }
+      parsed.searchParams.set('cors', '1');
       return parsed.toString();
     }
     return coverUrl;

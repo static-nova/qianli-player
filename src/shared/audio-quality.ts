@@ -1,4 +1,4 @@
-import type { AudioQuality } from './types';
+import type { AudioQuality, OnlineProviderId } from './types';
 
 export interface AudioQualityOption {
   value: AudioQuality;
@@ -62,7 +62,21 @@ export function getNeteaseQualityFallbackOrder(quality: AudioQuality): readonly 
   return NETEASE_FALLBACK_ORDER[quality] ?? NETEASE_FALLBACK_ORDER.exhigh;
 }
 
-export function getNextCompatibleFallbackQuality(quality: AudioQuality): AudioQuality | null {
+export const QQ_QUALITIES: readonly AudioQuality[] = ['hires', 'lossless', 'exhigh', 'higher', 'standard'];
+
+export function getQualityFallbackOrder(provider: OnlineProviderId, quality: AudioQuality): readonly AudioQuality[] {
+  if (provider === 'qq') return QQ_QUALITIES.slice(Math.max(0, QQ_QUALITIES.indexOf(quality)));
+  return getNeteaseQualityFallbackOrder(quality);
+}
+
+export function getNextCompatibleFallbackQuality(provider: OnlineProviderId, quality: AudioQuality): AudioQuality | null;
+export function getNextCompatibleFallbackQuality(quality: AudioQuality): AudioQuality | null;
+export function getNextCompatibleFallbackQuality(first: OnlineProviderId | AudioQuality, second?: AudioQuality): AudioQuality | null {
+  if (first === 'qq' && second) {
+    const order = getQualityFallbackOrder(first, second);
+    return order[0] === second ? order[1] ?? null : order[0];
+  }
+  const quality = second ?? first as AudioQuality;
   return NEXT_COMPATIBLE_FALLBACK[quality] ?? null;
 }
 

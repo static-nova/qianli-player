@@ -1,0 +1,460 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { SettingsModal } from '@renderer/components/SettingsModal';
+import { FloatingDock } from '@renderer/components/FloatingDock';
+import { TrayMenuApp } from '@renderer/components/TrayMenuApp';
+import { useUiStore } from '@renderer/stores/ui-store';
+import { DEFAULT_APP_SETTINGS } from '@shared/settings';
+
+import { Sidebar } from '@renderer/components/Sidebar';
+import { PlaylistView } from '@renderer/components/PlaylistView';
+import { useAuthStore } from '@renderer/stores/auth-store';
+import { useLibraryStore } from '@renderer/stores/library-store';
+
+import { VirtualTrackList } from '@renderer/components/VirtualTrackList';
+import { usePlayerStore } from '@renderer/stores/player-store';
+import { VolumeSlider } from '@renderer/components/VolumeSlider';
+import { AudioEffectsPopover } from '@renderer/components/AudioEffectsPopover';
+import { DISPLAY_TEXT_LIMITS, truncateDisplayText } from '@shared/display-text';
+
+it('音量滚轮连续输入在同一帧内逐次累加，Shift 精调不丢步', async () => {
+  const change = vi.fn();
+  await act(async () => root.render(createElement(VolumeSlider, { volume: .5, isDark:true, onChange:change })));
+  const slider = container.querySelector('input')!;
+  await act(async () => {
+    for (let i = 0; i < 5; i++) slider.dispatchEvent(new WheelEvent('wheel', {bubbles:true, deltaY:-100}));
+    slider.dispatchEvent(new WheelEvent('wheel', {bubbles:true, deltaY:100, shiftKey:true}));
+  });
+  expect(change.mock.calls.map(([value]) => value)).toEqual([.55,.6,.65,.7,.75,.74]);
+});
+
+it('Ctrl 和 Shift 多选批量入队不会触发单曲播放', async () => {
+  const tracks = ['1','2','3'].map(id => ({ id, uid:'netease:'+id, title:id, provider:'netease' as const, artists:['甲'], album:'', coverUrl:'', playable:true, durationMs:20000 }));
+  const play = vi.fn();
+  await act(async () => root.render(createElement(VirtualTrackList, { tracks, scrollContainerRef:{current:container}, currentTrackUid:null, isPlaying:false, onPlayTrack:play, onEnqueueTrack:vi.fn() })));
+  const rows = container.querySelectorAll('[data-current]');
+  await act(async () => { rows[0].dispatchEvent(new MouseEvent('click',{ bubbles:true, ctrlKey:true })); });
+  await act(async () => { rows[2].dispatchEvent(new MouseEvent('click',{ bubbles:true, shiftKey:true })); });
+  await click('加入队列');
+  expect(play).not.toHaveBeenCalled();
+  expect(usePlayerStore.getState().queue.map(t=>t.id)).toEqual(['1','2','3']);
+});
+
+it('设置备份保留偏好并拒绝未知文件', async () => {
+  const { parseBackup, createBackup, restoreBackup } = await import('@renderer/stores/settings-backup');
+  const saved = createBackup('user:42');
+  const parsed = parseBackup(JSON.stringify(saved));
+  expect(parsed.settings.desktopLyricsFontSize).toBe(40);
+  expect(JSON.stringify(saved)).not.toContain('cookie');
+  vi.stubGlobal('qianliAPI', { saveStateSync: () => true });
+  const restoreRes = await restoreBackup({...parsed, sidebar:{scope:'user:42',order:['netease:123'],labels:{}}},'user:7');
+  expect(restoreRes.ok).toBe(true);
+  expect(localStorage.getItem('qianli:sidebar-playlist-order:user:7')).toBeNull();
+  expect(() => parseBackup('{}')).toThrow();
+  expect(() => parseBackup(JSON.stringify({...saved,version:99}))).toThrow();
+});
+
+const bounds = { x: 100, y: 200, width: 710, height: 130 };
+let root: Root;
+let container: HTMLDivElement;
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  useUiStore.setState({ settingsOpen: true, toast: null, settings: {
+    ...DEFAULT_APP_SETTINGS, desktopLyricsEnabled: true, desktopLyricsLocked: true,
+    desktopLyricsFontSize: 40, desktopLyricsBounds: bounds
+  } });
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+});
+
+it('侧栏管理歌单、置顶并按账号保存', async () => {
+  const lists = ['甲','乙'].map((name,i) => ({ name, id:String(i), uid:'netease:'+i, provider:'netease' as const, coverUrl:'', description:'', trackCount:2, isMine:true, isLiked:false }));
+  useAuthStore.setState({ statuses: { qq: { provider: 'qq', loggedIn: false }, netease: { provider:'netease', loggedIn:true, accountId:'42' } } });
+  useLibraryStore.setState({ playlists: { qq: [], netease:lists }, activePlaylist: lists[0] });
+  await act(async () => root.render(createElement(Sidebar, {onOpenSearch: vi.fn()})));
+  const press = async (name:string) => {
+    const btn = container.querySelector<HTMLButtonElement>('[aria-label="'+name+'"]');
+    expect(btn).toBeTruthy();
+    await act(async () => btn!.click());
+  };
+  await press('调整歌单顺序');
+  await press('置顶乙');
+  await press('分组甲');
+  const group = container.querySelector<HTMLInputElement>('[name=group]')!;
+  group.value = '通勤';
+  await click('保存分组');
+  await click('完成');
+  expect(container.textContent).toContain('通勤');
+  const rows = () => Array.from(container.querySelectorAll('button[draggable]')).map(b=>b.getAttribute('aria-label'));
+  expect(rows()).toEqual(['乙','甲']);
+  await act(async () => root.render(createElement(PlaylistView)));
+  expect(container.textContent).toContain('随机混排');
+  const scroll = container.querySelector<HTMLDivElement>('.overflow-y-auto')!;
+  scroll.scrollTop = 350;
+  scroll.dispatchEvent(new Event('scroll'));
+  await act(async () => root.render(createElement(Sidebar, {onOpenSearch: vi.fn()})));
+  expect(rows()).toEqual(['乙','甲']);
+  await act(async () => root.render(createElement(PlaylistView)));
+  expect(container.querySelector('.overflow-y-auto')?.scrollTop).toBe(350);
+});
+
+async function click(label: string) {
+  const button = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes(label));
+  expect(button).toBeDefined();
+  await act(async () => button!.click());
+}
+
+it('音质选项注明 QQ 回退和码率，罗马音注明支持平台', async () => {
+  await act(async () => root.render(createElement(SettingsModal)));
+  await click('播放');
+  const choices = Array.from(container.querySelectorAll('.qianli-settings-quality-grid button'));
+  const choice = (label: string) => choices.find(button => button.textContent?.startsWith(label));
+  for (const label of ['超清母带', '臻音全景声', '沉浸环绕声', '高清臻音']) {
+    expect(choice(label)?.textContent).toContain('仅网易云支持，QQ 音乐自动回退 Hi-Res');
+  }
+  expect(choice('较高音质')?.textContent).toContain('网易云 192k / QQ 128k MP3');
+  expect(choice('标准音质')?.textContent).toContain('网易云 128k / QQ 96k M4A');
+  await click('歌词');
+  expect(container.textContent).toContain('当前仅支持网易云音乐');
+});
+
+it('恢复失败时保留位置和字号，成功后采用主进程返回的位置', async () => {
+  const reset = vi.fn().mockResolvedValueOnce({ ok: false })
+    .mockResolvedValueOnce({ ok: true, data: { x: 680, y: 918, width: 560, height: 86 } });
+  vi.stubGlobal('qianliAPI', { resetDesktopLyricsBounds: reset });
+  await act(async () => root.render(createElement(SettingsModal)));
+  await click('歌词');
+  await click('恢复默认大小与位置');
+  expect(useUiStore.getState().settings).toMatchObject({ desktopLyricsBounds: bounds, desktopLyricsFontSize: 40 });
+  expect(useUiStore.getState().toast?.message).toContain('失败');
+  await click('恢复默认大小与位置');
+  expect(useUiStore.getState().settings.desktopLyricsBounds?.x).toBe(680);
+  expect(useUiStore.getState().settings.desktopLyricsFontSize).toBe(DEFAULT_APP_SETTINGS.desktopLyricsFontSize);
+});
+
+it('锁定提示只引导到可用的设置解锁入口', async () => {
+  await act(async () => root.render(createElement(FloatingDock)));
+  const title = container.querySelector('[aria-label*="已锁定"]')?.getAttribute('aria-label');
+  expect(title).toContain('设置');
+  expect(title).not.toContain('托盘');
+  await act(async () => root.render(createElement(SettingsModal)));
+  await click('歌词');
+  expect(container.textContent).toContain('解锁');
+  expect(container.textContent).not.toMatch(/托盘.{0,6}解锁/);
+});
+
+it('托盘操作按钮已挂载时通知主进程可以显示', async () => {
+  let ready = false;
+  vi.stubGlobal('qianliAPI', { sendTrayMenuCommand: ({ type }: { type: string }) => {
+    if (type === 'ready') ready = container.querySelectorAll('button').length === 2;
+  } });
+  await act(async () => root.render(createElement(TrayMenuApp)));
+  expect(ready).toBe(true);
+});
+
+it('Item 01/02: AuthModal 退出清盘失败时给出警告与重试按钮，并在卸载时取消待完成二维码', async () => {
+  const { AuthModal } = await import('@renderer/components/AuthModal');
+  const cancelQrLogin = vi.fn().mockResolvedValue({ ok: true, data: true });
+  const logout = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      data: {
+        provider: 'netease',
+        loggedIn: false,
+        sessionRevision: 2,
+        persistence: 'failed',
+        persistenceReason: 'disk-error',
+        pendingDiskClear: true,
+        logoutMarkerWritten: false
+      }
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      data: {
+        provider: 'netease',
+        loggedIn: false,
+        sessionRevision: 3,
+        persistence: 'persisted'
+      }
+    });
+  vi.stubGlobal('qianliAPI', {
+    logout,
+    cancelQrLogin,
+    startQrLogin: vi.fn().mockResolvedValue({ ok: true, data: { key: 'qr-abc', qrImageDataUrl: 'data:image/png;base64,x' } }),
+    pollQrLogin: vi.fn().mockResolvedValue({ ok: true, data: { status: 'waiting' } }),
+    setManualCookie: vi.fn()
+  });
+  useAuthStore.setState({
+    statuses: { qq: { provider: 'qq', loggedIn: false }, netease: { provider: 'netease', loggedIn: true, nickname: '测试账号', sessionRevision: 1 } }
+  });
+  useUiStore.setState({ authModalProvider: 'netease', toast: null });
+
+  await act(async () => root.render(createElement(AuthModal)));
+  await click('退出');
+  expect(useUiStore.getState().toast?.message).not.toBe('已退出网易云音乐账号');
+  expect(container.textContent).toContain('重试清除本地凭据');
+
+  // 卸载前触发了二维码会话，关闭/卸载时应主动通知主进程取消
+  await click('重试清除本地凭据');
+  expect(useUiStore.getState().toast?.message).toBe('已退出网易云音乐账号');
+  expect(container.textContent).not.toContain('重试清除本地凭据');
+
+  await act(async () => root.render(createElement('div')));
+  expect(cancelQrLogin).toHaveBeenCalledWith('netease', 'qr-abc');
+});
+
+it('Item 09: VirtualTrackList 批量收藏遇到重复项继续提交后续曲目，遇到全局网络错误停止并保留未完成项', async () => {
+  const tracks = ['1', '2', '3'].map((id) => ({
+    id, uid: 'netease:' + id, title: 'T' + id, provider: 'netease' as const,
+    artists: ['甲'], album: '', coverUrl: '', playable: true, durationMs: 20000
+  }));
+  const list = {
+    id: '99', uid: 'netease:99', provider: 'netease' as const, name: '收藏夹',
+    description: '', coverUrl: '', trackCount: 0, isMine: true, isLiked: false
+  };
+  useLibraryStore.setState({ playlists: { qq: [], netease: [list] }, activePlaylist: null });
+  const addTrackToPlaylist = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: false, error: { code: 'ALREADY_EXISTS', message: '该歌曲已在此歌单中' } })
+    .mockResolvedValueOnce({ ok: true, data: true })
+    .mockResolvedValueOnce({ ok: true, data: true });
+  vi.stubGlobal('qianliAPI', {
+    addTrackToPlaylist,
+    getPlaylists: vi.fn().mockResolvedValue({ ok: true, data: [list] })
+  });
+
+  await act(async () =>
+    root.render(
+      createElement(VirtualTrackList, {
+        tracks,
+        scrollContainerRef: { current: container },
+        currentTrackUid: null,
+        isPlaying: false,
+        onPlayTrack: vi.fn(),
+        onEnqueueTrack: vi.fn()
+      })
+    )
+  );
+  const rows = container.querySelectorAll('[data-current]');
+  await act(async () => { rows[0].dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true })); });
+  await act(async () => { rows[2].dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); });
+  const select = container.querySelector<HTMLSelectElement>('select[aria-label="收藏到歌单"]')!;
+  await act(async () => {
+    select.value = list.uid;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await Promise.resolve();
+  });
+
+  expect(addTrackToPlaylist.mock.calls.map((c) => c[2])).toEqual(['1', '2', '3']);
+  expect(useUiStore.getState().toast?.message).toContain('已添加 2');
+  expect(useUiStore.getState().toast?.message).toContain('已存在 1');
+});
+
+it('Item 20: RecentView 从已登录账号 A 直接切换至已登录账号 B 时重新拉取云端记录', async () => {
+  const { RecentView } = await import('@renderer/components/RecentView');
+  const getRecentPlayed = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: true, data: [] })
+    .mockResolvedValueOnce({ ok: true, data: [] });
+  vi.stubGlobal('qianliAPI', { getRecentPlayed });
+  useAuthStore.setState({ statuses: { qq: { provider: 'qq', loggedIn: false }, netease: { provider: 'netease', loggedIn: true, accountId: '1' } } });
+  await act(async () => root.render(createElement(RecentView)));
+  expect(getRecentPlayed).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    useLibraryStore.getState().clearPrivateLibrary('netease');
+    useAuthStore.setState({ statuses: { qq: { provider: 'qq', loggedIn: false }, netease: { provider: 'netease', loggedIn: true, accountId: '2' } } });
+    await Promise.resolve();
+  });
+  expect(getRecentPlayed).toHaveBeenCalledTimes(2);
+});
+
+it('Item 10: 恢复设置写盘或系统应用失败时回滚并保留重试入口，绝不显示设置已应用', async () => {
+  const { SettingsBackup } = await import('@renderer/components/SettingsBackup');
+  const { createBackup, parseBackup, restoreBackup } = await import('@renderer/stores/settings-backup');
+  useAuthStore.setState({ statuses: { qq: { provider: 'qq', loggedIn: false }, netease: { provider: 'netease', loggedIn: true, accountId: '7' } } });
+  const baseSettings = { ...DEFAULT_APP_SETTINGS, launchAtLogin: false, desktopLyricsFontSize: 28 };
+  useUiStore.setState({ settings: baseSettings, toast: null });
+  const backupData = parseBackup(
+    JSON.stringify({ ...createBackup('user:7'), settings: { ...baseSettings, launchAtLogin: true, desktopLyricsFontSize: 40 } })
+  );
+
+  // 1) saveStateSync 返回 false -> 回滚并报错
+  vi.stubGlobal('qianliAPI', { saveStateSync: vi.fn(() => false) });
+  const syncFalse = await restoreBackup(backupData, 'user:7');
+  expect(syncFalse.ok).toBe(false);
+  expect(syncFalse.rolledBack).toBe(true);
+  expect(useUiStore.getState().settings.desktopLyricsFontSize).toBe(28);
+
+  // 2) saveStateSync 抛异常 -> 回滚并报错
+  vi.stubGlobal('qianliAPI', { saveStateSync: vi.fn(() => { throw new Error('disk full'); }) });
+  const syncThrow = await restoreBackup(backupData, 'user:7');
+  expect(syncThrow.ok).toBe(false);
+  expect(syncThrow.rolledBack).toBe(true);
+
+  // 3) async saveState 失败 -> 回滚
+  vi.stubGlobal('qianliAPI', { saveState: vi.fn(async () => ({ ok: false, error: { message: 'fail' } })) });
+  const asyncFail = await restoreBackup(backupData, 'user:7');
+  expect(asyncFail.ok).toBe(false);
+  expect(asyncFail.rolledBack).toBe(true);
+
+  // 4) 系统设置 launchAtLogin 拒绝写入 -> 明确提示未生效项，不提示设置已应用
+  vi.stubGlobal('qianliAPI', {
+    saveState: vi.fn(async () => ({ ok: true })),
+    applySystemSettings: vi.fn(async () => ({
+      ok: true,
+      data: { effectiveTheme: 'dark', launchAtLogin: false, launchAtLoginError: '系统拒绝修改开机自启动项' }
+    }))
+  });
+  const sysFail = await restoreBackup(backupData, 'user:7');
+  expect(sysFail.ok).toBe(false);
+  expect(sysFail.failedItems).toContain('开机自启动');
+  expect(useUiStore.getState().settings.launchAtLogin).toBe(false);
+  expect(sysFail.message).not.toContain('设置已应用');
+
+  // 5) 组件层面：写盘失败后保留「确认恢复」按钮且提示错误而非成功
+  vi.stubGlobal('qianliAPI', { saveStateSync: vi.fn(() => false) });
+  await act(async () => root.render(createElement(SettingsBackup)));
+  const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const jsonText = JSON.stringify({ ...createBackup('user:7'), settings: { ...baseSettings, desktopLyricsFontSize: 38 } });
+  Object.defineProperty(fileInput, 'files', {
+    configurable: true,
+    value: [{ size: jsonText.length, text: async () => jsonText }]
+  });
+  await act(async () => {
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await Promise.resolve();
+  });
+  await click('确认恢复');
+  expect(useUiStore.getState().toast?.message).not.toContain('设置已应用');
+  expect(container.textContent).toContain('确认恢复');
+});
+
+it('#24 AudioEffectsPopover 禁用当前不可用的睡眠边界按钮并保留说明，#25 截断不拆分表情字素', async () => {
+  // 1) 未选曲状态：播完本首与播完队列均禁用
+  usePlayerStore.setState({ currentIndex: -1, isFmQueue: false, sleepTimerEndAt: null, sleepBoundary: null });
+  await act(async () => root.render(createElement(AudioEffectsPopover, { isDark: true })));
+  const trigger = container.querySelector<HTMLButtonElement>('button')!;
+  await act(async () => {
+    trigger.click();
+  });
+  let trackBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === '播完本首')!;
+  let queueBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === '播完队列')!;
+  expect(trackBtn.disabled).toBe(true);
+  expect(trackBtn.title).toContain('请先选择');
+  expect(queueBtn.disabled).toBe(true);
+  expect(queueBtn.title).toContain('请先选择');
+
+  // 2) FM 状态：播完本首可用，播完队列禁用
+  await act(async () => {
+    usePlayerStore.setState({ currentIndex: 0, isFmQueue: true });
+  });
+  trackBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === '播完本首')!;
+  queueBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === '播完队列')!;
+  expect(trackBtn.disabled).toBe(false);
+  expect(queueBtn.disabled).toBe(true);
+  expect(queueBtn.title).toContain('私人 FM');
+
+  // 3) 字素安全截断（不拆断 ZWJ 表情或代理对）
+  const family = '👨‍👩‍👧‍👦'; // 11 UTF-16 code units, 1 grapheme cluster
+  const exact = 'a'.repeat(DISPLAY_TEXT_LIMITS.trayTitle);
+  expect(truncateDisplayText(exact, DISPLAY_TEXT_LIMITS.trayTitle)).toBe(exact);
+  const emojiInput = `${'🎵'.repeat(100)}${family}尾部`;
+  const truncated = truncateDisplayText(emojiInput, DISPLAY_TEXT_LIMITS.trayTitle);
+  expect(truncated.length).toBeLessThanOrEqual(DISPLAY_TEXT_LIMITS.trayTitle);
+  expect(truncated.endsWith('…')).toBe(true);
+  expect(truncated).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+});
+
+it('双平台同号歌单各自折叠，只有网易云可以新建', async () => {
+  const base = { id:'19', coverUrl:'',description:'',trackCount:2,isMine:true,isLiked:false };
+  useAuthStore.setState({statuses:{
+    netease:{provider:'netease',loggedIn:true,accountId:'42'},
+    qq:{provider:'qq',loggedIn:true,accountId:'42'}
+  }});
+  useLibraryStore.setState({playlists:{
+    netease:[{...base,provider:'netease',uid:'netease:19',name:'网易歌单'}],
+    qq:[{...base,provider:'qq',uid:'qq:19',name:'企鹅歌单'}]
+  }});
+  await act(async () => root.render(createElement(Sidebar, {onOpenSearch:vi.fn()})));
+  expect(container.textContent).toContain('企鹅歌单');
+  expect(container.querySelectorAll('button[aria-label="新建歌单"]')).toHaveLength(1);
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="QQ 音乐歌单"]')!.click());
+  expect(container.textContent).not.toContain('企鹅歌单');
+  expect(container.textContent).toContain('网易歌单');
+});
+
+it('设置备份按平台恢复歌单布局，旧版无前缀账号仅归网易云', async () => {
+  const {createBackup,parseBackup} = await import('@renderer/stores/settings-backup');
+  const {savePlaylistOrder} = await import('@renderer/stores/playlist-order');
+  const scopes = ['netease:user:42','qq:user:42'];
+  savePlaylistOrder(scopes[0], ['netease:19']);
+  savePlaylistOrder(scopes[1], ['qq:19']);
+  const data = createBackup(scopes);
+  expect(parseBackup(JSON.stringify(data)).sidebars).toEqual([
+    {scope: scopes[0], order:['netease:19'], labels:expect.any(Object)},
+    {scope: scopes[1], order:['qq:19'], labels:expect.any(Object)}
+  ]);
+  const old = {...data, version:1, sidebar:{scope:'user:42',order:['netease:19'],labels:{}}};
+  expect(parseBackup(JSON.stringify(old)).sidebar?.scope).toBe(scopes[0]);
+  expect(() => parseBackup(JSON.stringify({...old,sidebar:{...old.sidebar,order:['qq:19']}}))).toThrow();
+});
+
+it.each(['cancelled', 'denied'])('QQ 扫码终态 %s 立即提供重试，不能继续显示等待扫码', async outcome => {
+  const { AuthModal } = await import('@renderer/components/AuthModal');
+  vi.useFakeTimers();
+  try {
+    useAuthStore.setState({statuses:{qq:{provider:'qq',loggedIn:false},netease:{provider:'netease',loggedIn:false}}});
+    useUiStore.setState({authModalProvider:'qq'});
+    const pollQrLogin = vi.fn().mockResolvedValue(outcome === 'cancelled' ?
+      {ok:true,data:{status:'cancelled'}} : {ok:false,error:{code:'AUTH_REQUIRED',message:'手机授权未完成'}});
+    vi.stubGlobal('qianliAPI', {
+      startQrLogin: async () => ({ok:true,data:{key:'session',qrImageDataUrl:'data:image/png;base64,x'}}),
+      pollQrLogin, cancelQrLogin:vi.fn()
+    });
+    await act(async () => root.render(createElement(AuthModal)));
+    await act(async () => {await vi.advanceTimersByTimeAsync(2100)});
+    expect(container.textContent).toContain(outcome === 'cancelled' ? '取消' : '手机授权未完成');
+    expect(container.textContent).toContain('刷新二维码');
+    await act(async () => {await vi.advanceTimersByTimeAsync(5000)});
+    expect(pollQrLogin).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it('Sidebar 与 SettingsModal 在网易云未登录时正确呈现 QQ 过期与离线状态', async () => {
+  useUiStore.setState({ settingsOpen: true });
+  useAuthStore.setState({
+    statuses: {
+      netease: { provider: 'netease', loggedIn: false },
+      qq: { provider: 'qq', loggedIn: false, expired: true }
+    }
+  });
+  await act(async () => root.render(createElement(Sidebar, { onOpenSearch: vi.fn() })));
+  expect(container.textContent).toContain('QQ登录已过期');
+  await act(async () => root.render(createElement(SettingsModal)));
+  expect(container.textContent).toContain('登录态已失效');
+
+  await act(async () => {
+    useAuthStore.setState({
+      statuses: {
+        netease: { provider: 'netease', loggedIn: false },
+        qq: { provider: 'qq', loggedIn: true, offline: true, nickname: '企鹅用户' }
+      }
+    });
+  });
+  await act(async () => root.render(createElement(Sidebar, { onOpenSearch: vi.fn() })));
+  expect(container.textContent).toContain('QQ · 离线');
+  await act(async () => root.render(createElement(SettingsModal)));
+  expect(container.textContent).toContain('QQ · 离线');
+});

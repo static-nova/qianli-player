@@ -1,7 +1,6 @@
 import type { PlayMode, ProviderId, UnifiedTrack } from '@shared/types';
 
 export const MAX_CONSECUTIVE_FAILURES = 3;
-export const MAX_PERSISTED_QUEUE_LENGTH = 200;
 
 export type NextIndexReason = 'ended' | 'manual' | 'error';
 
@@ -192,31 +191,6 @@ export function computeNextIndex(
   }
   const base = currentIndex < 0 ? 0 : currentIndex;
   return (base + step + length) % length;
-}
-
-export function slicePersistedQueue(
-  queue: UnifiedTrack[],
-  currentIndex: number,
-  maxLength: number = MAX_PERSISTED_QUEUE_LENGTH
-): { queue: UnifiedTrack[]; currentIndex: number } {
-  if (queue.length <= maxLength) {
-    return {
-      queue,
-      currentIndex: currentIndex >= 0 && currentIndex < queue.length ? currentIndex : -1
-    };
-  }
-  if (currentIndex < 0 || currentIndex >= queue.length) {
-    return { queue: queue.slice(0, maxLength), currentIndex: -1 };
-  }
-  const half = Math.floor(maxLength / 2);
-  let start = Math.max(0, currentIndex - half);
-  if (start + maxLength > queue.length) {
-    start = Math.max(0, queue.length - maxLength);
-  }
-  return {
-    queue: queue.slice(start, start + maxLength),
-    currentIndex: currentIndex - start
-  };
 }
 
 export function recordPlaybackFailure(currentCount: number): {

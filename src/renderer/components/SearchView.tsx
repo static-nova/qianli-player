@@ -1,3 +1,5 @@
+import { getProvidersWithCapability, hasProviderCapability, PROVIDER_META } from '@shared/providers';
+import { ProviderTabs } from './ProviderTabs';
 import { useUiStore } from '@renderer/stores/ui-store';
 import {
   useCallback,
@@ -26,7 +28,7 @@ import {
 } from 'lucide-react';
 import type { SearchType, UnifiedTrack } from '@shared/types';
 import { detectShareTarget } from '@shared/share-url';
-import { useLibraryStore } from '@renderer/stores/library-store';
+import { canOpenDetail, supportsSearch, useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { openTrackContextMenu } from './TrackContextMenu';
 import { VirtualTrackList } from './VirtualTrackList';
@@ -45,6 +47,9 @@ interface SuggestEntry {
   targetType?: SearchType;
   albumId?: string;
 }
+
+const searchProviders = getProvidersWithCapability('search.track');
+const searchOptions = searchProviders.length > 1 ? ['all' as const, ...searchProviders] : searchProviders;
 
 const SEARCH_TABS: Array<{ key: SearchType; label: string }> = [
   { key: 'song', label: '单曲' },
@@ -160,6 +165,10 @@ export function SearchView({ focusSeq }: SearchViewProps) {
   const searchPlaylists = useLibraryStore((s) => s.searchPlaylists);
   const searchAlbums = useLibraryStore((s) => s.searchAlbums);
   const searchArtists = useLibraryStore((s) => s.searchArtists);
+  const searchFilter = useLibraryStore(s => s.searchFilter);
+  const setSearchFilter = useLibraryStore(s => s.setSearchFilter);
+  const failedProviders = useLibraryStore(s => s.searchFailedProviders);
+  const searchMeta = searchFilter === 'all' ? null : PROVIDER_META[searchFilter];
   const searchTotal = useLibraryStore((s) => s.searchTotal);
   const searchHasMore = useLibraryStore((s) => s.searchHasMore);
   const loadingMoreSearch = useLibraryStore((s) => s.loadingMoreSearch);
@@ -169,7 +178,6 @@ export function SearchView({ focusSeq }: SearchViewProps) {
   const searchSuggest = useLibraryStore((s) => s.searchSuggest);
   const searching = useLibraryStore((s) => s.searching);
   const resolvedShare = useLibraryStore((s) => s.resolvedShare);
-  const likedIds = useLibraryStore((s) => s.likedIds.netease);
 
   const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
   const setSearchKeyword = useLibraryStore((s) => s.setSearchKeyword);
@@ -203,14 +211,14 @@ export function SearchView({ focusSeq }: SearchViewProps) {
   }, []);
 
   const detectedShare = useMemo(() => detectShareTarget(searchKeyword), [searchKeyword]);
-  const likedIdSet = useMemo(() => new Set(likedIds), [likedIds]);
   const shareTrack = resolvedShare?.track ?? null;
   const sharePlaylist = resolvedShare?.playlist ?? null;
+  const shareMeta = PROVIDER_META[shareTrack?.provider ?? sharePlaylist?.provider ?? detectedShare?.provider ?? searchProviders[0]];
 
   // 进入搜索页时自动加载热搜榜
   useEffect(() => {
     void fetchHotSearches();
-  }, [fetchHotSearches]);
+  }, [fetchHotSearches, searchFilter]);
 
   const lastFocus = useRef<number | null>(null);
   useEffect(() => {
@@ -232,7 +240,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
       void fetchSearchSuggestions(trimmed);
     }, 200);
     return () => window.clearTimeout(timer);
-  }, [searchKeyword, inputFocused, detectedShare, fetchSearchSuggestions]);
+  }, [searchKeyword, searchFilter, inputFocused, detectedShare, fetchSearchSuggestions]);
 
   // 点击搜索框与浮层外部时关闭联想建议
   useEffect(() => {
@@ -330,13 +338,13 @@ export function SearchView({ focusSeq }: SearchViewProps) {
     (item: SuggestEntry) => {
       setSuggestOpen(false);
       setActiveSuggestIdx(-1);
-      if (item.category === 'album' && item.albumId) {
-        void openAlbum(item.albumId);
+      if (item.category === 'album' && item.albumId && searchFilter !== 'all' && canOpenDetail(searchFilter, 'album', item.albumId)) {
+        void openAlbum(item.albumId, searchFilter);
         return;
       }
       triggerKeywordSearch(item.query, item.targetType);
     },
-    [openAlbum, triggerKeywordSearch]
+    [openAlbum, triggerKeywordSearch, searchFilter]
   );
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -465,7 +473,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
     }
     return (
       <div className="py-5 text-center text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-        已显示全部结果
+        {searchFilter === 'all' ? '选择单个平台可查看更多结果' : '已显示全部结果'}
       </div>
     );
   };
@@ -482,11 +490,16 @@ export function SearchView({ focusSeq }: SearchViewProps) {
             >
               搜索
             </h1>
-            {!trimmedKeyword && !resolvedShare && (
-              <span className="text-[12px] hidden sm:inline" style={{ color: 'var(--text-muted)' }}>
-                支持歌曲、歌手、专辑、歌单与分享链接直达
-              </span>
-            )}
+            <ProviderTabs
+              label="搜索来源"
+              options={searchOptions}
+              selected={searchFilter}
+              onSelect={filter => {
+                setSuggestOpen(false);
+                if (scrollRef.current) scrollRef.current.scrollTop = 0;
+                void setSearchFilter(filter);
+              }}
+            />
           </div>
 
           {/* 一体化磨砂搜索栏 + 联想建议浮层 */}
@@ -623,6 +636,13 @@ export function SearchView({ focusSeq }: SearchViewProps) {
             )}
           </div>
 
+          {failedProviders.length > 0 && trimmedKeyword && !detectedShare && (
+            <p role="status" className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+              {failedProviders.map(id => PROVIDER_META[id].name).join('、')}暂时无法搜索
+              {searchResults.length > 0 && '，已显示其他平台的结果'}
+            </p>
+          )}
+
           {/* 分享链接实时识别横幅 */}
           {detectedShare && !resolvedShare && (
             <div
@@ -635,11 +655,11 @@ export function SearchView({ focusSeq }: SearchViewProps) {
               <div className="flex items-center gap-2.5 min-w-0">
                 <Link2
                   className="w-4 h-4 shrink-0"
-                  style={{ color: 'var(--badge-netease-text)' }}
+                  style={{ color: shareMeta.badgeText }}
                 />
                 <div className="min-w-0">
                   <div className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-                    检测到网易云音乐
+                    检测到{shareMeta.name}
                     {detectedShare.kind === 'playlist'
                       ? '歌单分享链接'
                       : detectedShare.kind === 'track'
@@ -710,11 +730,11 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                         <span
                           className="text-[10px] px-1.5 py-[1px] rounded-md font-medium"
                           style={{
-                            background: 'var(--badge-netease-bg)',
-                            color: 'var(--badge-netease-text)'
+                            background: shareMeta.badgeBg,
+                            color: shareMeta.badgeText
                           }}
                         >
-                          分享直达 · 网易云
+                          分享直达 · {shareMeta.name}
                         </span>
                       </div>
                       <div
@@ -777,11 +797,11 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                       <span
                         className="text-[10px] px-1.5 py-[1px] rounded-md font-medium"
                         style={{
-                          background: 'var(--badge-netease-bg)',
-                          color: 'var(--badge-netease-text)'
+                          background: shareMeta.badgeBg,
+                          color: shareMeta.badgeText
                         }}
                       >
-                        歌单直达 · 网易云
+                        歌单直达 · {shareMeta.name}
                       </span>
                       <div
                         className="text-[14px] font-semibold truncate mt-0.5"
@@ -824,7 +844,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                   border: '1px solid var(--divider)'
                 }}
               >
-                {SEARCH_TABS.map((tab) => {
+                {SEARCH_TABS.filter(tab => supportsSearch(searchFilter, tab.key)).map((tab) => {
                   const active = searchType === tab.key;
                   return (
                     <button
@@ -961,7 +981,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
               <section className="space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <Flame className="w-4 h-4" style={{ color: 'var(--badge-netease-text)' }} />
+                    <Flame className="w-4 h-4" style={{ color: (searchMeta?.badgeText ?? 'var(--am-accent-text)') }} />
                     <h2
                       className="text-[15px] font-bold tracking-[-0.01em]"
                       style={{ color: 'var(--text-primary)' }}
@@ -1009,7 +1029,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                               isTop ? 'font-bold' : 'font-medium'
                             }`}
                             style={{
-                              color: isTop ? 'var(--badge-netease-text)' : 'var(--text-muted)'
+                              color: isTop ? (searchMeta?.badgeText ?? 'var(--am-accent-text)') : 'var(--text-muted)'
                             }}
                           >
                             {rank}
@@ -1026,8 +1046,8 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                                 <span
                                   className="text-[9.5px] px-1.5 py-[1px] rounded-[5px] font-semibold shrink-0"
                                   style={{
-                                    background: 'var(--badge-netease-bg)',
-                                    color: 'var(--badge-netease-text)'
+                                    background: searchMeta?.badgeBg ?? 'var(--am-accent-soft)',
+                                    color: searchMeta?.badgeText ?? 'var(--am-accent-text)'
                                   }}
                                 >
                                   HOT
@@ -1062,10 +1082,10 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                       style={{ color: 'var(--text-secondary)' }}
                     />
                     <p className="text-[13.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-                      网易云曲库搜索 · 分享链接直达
+                      {searchMeta?.name ?? '多平台'}曲库搜索 · 分享链接直达
                     </p>
                     <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                      输入歌名、歌手或专辑回车搜索，或直接粘贴 music.163.com / 163cn.tv 分享链
+                      输入歌名、歌手或专辑回车搜索，或直接粘贴歌曲或歌单分享链接
                     </p>
                   </div>
                 )}
@@ -1085,7 +1105,6 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                 scrollContainerRef={scrollRef}
                 currentTrackUid={currentTrackUid}
                 isPlaying={isPlaying}
-                likedIdSet={likedIdSet}
                 onPlayTrack={handlePlayRow}
                 onEnqueueTrack={handleEnqueueRow}
                 onToggleLike={handleToggleLike}
@@ -1100,7 +1119,6 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                   scrollContainerRef={scrollRef}
                   currentTrackUid={currentTrackUid}
                   isPlaying={isPlaying}
-                  likedIdSet={likedIdSet}
                   onPlayTrack={handlePlayRow}
                   onEnqueueTrack={handleEnqueueRow}
                   onToggleLike={handleToggleLike}
@@ -1192,16 +1210,16 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                     const showImg = Boolean(album.coverUrl) && !brokenCovers[`al:${album.uid}`];
                     const year = formatYear(album.publishTime);
                     const albumId = album.id?.trim() ?? '';
-                    const handleOpenAlbumCard = () =>
-                      albumId && albumId !== '0'
-                        ? void openAlbum(albumId)
-                        : triggerKeywordSearch(album.name, 'song');
+                    const canOpen = canOpenDetail(album.provider, 'album', albumId);
+                    const handleOpenAlbumCard = () => {
+                      if (canOpen) void openAlbum(albumId, album.provider);
+                    };
                     return (
                       <div
                         key={album.uid}
-                        role="button"
-                        tabIndex={0}
-                        onClick={handleOpenAlbumCard}
+                        role={canOpen ? "button" : undefined}
+                        tabIndex={canOpen ? 0 : undefined}
+                        onClick={canOpen ? handleOpenAlbumCard : undefined}
                         onKeyDown={(e) => {
                           if (e.target !== e.currentTarget) return;
                           if (e.key === 'Enter' || e.key === ' ') {
@@ -1209,7 +1227,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                             handleOpenAlbumCard();
                           }
                         }}
-                        className="qianli-card-lift group cursor-pointer min-w-0 rounded-[10px]"
+                        className={canOpen ? "qianli-card-lift group cursor-pointer min-w-0 rounded-[10px]" : "min-w-0 rounded-[10px]"}
                       >
                         <div
                           className="am-artwork-ring relative aspect-square rounded-[10px] overflow-hidden mb-2 flex items-center justify-center"
@@ -1265,6 +1283,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
                 {searchArtists.map((artist) => {
                   const showImg = Boolean(artist.avatarUrl) && !brokenCovers[`ar:${artist.uid}`];
+                  const canOpen = canOpenDetail(artist.provider, 'artist', artist.id);
                   const metaParts: string[] = [];
                   if (artist.musicCount) metaParts.push(`单曲 ${artist.musicCount}`);
                   if (artist.albumCount) metaParts.push(`专辑 ${artist.albumCount}`);
@@ -1272,10 +1291,16 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                   return (
                     <div
                       key={artist.uid}
-                      onClick={() =>
-                        artist.id ? void openArtist(artist.id) : triggerKeywordSearch(artist.name, 'song')
-                      }
-                      className="qianli-card-lift group cursor-pointer min-w-0 flex flex-col items-center text-center p-3 rounded-2xl transition-colors acrylic-hover"
+                      role={canOpen ? 'button' : undefined}
+                      tabIndex={canOpen ? 0 : undefined}
+                      onClick={canOpen ? () => void openArtist(artist.id, artist.provider) : undefined}
+                      onKeyDown={e => {
+                        if (canOpen && (e.key === 'Enter' || e.key === ' ')) {
+                          e.preventDefault();
+                          void openArtist(artist.id, artist.provider);
+                        }
+                      }}
+                      className={`min-w-0 flex flex-col items-center text-center p-3 rounded-2xl transition-colors ${canOpen ? 'qianli-card-lift group cursor-pointer acrylic-hover' : ''}`}
                       style={{
                         background: 'var(--surface-1)',
                         border: '1px solid var(--divider)'

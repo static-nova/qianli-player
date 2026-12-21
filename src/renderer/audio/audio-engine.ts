@@ -109,6 +109,7 @@ export class AudioEngine {
   private hasActiveSource = false;
   private pendingResumeSec: number | null = null;
   private userPausedDuringRecovery = false;
+  private playIntentSeq = 0;
   private pendingLoadedMetadataCleanup: (() => void) | null = null;
   private lastPositionSyncAt = 0;
   private targetVolume = 1;
@@ -1017,6 +1018,12 @@ export class AudioEngine {
       const pausedBeforeRecovery = Boolean(el.paused);
 
       if (this.recoveryAttempts < MAX_RECOVERY_ATTEMPTS && this.callbacks) {
+        if (pausedBeforeRecovery || this.userPausedDuringRecovery) {
+          this.hasActiveSource = false;
+          this.pendingResumeSec = null;
+          this.setMediaSessionPlaybackState('paused');
+          return;
+        }
         this.recoveryAttempts += 1;
         const attempt = this.recoveryAttempts;
         const resumeSec = this.pendingResumeSec;
@@ -1032,28 +1039,36 @@ export class AudioEngine {
         } catch {
           freshUrl = null;
         }
-        // 切歌或清空后忽略旧曲目在途恢复结果
+        // 切歌、清空或恢复期间收到暂停/睡眠，放弃播放且不触发致命错误跳歌
         if (errSeq !== this.srcSeq || !this.hasActiveSource || el !== this.audio) return;
+        if (this.userPausedDuringRecovery || pausedBeforeRecovery) {
+          this.hasActiveSource = false;
+          this.pendingResumeSec = null;
+          this.setMediaSessionPlaybackState('paused');
+          return;
+        }
         if (freshUrl) {
           el.src = freshUrl;
           this.applyDeckPlaybackRate(el);
           this.applyStartPosition(el, resumeSec, errSeq);
-          if (!pausedBeforeRecovery && !this.userPausedDuringRecovery) {
-            try {
-              await el.play();
-            } catch {
-              if (errSeq === this.srcSeq && this.hasActiveSource && el === this.audio) {
-                this.setMediaSessionPlaybackState('paused');
-                this.callbacks?.onPlayingChange(false);
-              }
+          try {
+            await el.play();
+          } catch {
+            if (errSeq === this.srcSeq && this.hasActiveSource && el === this.audio) {
+              this.setMediaSessionPlaybackState('paused');
+              this.callbacks?.onPlayingChange(false);
             }
-          } else {
-            this.setMediaSessionPlaybackState('paused');
           }
           return;
         }
       }
       if (errSeq !== this.srcSeq || !this.hasActiveSource || el !== this.audio) return;
+      if (this.userPausedDuringRecovery || pausedBeforeRecovery) {
+        this.hasActiveSource = false;
+        this.pendingResumeSec = null;
+        this.setMediaSessionPlaybackState('paused');
+        return;
+      }
       this.pendingResumeSec = null;
       this.setMediaSessionPlaybackState('paused');
       this.callbacks?.onFatalError('音频流加载失败');
@@ -1280,6 +1295,7 @@ export class AudioEngine {
   ): Promise<void> {
     if (!this.audio) return;
     const mySeq = ++this.srcSeq;
+    const myIntent = ++this.playIntentSeq;
     this.recoveryAttempts = 0;
     this.pendingResumeSec = null;
     this.userPausedDuringRecovery = false;
@@ -1302,7 +1318,15 @@ export class AudioEngine {
 
     if (options?.autoPlay !== false) {
       await this.ensureAudioContextRunning();
-      if (mySeq !== this.srcSeq || !this.hasActiveSource || !this.audio) return;
+      if (
+        mySeq !== this.srcSeq ||
+        !this.hasActiveSource ||
+        !this.audio ||
+        myIntent !== this.playIntentSeq ||
+        this.userPausedDuringRecovery
+      ) {
+        return;
+      }
 
       const useFadeIn = this.fadeEnabled && this.targetVolume > 0.01;
       this.setDeckNeutral(this.audio, useFadeIn ? 0 : 1);
@@ -1311,6 +1335,11 @@ export class AudioEngine {
       } catch (err) {
         this.cancelFade(true);
         throw err;
+      }
+      if (myIntent !== this.playIntentSeq || this.userPausedDuringRecovery) {
+        this.cancelFade(true);
+        this.audio?.pause();
+        return;
       }
       if (useFadeIn && mySeq === this.srcSeq && this.hasActiveSource) {
         this.startVolumeRamp(0, 1, 260);
@@ -1360,6 +1389,7 @@ export class AudioEngine {
     const outgoing = this.outgoingAudio;
     const incoming = this.audio;
     const mySeq = ++this.srcSeq;
+    const myIntent = ++this.playIntentSeq;
     this.recoveryAttempts = 0;
     this.pendingResumeSec = null;
     this.userPausedDuringRecovery = false;
@@ -1394,7 +1424,13 @@ export class AudioEngine {
     }
 
     await this.ensureAudioContextRunning();
-    if (mySeq !== this.srcSeq || !this.hasActiveSource || incoming !== this.audio) {
+    if (
+      mySeq !== this.srcSeq ||
+      !this.hasActiveSource ||
+      incoming !== this.audio ||
+      myIntent !== this.playIntentSeq ||
+      this.userPausedDuringRecovery
+    ) {
       return;
     }
 
@@ -1408,10 +1444,26 @@ export class AudioEngine {
       throw err;
     }
 
+    if (myIntent !== this.playIntentSeq || this.userPausedDuringRecovery) {
+      incoming.pause();
+      this.stopAndRecycleOutgoing();
+      this.setDeckNeutral(incoming, 1);
+      return;
+    }
+
     // 真实 DOM 环境下短暂等待新音轨解码首帧就绪后再启动过渡时钟，避免缓冲吃掉交叉窗口
     await this.waitForIncomingReady(incoming, mySeq);
 
-    if (mySeq !== this.srcSeq || !this.hasActiveSource || incoming !== this.audio) {
+    if (
+      mySeq !== this.srcSeq ||
+      !this.hasActiveSource ||
+      incoming !== this.audio ||
+      myIntent !== this.playIntentSeq ||
+      this.userPausedDuringRecovery
+    ) {
+      if (myIntent !== this.playIntentSeq || this.userPausedDuringRecovery) {
+        incoming.pause();
+      }
       return;
     }
 
@@ -1581,6 +1633,7 @@ export class AudioEngine {
   }
 
   pause(immediate = false): void {
+    this.playIntentSeq++;
     this.userPausedDuringRecovery = true;
     this.stopTailMonitor();
     this.stopLoudnessMonitor(true);

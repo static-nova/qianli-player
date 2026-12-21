@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, type MouseEvent } from 'react';
+import { useCallback, useEffect, useRef, type MouseEvent } from 'react';
 import { Cloud, Loader2, RefreshCw } from 'lucide-react';
 import { PlayIcon, ShuffleIcon } from './PlaybackIcons';
 import type { UnifiedTrack } from '@shared/types';
@@ -33,10 +33,9 @@ export function CloudView() {
 
   const cloudTracks = useLibraryStore((s) => s.cloudTracks);
   const cloudMeta = useLibraryStore((s) => s.cloudMeta);
-  const accountEpoch = useLibraryStore((s) => s.accountEpoch);
+  const accountEpoch = useLibraryStore((s) => s.providerEpochs.netease);
   const loadingCloud = useLibraryStore((s) => s.loadingCloud);
   const loadingMoreCloud = useLibraryStore((s) => s.loadingMoreCloud);
-  const likedIds = useLibraryStore((s) => s.likedIds.netease);
   const fetchUserCloud = useLibraryStore((s) => s.fetchUserCloud);
   const loadMoreCloudTracks = useLibraryStore((s) => s.loadMoreCloudTracks);
   const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
@@ -51,7 +50,6 @@ export function CloudView() {
   const openAuthModal = useUiStore((s) => s.openAuthModal);
   const showToast = useUiStore((s) => s.showToast);
 
-  const likedIdSet = useMemo(() => new Set(likedIds), [likedIds]);
 
   useEffect(() => {
     const library = useLibraryStore.getState();
@@ -143,7 +141,7 @@ export function CloudView() {
     }
     if (before.cloudMeta.hasMore) await before.loadAllCloudTracks();
     const latest = useLibraryStore.getState();
-    if (!current() || latest.accountEpoch !== before.accountEpoch) return;
+    if (!current() || latest.providerEpochs.netease !== before.providerEpochs.netease) return;
     if (latest.cloudMeta.hasMore) {
       showToast('云盘尚未加载完整，请稍后重试');
       return;
@@ -270,7 +268,6 @@ export function CloudView() {
                 scrollContainerRef={scrollRef}
                 currentTrackUid={currentTrackUid}
                 isPlaying={isPlaying}
-                likedIdSet={likedIdSet}
                 onPlayTrack={handlePlayRow}
                 onEnqueueTrack={handleEnqueueRow}
                 onToggleLike={handleToggleLike}

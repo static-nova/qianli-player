@@ -75,6 +75,20 @@ describe('sanitizeLogText', () => {
     expect(sanitized).toContain('/stream/[REDACTED]');
     expect(sanitized).toContain('/cover/[REDACTED]');
   });
+
+  it('redacts QQ Music credentials and tokens in query/cookie/JSON logs', () => {
+    const raw = [
+      'qm_keyst=qq_key_secret; qqmusic_key=qq_music_secret; p_skey=pskey_secret; qrsig=qrsig_secret; ptsigx=ptsigx_secret; vkey=vkey_secret',
+      '{"musickey":"mk_secret","authst":"auth_secret","refresh_token":"rt_secret","access_token":"at_secret","refresh_key":"rk_secret"}'
+    ].join('\n');
+    const sanitized = sanitizeLogText(raw);
+    for (const secret of ['qq_key_secret', 'qq_music_secret', 'pskey_secret', 'qrsig_secret', 'ptsigx_secret', 'vkey_secret', 'mk_secret', 'auth_secret', 'rt_secret', 'at_secret', 'rk_secret']) {
+      expect(sanitized).not.toContain(secret);
+    }
+    expect(sanitized).toContain('qm_keyst=***');
+    expect(sanitized).toContain('"musickey":"[REDACTED]"');
+    expect(sanitized).toContain('"refresh_token":"[REDACTED]"');
+  });
 });
 
 describe('AppLogger', () => {
@@ -297,5 +311,61 @@ describe('AppUpdater', () => {
       { percent: 100, transferredBytes: 10000, totalBytes: 10000, bytesPerSecond: 2048 }
     ]);
     expect(fakeAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+  });
+
+  it('Item 26: coalesces concurrent downloadAndInstall calls so check, download, and quitAndInstall run at most once', async () => {
+    const fakeEmitter = new EventEmitter();
+    let resolveCheck!: (v: { isUpdateAvailable: boolean; updateInfo: { version: string } }) => void;
+    const fakeAutoUpdater: AutoUpdaterLike = Object.assign(fakeEmitter, {
+      autoDownload: true,
+      checkForUpdates: vi.fn(
+        () =>
+          new Promise<{ isUpdateAvailable: boolean; updateInfo: { version: string } }>((r) => {
+            resolveCheck = r;
+          })
+      ),
+      downloadUpdate: vi.fn(async () => ['C:\\temp\\qianli-setup.exe']),
+      quitAndInstall: vi.fn()
+    });
+    const updater = new AppUpdater({
+      isPackaged: true,
+      currentVersion: '0.1.0',
+      hasUpdateConfig: () => true,
+      loadAutoUpdater: async () => fakeAutoUpdater
+    });
+
+    const p1 = updater.downloadAndInstall();
+    const p2 = updater.downloadAndInstall();
+    await vi.waitFor(() => expect(fakeAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(1));
+    resolveCheck({ isUpdateAvailable: true, updateInfo: { version: '0.2.0' } });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toBe(true);
+    expect(r2).toBe(true);
+    expect(fakeAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(fakeAutoUpdater.downloadUpdate).toHaveBeenCalledTimes(1);
+    expect(fakeAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+
+    // 失败或无可用版本释放锁后允许再次发起操作
+    const retryCheck = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce({ isUpdateAvailable: false, updateInfo: { version: '0.1.0' } })
+      .mockResolvedValueOnce({ isUpdateAvailable: true, updateInfo: { version: '0.3.0' } });
+    const retryUpdater = new AppUpdater({
+      isPackaged: true,
+      currentVersion: '0.1.0',
+      hasUpdateConfig: () => true,
+      loadAutoUpdater: async () =>
+        Object.assign(new EventEmitter(), {
+          autoDownload: true,
+          checkForUpdates: retryCheck,
+          downloadUpdate: vi.fn(async () => ['C:\\temp\\qianli-setup.exe']),
+          quitAndInstall: vi.fn()
+        })
+    });
+    expect(await retryUpdater.downloadAndInstall()).toBe(false);
+    expect(await retryUpdater.downloadAndInstall()).toBe(false);
+    expect(await retryUpdater.downloadAndInstall()).toBe(true);
+    expect(retryCheck).toHaveBeenCalledTimes(3);
   });
 });

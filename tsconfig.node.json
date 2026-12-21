@@ -17,22 +17,11 @@
   },
   "include": [
     "electron.vite.config.ts",
-    "vitest.config.ts",
+    "vitest.config.mts",
     "src/main/**/*",
     "src/preload/**/*",
     "src/shared/**/*",
-    "tests/**/*"
-  ],
-  "exclude": [
-    "tests/navigation.test.ts",
-    "tests/desktop-lyrics-ui.test.ts",
-    "tests/player-store.test.ts",
-    "tests/library-store.test.ts",
-    "tests/playlist-order.test.ts",
-    "tests/click-feedback.test.ts",
-    "tests/clipboard.test.ts",
-    "tests/smart-transition.test.ts",
-    "tests/keyboard-shortcuts.test.ts",
-    "tests/album-navigation.test.ts"
+    "tests/main/**/*",
+    "tests/shared/**/*"
   ]
 }

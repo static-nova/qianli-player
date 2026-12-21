@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import { QueueShelf } from './QueueShelf';
 import { GripVertical, Music2, Play, Trash2, X } from 'lucide-react';
-import type { ProviderId, UnifiedTrack } from '@shared/types';
+import { PROVIDER_META } from '@shared/providers';
+import type { UnifiedTrack } from '@shared/types';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useActiveQueue } from '@renderer/stores/use-active-queue';
 import { useUiStore } from '@renderer/stores/ui-store';
@@ -13,21 +14,7 @@ const QUEUE_ROW_PITCH = 56; // 54px 行高 + 2px 间距
 const QUEUE_OVERSCAN = 8;
 const QUEUE_VIRTUALIZE_THRESHOLD = 40;
 
-const PROVIDER_META: Record<
-  ProviderId,
-  { name: string; badgeBg: string; badgeText: string }
-> = {
-  netease: {
-    name: '网易云音乐',
-    badgeBg: 'var(--badge-netease-bg)',
-    badgeText: 'var(--badge-netease-text)'
-  },
-  local: {
-    name: '本地音乐',
-    badgeBg: 'var(--badge-local-bg)',
-    badgeText: 'var(--badge-local-text)'
-  }
-};
+
 
 function formatDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return '--:--';
@@ -49,6 +36,8 @@ export function QueueDrawer() {
 
   const { activeProvider, items, currentTrack, currentIndex } = useActiveQueue();
   const currentTrackUid = currentTrack?.uid ?? null;
+  const hasMixedOnlineProviders =
+    new Set(items.filter((item) => item.track.provider !== 'local').map((item) => item.track.provider)).size > 1;
 
   const { rendered, stateAttr } = usePresence(queueOpen, CLOSE_DURATION_MS);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -389,6 +378,17 @@ export function QueueDrawer() {
                 }}
               >
                 本地
+              </span>
+            )}
+            {track.provider !== 'local' && hasMixedOnlineProviders && (
+              <span
+                className="text-[9.5px] px-1 py-[1px] rounded font-medium shrink-0"
+                style={{
+                  background: PROVIDER_META[track.provider].badgeBg,
+                  color: PROVIDER_META[track.provider].badgeText
+                }}
+              >
+                {PROVIDER_META[track.provider].shortName}
               </span>
             )}
             {track.isPreviewOnly && (

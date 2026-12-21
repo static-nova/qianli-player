@@ -1,6 +1,8 @@
+import { ONLINE_PROVIDERS, hasProviderCapability, isOnlineProviderId } from '@shared/providers';
 import { NavigationPage } from '@renderer/components/NavigationPage';
 import { closeOverlay, installNavigation } from '@renderer/utils/navigation';
 import { useCallback, useEffect, useState } from 'react';
+import { DISPLAY_TEXT_LIMITS, truncateDisplayText } from '@shared/display-text';
 import { findActiveLyricIndex } from '@shared/lyrics';
 import type { DesktopLyricsPayload } from '@shared/types';
 import { AlbumView } from '@renderer/components/AlbumView';
@@ -52,7 +54,7 @@ export function App() {
   );
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const isCurrentLiked = useLibraryStore((s) =>
-    currentTrack && currentTrack.provider === 'netease'
+    currentTrack && isOnlineProviderId(currentTrack.provider)
       ? (s.likedIds[currentTrack.provider] ?? []).includes(currentTrack.id)
       : false
   );
@@ -88,9 +90,10 @@ export function App() {
         const { statuses } = useAuthStore.getState();
         const { fetchPlaylists, fetchLikedIds, fetchHomeDiscover } = useLibraryStore.getState();
         void fetchHomeDiscover(true);
-        if (statuses.netease.loggedIn && !statuses.netease.expired) {
-          void fetchPlaylists('netease');
-          void fetchLikedIds('netease');
+        for (const provider of ONLINE_PROVIDERS) {
+          if (!statuses[provider]?.loggedIn || statuses[provider].expired) continue;
+          if (hasProviderCapability(provider, 'library.userPlaylists')) void fetchPlaylists(provider);
+          if (hasProviderCapability(provider, 'library.likedList')) void fetchLikedIds(provider);
         }
       } catch {
         // 忽略启动阶段非致命异常，确保首屏仍可交互
@@ -111,9 +114,10 @@ export function App() {
           await useAuthStore.getState().refreshAll();
           const { statuses } = useAuthStore.getState();
           const { fetchPlaylists, fetchLikedIds, fetchHomeDiscover } = useLibraryStore.getState();
-          if (statuses.netease.loggedIn && !statuses.netease.expired) {
-            void fetchPlaylists('netease');
-            void fetchLikedIds('netease');
+          for (const provider of ONLINE_PROVIDERS) {
+            if (!statuses[provider]?.loggedIn || statuses[provider].expired) continue;
+            if (hasProviderCapability(provider, 'library.userPlaylists')) void fetchPlaylists(provider);
+            if (hasProviderCapability(provider, 'library.likedList')) void fetchLikedIds(provider);
           }
           void fetchHomeDiscover(true);
         } catch {
@@ -134,14 +138,22 @@ export function App() {
     };
   }, []);
 
-  // 只为系统提示及原生备用菜单同步所需字段。
+  // 只为系统提示及原生备用菜单同步所需字段，截断展示副本避免整条更新被丢弃。
   const title = currentTrack?.title.trim();
   const artist = currentTrack?.artists.join(' / ') ?? '';
   useEffect(() => {
-    window.qianliAPI.updateTrayPlaybackState?.(title
-      ? { title, artist, isPlaying, isLiked: isCurrentLiked }
-      : null);
-  }, [title, artist, isPlaying, isCurrentLiked]);
+    window.qianliAPI.updateTrayPlaybackState?.(
+      title
+        ? {
+            title: truncateDisplayText(title, DISPLAY_TEXT_LIMITS.trayTitle),
+            artist: truncateDisplayText(artist, DISPLAY_TEXT_LIMITS.trayArtist),
+            isPlaying,
+            isLiked: isCurrentLiked,
+            canLike: !!currentTrack && hasProviderCapability(currentTrack.provider, 'library.toggleLike')
+          }
+        : null
+    );
+  }, [title, artist, isPlaying, isCurrentLiked, currentTrack]);
 
   useEffect(() => {
     const offMedia = window.qianliAPI.onMediaAction((action) => {
@@ -153,7 +165,7 @@ export function App() {
         void player.prevTrack();
       } else if (action === 'toggle-like') {
         const current = player.currentIndex >= 0 ? player.queue[player.currentIndex] : null;
-        if (current && current.provider === 'netease') {
+        if (current && hasProviderCapability(current.provider, 'library.toggleLike')) {
           void useLibraryStore.getState().toggleLikeTrack(current);
         }
       }
@@ -165,17 +177,21 @@ export function App() {
 
     const offAuth = window.qianliAPI.onAuthUpdated((status) => {
       const auth = useAuthStore.getState();
+      if (!auth.canAcceptStatus(status)) return;
       if (status.expired && auth.statuses[status.provider].expired) return;
-      auth.updateStatus(status);
       const library = useLibraryStore.getState();
       if (status.loggedIn && !status.expired) {
         library.clearPrivateLibrary(status.provider);
-        void library.fetchPlaylists(status.provider);
-        void library.fetchLikedIds(status.provider);
+        auth.updateStatus(status);
+        if (hasProviderCapability(status.provider, 'library.userPlaylists')) void library.fetchPlaylists(status.provider);
+        if (hasProviderCapability(status.provider, 'library.likedList')) void library.fetchLikedIds(status.provider);
       } else if (!status.loggedIn && !status.offline && !status.expired) {
         library.clearPrivateLibrary(status.provider);
+        auth.updateStatus(status);
+      } else {
+        auth.updateStatus(status);
       }
-      if (status.provider === 'netease') {
+      if (hasProviderCapability(status.provider, 'discover.home')) {
         void library.fetchHomeDiscover(true);
       }
     });
@@ -273,15 +289,38 @@ export function App() {
       const nextLineObj = lineIdx >= 0 ? player.lyrics[lineIdx + 1] : player.lyrics[0];
 
       const payload: DesktopLyricsPayload = {
-        trackTitle: track?.title ?? '',
-        artist: track ? track.artists.join(' / ') : '',
+        trackTitle: truncateDisplayText(track?.title ?? '', DISPLAY_TEXT_LIMITS.desktopLyricsTitle),
+        artist: truncateDisplayText(
+          track ? track.artists.join(' / ') : '',
+          DISPLAY_TEXT_LIMITS.desktopLyricsArtist
+        ),
         isPlaying: player.isPlaying,
-        currentLine: activeLine?.text ?? '',
-        nextLine: nextLineObj?.text ?? '',
+        currentLine: truncateDisplayText(
+          activeLine?.text ?? '',
+          DISPLAY_TEXT_LIMITS.desktopLyricsLine
+        ),
+        nextLine: truncateDisplayText(
+          nextLineObj?.text ?? '',
+          DISPLAY_TEXT_LIMITS.desktopLyricsLine
+        ),
         ...(ui.settings.lyricShowTranslation && activeLine?.translation
-          ? { translation: activeLine.translation }
+          ? {
+              translation: truncateDisplayText(
+                activeLine.translation,
+                DISPLAY_TEXT_LIMITS.desktopLyricsLine
+              )
+            }
           : {}),
-        ...(activeLine?.words && activeLine.words.length > 0 ? { words: activeLine.words } : {}),
+        ...(activeLine?.words && activeLine.words.length > 0
+          ? {
+              words: activeLine.words
+                .slice(0, DISPLAY_TEXT_LIMITS.desktopLyricsMaxWords)
+                .map((w) => ({
+                  ...w,
+                  text: truncateDisplayText(w.text, DISPLAY_TEXT_LIMITS.desktopLyricsWordText)
+                }))
+            }
+          : {}),
         ...(activeLine ? { lineStartMs: activeLine.timeMs } : {}),
         ...(activeLine?.endMs !== undefined ? { lineEndMs: activeLine.endMs } : {}),
         playbackRate: ui.settings.playbackRate,

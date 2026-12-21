@@ -1,7 +1,8 @@
+import { hasProviderCapability, ONLINE_PROVIDERS, PROVIDER_META } from '@shared/providers';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Loader2, Lock, Pencil, Plus, Trash2, X } from 'lucide-react';
-import type { UnifiedPlaylist } from '@shared/types';
+import type { OnlineProviderId, UnifiedPlaylist } from '@shared/types';
 import { useLibraryStore } from '@renderer/stores/library-store';
 import { usePresence } from '@renderer/utils/use-presence';
 
@@ -9,6 +10,7 @@ export type PlaylistEditorMode = 'create' | 'rename' | 'delete';
 
 export interface PlaylistEditorModalProps {
   open: boolean;
+  provider?: OnlineProviderId;
   mode: PlaylistEditorMode;
   playlist?: UnifiedPlaylist | null;
   onClose: () => void;
@@ -22,6 +24,7 @@ export function PlaylistEditorModal({
   open,
   mode,
   playlist = null,
+  provider = ONLINE_PROVIDERS[0],
   onClose,
   onSuccess
 }: PlaylistEditorModalProps) {
@@ -59,7 +62,7 @@ export function PlaylistEditorModal({
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [open, mode, playlist?.id, playlist?.name]);
+  }, [open, mode, playlist?.uid, playlist?.name, provider]);
 
   // 捕获阶段拦截 Escape 阻止冒泡至 App 全局播控/浮层关闭快捷键
   useEffect(() => {
@@ -77,7 +80,8 @@ export function PlaylistEditorModal({
     return () => document.removeEventListener('keydown', onKeyDown, true);
   }, [open, submitting, onClose]);
 
-  if (!rendered) return null;
+  const target = mode === 'create' ? provider : (playlist?.provider ?? provider);
+  if (!rendered || !hasProviderCapability(target, 'library.playlistCrud')) return null;
 
   const isLikedProtected = (mode === 'rename' || mode === 'delete') && Boolean(playlist?.isLiked);
   const trimmedName = name.trim();
@@ -94,19 +98,19 @@ export function PlaylistEditorModal({
     setSubmitting(true);
     try {
       if (mode === 'create') {
-        const created = await createPlaylist(trimmedName, privacy);
+        const created = await createPlaylist(trimmedName, privacy, target);
         if (created) {
           onSuccess?.(created);
           onClose();
         }
       } else if (mode === 'rename' && playlist) {
-        const ok = await renamePlaylist(playlist.id, trimmedName);
+        const ok = await renamePlaylist(playlist.id, trimmedName, target);
         if (ok) {
           onSuccess?.();
           onClose();
         }
       } else if (mode === 'delete' && playlist) {
-        const ok = await deletePlaylist(playlist.id);
+        const ok = await deletePlaylist(playlist.id, target);
         if (ok) {
           onSuccess?.();
           onClose();
@@ -210,7 +214,7 @@ export function PlaylistEditorModal({
                 确定要删除歌单「{playlist?.name ?? ''}」吗？
               </p>
               <p className="text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                此操作将同步删除网易云音乐中的该歌单，且删除后无法恢复。
+                此操作将同步删除{PROVIDER_META[target].name}中的该歌单，且删除后无法恢复。
               </p>
             </div>
           ) : (

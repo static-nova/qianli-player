@@ -1,4 +1,6 @@
+import { isOnlineProviderId, isProviderId, PROVIDER_DESCRIPTORS, type ProviderDescriptor } from '@shared/providers';
 import { sanitizePlaybackRate } from '@shared/audio-eq';
+import { DISPLAY_TEXT_LIMITS, truncateDisplayText } from '@shared/display-text';
 import { restoredLocalCoverUrl } from '@shared/local-cover';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -23,6 +25,7 @@ import type {
   DesktopLyricsResizeEdge,
   LyricWord,
   OnlineProviderId,
+  PersistedPlayerMetaState,
   PersistedPlayerState,
   ProviderId,
   SearchType,
@@ -31,11 +34,16 @@ import type {
   ThemePreference
 } from '@shared/types';
 import type { LocalLibrary } from '@main/local/local-library';
-import { ProviderError } from '@main/providers/provider.interface';
-import type { ProviderRegistry } from '@main/providers/registry';
+import { ProviderError, type RawStreamResult } from '@main/providers/provider.interface';
+import { DEFAULT_PROVIDER, type ProviderRegistry } from '@main/providers/registry';
 import type { AudioDiskCache } from '@main/proxy/audio-cache';
 import type { AudioProxyServer } from '@main/proxy/audio-proxy';
-import { sanitizePersistedState, type StateStore } from '@main/storage/state-store';
+import {
+  sanitizePersistedMetaState,
+  sanitizePersistedState,
+  sanitizePersistedStateDetailed,
+  type StateStore
+} from '@main/storage/state-store';
 import type { AppLogger } from '@main/system/logger';
 import type { AppUpdater } from '@main/system/updater';
 import {
@@ -47,28 +55,51 @@ import {
 } from '@main/window/main-window';
 
 import { isWindowMaterial, MAX_PLAYER_STATE_BYTES as MAX_STATE_BYTES } from '@shared/types';
-const NUMERIC_ID_RE = /^\d{1,24}$/;
+const NUMERIC_ID_RE = PROVIDER_DESCRIPTORS.netease.idPatterns.track;
 const LOCAL_TRACK_ID_RE = /^[a-f0-9]{16,64}$/;
+
+export interface IpcSenderFrameLike {
+  url?: string;
+  parent?: unknown;
+  top?: unknown;
+  isMainFrame?: boolean;
+}
 
 export interface IpcSenderEventLike {
   sender: unknown;
-  senderFrame?: { url?: string } | null;
+  senderFrame?: IpcSenderFrameLike | null;
 }
 
-/** 校验 IPC 请求必须来自允许的窗口列表之一且来源帧属于本应用受信任源。 */
+/** 校验 IPC 请求必须来自允许的窗口列表之一、为主帧且来源帧属于本应用受信任源。 */
 export function assertAuthorizedWindowSender(
   event: IpcSenderEventLike,
   getAllowedWindows: Array<() => BrowserWindow | null>,
   allowedUrlCheck: (url: string) => boolean = isAllowedAppNavigation
 ): void {
-  const matched = getAllowedWindows.some((getWin) => {
-    const win = getWin();
-    return Boolean(win && !win.isDestroyed() && event.sender === win.webContents);
-  });
-  if (!matched) {
+  const matchedWin = getAllowedWindows
+    .map((getWin) => getWin())
+    .find((win) => Boolean(win && !win.isDestroyed() && event.sender === win.webContents));
+  if (!matchedWin) {
     throw new ProviderError('UNKNOWN_ERROR', '未授权的 IPC 调用来源');
   }
-  const frameUrl = event.senderFrame?.url ?? '';
+  const frame = event.senderFrame;
+  if (!frame) {
+    throw new ProviderError('UNKNOWN_ERROR', '非法的 IPC 来源帧');
+  }
+  const wcWithMainFrame = matchedWin.webContents as unknown as { mainFrame?: unknown };
+  if (wcWithMainFrame && 'mainFrame' in wcWithMainFrame && wcWithMainFrame.mainFrame != null) {
+    if (frame !== wcWithMainFrame.mainFrame) {
+      throw new ProviderError('UNKNOWN_ERROR', '非法的 IPC 来源帧');
+    }
+  }
+  if (
+    frame.isMainFrame === false ||
+    (frame.parent !== undefined && frame.parent !== null) ||
+    (frame.top !== undefined && frame.top !== frame)
+  ) {
+    throw new ProviderError('UNKNOWN_ERROR', '非法的 IPC 来源帧');
+  }
+  const frameUrl = frame.url ?? '';
   if (!frameUrl || !allowedUrlCheck(frameUrl)) {
     throw new ProviderError('UNKNOWN_ERROR', '非法的 IPC 来源帧');
   }
@@ -84,12 +115,29 @@ export function assertAuthorizedSender(
 }
 
 export function assertOnlineProviderId(value: unknown): OnlineProviderId {
-  if (value === 'netease') return value;
+  if (isOnlineProviderId(value)) return value;
   throw new ProviderError('UNKNOWN_ERROR', '不支持的在线音乐平台');
 }
 
+function providerArgs(provider: unknown): [] | [OnlineProviderId] {
+  return provider === undefined ? [] : [assertOnlineProviderId(provider)];
+}
+
+export function assertProviderEntityId(
+  provider: OnlineProviderId,
+  kind: keyof ProviderDescriptor['idPatterns'],
+  value: unknown,
+  fieldName: string
+): string {
+  const id = assertNonEmptyString(value, fieldName, 64);
+  if (!PROVIDER_DESCRIPTORS[assertOnlineProviderId(provider)].idPatterns[kind].test(id)) {
+    throw new ProviderError('UNKNOWN_ERROR', `${fieldName} 必须为有效的平台 ID`, provider);
+  }
+  return id;
+}
+
 export function assertProviderId(value: unknown): ProviderId {
-  if (value === 'netease' || value === 'local') return value;
+  if (isProviderId(value)) return value;
   throw new ProviderError('UNKNOWN_ERROR', '不支持的音乐平台');
 }
 
@@ -105,7 +153,7 @@ export function assertLocalTrackId(value: unknown, fieldName: string): string {
 }
 
 export function assertSearchScope(value: unknown): OnlineProviderId | 'all' {
-  if (value === 'netease' || value === 'all') return value;
+  if (isOnlineProviderId(value) || value === 'all') return value;
   throw new ProviderError('UNKNOWN_ERROR', '不支持的搜索范围');
 }
 
@@ -208,25 +256,122 @@ export function assertSystemSettingsPayload(value: unknown): SystemSettingsPaylo
   };
 }
 
-function applyLoginItemSettings(launchAtLogin: boolean, startMinimizedToTray: boolean): void {
-  if (typeof app.setLoginItemSettings !== 'function') return;
+export interface ResolvedLoginItemTarget {
+  ok: true;
+  path: string;
+  args: string[];
+  mode: 'dev' | 'installed' | 'portable';
+}
+
+export interface UnresolvedLoginItemTarget {
+  ok: false;
+  error: string;
+  mode: 'portable';
+}
+
+/** 统一解析开发态、NSIS 安装版与便携版（校验 PORTABLE_EXECUTABLE_FILE）的登录自启目标路径与参数。 */
+export function resolveLoginItemTarget(
+  startMinimizedToTray: boolean,
+  env: NodeJS.ProcessEnv = process.env
+): ResolvedLoginItemTarget | UnresolvedLoginItemTarget {
   const hiddenArgs = startMinimizedToTray ? ['--hidden'] : [];
-  try {
-    if (app.isPackaged) {
-      app.setLoginItemSettings({
-        openAtLogin: launchAtLogin,
-        args: hiddenArgs
-      });
-    } else {
-      app.setLoginItemSettings({
-        openAtLogin: launchAtLogin,
-        path: process.execPath,
-        args: [path.resolve(app.getAppPath()), ...hiddenArgs]
-      });
+  if (!app.isPackaged) {
+    return {
+      ok: true,
+      path: process.execPath,
+      args: [path.resolve(app.getAppPath()), ...hiddenArgs],
+      mode: 'dev'
+    };
+  }
+  const hasPortableEnv = Boolean(env.PORTABLE_EXECUTABLE_FILE?.trim() || env.PORTABLE_EXECUTABLE_DIR?.trim());
+  if (hasPortableEnv) {
+    const portableExe = env.PORTABLE_EXECUTABLE_FILE?.trim() ?? '';
+    const isValidExt = process.platform === 'win32' ? /\.exe$/i.test(portableExe) : true;
+    let existsFile = false;
+    if (portableExe && path.isAbsolute(portableExe) && isValidExt) {
+      try {
+        existsFile = fs.existsSync(portableExe) && fs.statSync(portableExe).isFile();
+      } catch {
+        existsFile = false;
+      }
     }
+    if (!existsFile) {
+      return {
+        ok: false,
+        mode: 'portable',
+        error: '便携版未找到有效的外层启动程序路径，无法设置开机自启动'
+      };
+    }
+    return {
+      ok: true,
+      path: portableExe,
+      args: hiddenArgs,
+      mode: 'portable'
+    };
+  }
+  return {
+    ok: true,
+    path: process.execPath,
+    args: hiddenArgs,
+    mode: 'installed'
+  };
+}
+
+function applyLoginItemSettings(
+  launchAtLogin: boolean,
+  startMinimizedToTray: boolean,
+  env: NodeJS.ProcessEnv = process.env
+): { launchAtLogin: boolean; launchAtLoginError?: string } {
+  const target = resolveLoginItemTarget(startMinimizedToTray, env);
+  if (!target.ok) {
+    if (!launchAtLogin) return { launchAtLogin: false };
+    return { launchAtLogin: false, launchAtLoginError: target.error };
+  }
+  if (typeof app.setLoginItemSettings !== 'function') {
+    return launchAtLogin
+      ? { launchAtLogin: false, launchAtLoginError: '当前运行环境不支持开机自启动设置' }
+      : { launchAtLogin: false };
+  }
+
+  let writeError: string | undefined;
+  try {
+    app.setLoginItemSettings({
+      openAtLogin: launchAtLogin,
+      path: target.path,
+      args: target.args
+    });
   } catch (err) {
     console.warn('[qianli] Failed to update login item settings:', err);
+    writeError = (err as Error)?.message || '系统拒绝修改开机自启动项';
   }
+
+  if (typeof app.getLoginItemSettings === 'function') {
+    try {
+      const actual = Boolean(
+        app.getLoginItemSettings({ path: target.path, args: target.args })?.openAtLogin
+      );
+      if (writeError || actual !== launchAtLogin) {
+        return {
+          launchAtLogin: actual,
+          launchAtLoginError: writeError ?? (launchAtLogin ? '未能登记开机自启动项，请检查系统权限或安全软件拦截' : '未能取消开机自启动项')
+        };
+      }
+      return { launchAtLogin: actual };
+    } catch (err) {
+      if (writeError) {
+        return { launchAtLogin: false, launchAtLoginError: writeError };
+      }
+      return {
+        launchAtLogin: false,
+        launchAtLoginError: (err as Error)?.message || '无法确认开机自启动状态'
+      };
+    }
+  }
+
+  if (writeError) {
+    return { launchAtLogin: false, launchAtLoginError: writeError };
+  }
+  return { launchAtLogin };
 }
 
 export function assertOptionalAudioQuality(value: unknown): AudioQuality | undefined {
@@ -236,6 +381,18 @@ export function assertOptionalAudioQuality(value: unknown): AudioQuality | undef
     throw new ProviderError('UNKNOWN_ERROR', '不支持的音质参数');
   }
   return parsed;
+}
+
+// 仅为已确认的完整音源推断缓存档位，不改写返回给播放器的实际音质。
+function streamCacheQuality({ isPreviewOnly, quality, bitrate }: RawStreamResult): AudioQuality | undefined {
+  if (isPreviewOnly) return undefined;
+  if (quality) return quality;
+  if (isPreviewOnly !== false) return undefined;
+  if (typeof bitrate !== 'number' || !Number.isFinite(bitrate) || bitrate <= 0) return undefined;
+  if (bitrate >= 900_000) return 'lossless';
+  if (bitrate >= 300_000) return 'exhigh';
+  if (bitrate >= 180_000) return 'higher';
+  return 'standard';
 }
 
 export function assertAudioCacheMaxMb(value: unknown): number {
@@ -255,6 +412,18 @@ export function assertPersistedState(value: unknown): PersistedPlayerState {
     throw new ProviderError('UNKNOWN_ERROR', '播放器状态体积超出限制');
   }
   return sanitized;
+}
+
+export function assertPersistedMetaState(value: unknown): PersistedPlayerMetaState {
+  const sanitized = sanitizePersistedMetaState(value);
+  if (!sanitized) {
+    throw new ProviderError('UNKNOWN_ERROR', '播放器状态元数据格式非法');
+  }
+  return sanitized;
+}
+
+function parseOptionalQueueVersion(raw: unknown): number | undefined {
+  return typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0 ? raw : undefined;
 }
 
 const SAFE_TRAY_COLOR_RE =
@@ -296,14 +465,20 @@ export function assertTrayPlaybackState(value: unknown): TrayPlaybackState {
     throw new ProviderError('UNKNOWN_ERROR', '托盘播放状态参数格式非法');
   }
   const obj = value as Record<string, unknown>;
-  const rawTitle = assertNonEmptyString(obj.title, 'title', 200);
-  const title = rawTitle.replace(/[\r\n\t]+/g, ' ').trim();
+  const rawTitle = assertNonEmptyString(obj.title, 'title', Number.MAX_SAFE_INTEGER);
+  const title = truncateDisplayText(
+    rawTitle.replace(/[\r\n\t]+/g, ' ').trim(),
+    DISPLAY_TEXT_LIMITS.trayTitle
+  );
   if (!title) {
     throw new ProviderError('UNKNOWN_ERROR', 'title 不能为空');
   }
-  const artist = assertOptionalString(obj.artist, 'artist', 200)
-    .replace(/[\r\n\t]+/g, ' ')
-    .trim();
+  const artist = truncateDisplayText(
+    assertOptionalString(obj.artist, 'artist', Number.MAX_SAFE_INTEGER)
+      .replace(/[\r\n\t]+/g, ' ')
+      .trim(),
+    DISPLAY_TEXT_LIMITS.trayArtist
+  );
   const isPlaying = assertBoolean(obj.isPlaying, 'isPlaying');
   const isLiked = assertBoolean(obj.isLiked, 'isLiked');
 
@@ -453,15 +628,30 @@ export function assertDesktopLyricsPayload(value: unknown): DesktopLyricsPayload
     throw new ProviderError('UNKNOWN_ERROR', '桌面歌词同步数据格式非法');
   }
   const obj = value as Record<string, unknown>;
-  const trackTitle = assertOptionalString(obj.trackTitle, 'trackTitle', 300);
-  const artist = assertOptionalString(obj.artist, 'artist', 300);
+  const trackTitle = truncateDisplayText(
+    assertOptionalString(obj.trackTitle, 'trackTitle', Number.MAX_SAFE_INTEGER),
+    DISPLAY_TEXT_LIMITS.desktopLyricsTitle
+  );
+  const artist = truncateDisplayText(
+    assertOptionalString(obj.artist, 'artist', Number.MAX_SAFE_INTEGER),
+    DISPLAY_TEXT_LIMITS.desktopLyricsArtist
+  );
   const isPlaying = assertBoolean(obj.isPlaying, 'isPlaying');
-  const currentLine = assertOptionalString(obj.currentLine, 'currentLine', 500);
-  const nextLine = assertOptionalString(obj.nextLine, 'nextLine', 500);
+  const currentLine = truncateDisplayText(
+    assertOptionalString(obj.currentLine, 'currentLine', Number.MAX_SAFE_INTEGER),
+    DISPLAY_TEXT_LIMITS.desktopLyricsLine
+  );
+  const nextLine = truncateDisplayText(
+    assertOptionalString(obj.nextLine, 'nextLine', Number.MAX_SAFE_INTEGER),
+    DISPLAY_TEXT_LIMITS.desktopLyricsLine
+  );
   const translation =
     obj.translation === undefined
       ? undefined
-      : assertOptionalString(obj.translation, 'translation', 500);
+      : truncateDisplayText(
+          assertOptionalString(obj.translation, 'translation', Number.MAX_SAFE_INTEGER),
+          DISPLAY_TEXT_LIMITS.desktopLyricsLine
+        );
 
   let words: LyricWord[] | undefined;
   if (obj.words !== undefined) {
@@ -469,7 +659,7 @@ export function assertDesktopLyricsPayload(value: unknown): DesktopLyricsPayload
       throw new ProviderError('UNKNOWN_ERROR', 'words 必须为数组');
     }
     words = [];
-    for (const item of obj.words.slice(0, 200)) {
+    for (const item of obj.words.slice(0, DISPLAY_TEXT_LIMITS.desktopLyricsMaxWords)) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
       const w = item as Record<string, unknown>;
       if (
@@ -477,13 +667,12 @@ export function assertDesktopLyricsPayload(value: unknown): DesktopLyricsPayload
         Number.isFinite(w.startMs) &&
         typeof w.durationMs === 'number' &&
         Number.isFinite(w.durationMs) &&
-        typeof w.text === 'string' &&
-        w.text.length <= 64
+        typeof w.text === 'string'
       ) {
         words.push({
           startMs: Math.max(0, w.startMs),
           durationMs: Math.max(0, w.durationMs),
-          text: w.text
+          text: truncateDisplayText(w.text, DISPLAY_TEXT_LIMITS.desktopLyricsWordText)
         });
       }
     }
@@ -584,18 +773,20 @@ export function registerIpcHandlers(deps: {
     }
   };
 
+  function notifyAuthExpired(error: ProviderError): void {
+    if (error.code === 'AUTH_EXPIRED' && isOnlineProviderId(error.provider)) {
+      sendToWindow(IPC_CHANNELS.EVENT_AUTH_UPDATED, {
+        provider: error.provider, loggedIn: false, expired: true
+      });
+    }
+  }
+
   async function wrapResult<T>(fn: () => Promise<T>): Promise<AppResult<T>> {
     try {
       return { ok: true, data: await fn() };
     } catch (err) {
       if (err instanceof ProviderError) {
-        if (err.code === 'AUTH_EXPIRED') {
-          sendToWindow(IPC_CHANNELS.EVENT_AUTH_UPDATED, {
-            provider: err.provider ?? 'netease',
-            loggedIn: false,
-            expired: true
-          });
-        }
+        notifyAuthExpired(err);
         return {
           ok: false,
           error: { code: err.code, message: err.message, provider: err.provider }
@@ -609,7 +800,25 @@ export function registerIpcHandlers(deps: {
   }
 
   const checkSender = (e: IpcSenderEventLike): void => {
-    assertAuthorizedSender(e, getWindow, allowedUrlCheck);
+    assertAuthorizedSender(
+      e,
+      getWindow,
+      allowedUrlCheck ?? ((url: string) => isAllowedAppNavigation(url, { windowRole: 'main' }))
+    );
+  };
+  const checkDesktopLyricsUrl =
+    allowedUrlCheck ?? ((url: string) => isAllowedAppNavigation(url, { windowRole: 'desktop-lyrics' }));
+  const checkTrayMenuUrl =
+    allowedUrlCheck ?? ((url: string) => isAllowedAppNavigation(url, { windowRole: 'tray-menu' }));
+  const shouldBroadcastAuthStatus = (
+    provider: { getSessionRevision?: () => number },
+    status: { superseded?: boolean; sessionRevision?: number }
+  ): boolean => {
+    if (status.superseded) return false;
+    if (typeof status.sessionRevision === 'number' && typeof provider.getSessionRevision === 'function') {
+      return status.sessionRevision === provider.getSessionRevision();
+    }
+    return true;
   };
 
   ipcMain.handle(IPC_CHANNELS.WINDOW_MINIMIZE, (e) => {
@@ -654,12 +863,13 @@ export function registerIpcHandlers(deps: {
         valid.themePreference,
         valid.windowMaterial
       );
-      applyLoginItemSettings(valid.launchAtLogin, valid.startMinimizedToTray);
+      const loginResult = applyLoginItemSettings(valid.launchAtLogin, valid.startMinimizedToTray);
       onThemeUpdated?.(effectiveTheme);
-      onSystemSettingsChanged?.(valid);
+      onSystemSettingsChanged?.({ ...valid, launchAtLogin: loginResult.launchAtLogin });
       return {
         effectiveTheme,
-        launchAtLogin: valid.launchAtLogin
+        launchAtLogin: loginResult.launchAtLogin,
+        ...(loginResult.launchAtLoginError ? { launchAtLoginError: loginResult.launchAtLoginError } : {})
       };
     })
   );
@@ -670,30 +880,81 @@ export function registerIpcHandlers(deps: {
       return registry.getAllAuthStatus();
     })
   );
-  ipcMain.handle(IPC_CHANNELS.AUTH_NETEASE_QR_START, (e) =>
+  const qrProvider = (e: IpcSenderEventLike, rawProvider: unknown) => {
+    checkSender(e);
+    const id = assertOnlineProviderId(rawProvider);
+    const provider = registry.get(id);
+    if (!provider.capabilities.auth.qr) {
+      throw new ProviderError('UNSUPPORTED_CAPABILITY', '不支持扫码登录', id);
+    }
+    return provider;
+  };
+  const startQrLogin = (e: IpcSenderEventLike, id: unknown, variant?: unknown) =>
     wrapResult(async () => {
-      checkSender(e);
-      return registry.netease.startQrLogin();
-    })
-  );
-  ipcMain.handle(IPC_CHANNELS.AUTH_NETEASE_QR_POLL, (e, key: unknown) =>
+      const provider = qrProvider(e, id);
+      if (!provider.startQrLogin) {
+        throw new ProviderError('UNSUPPORTED_CAPABILITY', '不支持扫码登录', provider.id);
+      }
+      if (variant === undefined) return provider.startQrLogin();
+      const validVariant = assertNonEmptyString(variant, 'variant', 32);
+      if (!provider.capabilities.auth.qrVariants?.some(v => v.id === validVariant)) {
+        throw new ProviderError('UNSUPPORTED_CAPABILITY', '不支持该扫码渠道', provider.id);
+      }
+      return provider.startQrLogin(validVariant);
+    });
+  const pollQrLogin = (e: IpcSenderEventLike, id: unknown, key: unknown) =>
     wrapResult(async () => {
-      checkSender(e);
-      const validKey = assertNonEmptyString(key, 'key', 256);
-      const res = await registry.netease.pollQrLogin(validKey);
-      if (res.status === 'confirmed' && res.authStatus?.loggedIn) {
+      const provider = qrProvider(e, id);
+      if (!provider.pollQrLogin) {
+        throw new ProviderError('UNSUPPORTED_CAPABILITY', '不支持扫码登录', provider.id);
+      }
+      const res = await provider.pollQrLogin(assertNonEmptyString(key, 'key', 256)).catch(err => {
+        // 只记录预定义阶段，不写入二维码、第三方响应或任何账号字段。
+        if (provider.id === 'qq') {
+          const stage = err instanceof ProviderError && /^手机已确认，(扫码确认|QQ 授权|授权响应|回跳校验|状态校验|授权码|音乐登录|账号校验)失败/.exec(err.message);
+          logger?.log('warn', 'QQ QR failed ' + (stage ? stage[1] : 'poll'));
+        }
+        throw err;
+      });
+      if (provider.id === 'qq' && res.status !== 'waiting' && res.status !== 'scanned') {
+        logger?.log('info', 'QQ QR result ' + res.status);
+      }
+      if (
+        res.status === 'confirmed' &&
+        res.authStatus?.loggedIn &&
+        res.authStatus.provider === provider.id &&
+        shouldBroadcastAuthStatus(provider, res.authStatus)
+      ) {
         sendToWindow(IPC_CHANNELS.EVENT_AUTH_UPDATED, res.authStatus);
       }
       return res;
-    })
-  );
+    });
+  const cancelQrLogin = (e: IpcSenderEventLike, id: unknown, key?: unknown) =>
+    wrapResult(async () => {
+      const provider = qrProvider(e, id);
+      const validKey = key === undefined ? undefined : assertNonEmptyString(key, 'key', 256);
+      return provider.cancelPendingLogin?.(validKey) ?? false;
+    });
+  ipcMain.handle(IPC_CHANNELS.AUTH_QR_START, startQrLogin);
+  ipcMain.handle(IPC_CHANNELS.AUTH_QR_POLL, pollQrLogin);
+  ipcMain.handle(IPC_CHANNELS.AUTH_QR_CANCEL, cancelQrLogin);
+  ipcMain.handle(IPC_CHANNELS.AUTH_NETEASE_QR_START, e => startQrLogin(e, 'netease'));
+  ipcMain.handle(IPC_CHANNELS.AUTH_NETEASE_QR_POLL, (e, key: unknown) => pollQrLogin(e, 'netease', key));
+  ipcMain.handle(IPC_CHANNELS.AUTH_NETEASE_QR_CANCEL, (e, key?: unknown) => cancelQrLogin(e, 'netease', key ?? undefined));
   ipcMain.handle(IPC_CHANNELS.AUTH_SET_COOKIE, (e, provider: unknown, cookie: unknown) =>
     wrapResult(async () => {
       checkSender(e);
       const validProvider = assertOnlineProviderId(provider);
       const validCookie = assertNonEmptyString(cookie, 'cookie', 16_384);
-      const status = await registry.get(validProvider).setManualCookie(validCookie);
-      if (status.loggedIn) {
+      const targetProvider = registry.get(validProvider);
+      if (!PROVIDER_DESCRIPTORS[validProvider].capabilities.auth.manualCookie) {
+        throw new ProviderError('UNSUPPORTED_CAPABILITY', '不支持手动登录', validProvider);
+      }
+      const status = await targetProvider.setManualCookie(validCookie);
+      if (
+        status.loggedIn &&
+        shouldBroadcastAuthStatus(targetProvider, status)
+      ) {
         sendToWindow(IPC_CHANNELS.EVENT_AUTH_UPDATED, status);
       }
       return status;
@@ -703,8 +964,11 @@ export function registerIpcHandlers(deps: {
     wrapResult(async () => {
       checkSender(e);
       const validProvider = assertOnlineProviderId(provider);
-      const status = await registry.get(validProvider).logout();
-      sendToWindow(IPC_CHANNELS.EVENT_AUTH_UPDATED, status);
+      const targetProvider = registry.get(validProvider);
+      const status = await targetProvider.logout();
+      if (shouldBroadcastAuthStatus(targetProvider, status)) {
+        sendToWindow(IPC_CHANNELS.EVENT_AUTH_UPDATED, status);
+      }
       return status;
     })
   );
@@ -713,21 +977,32 @@ export function registerIpcHandlers(deps: {
     wrapResult(async () => {
       checkSender(e);
       const validProvider = assertOnlineProviderId(provider);
-      return registry.getUserPlaylists(validProvider);
+      try {
+        const lists = await registry.getUserPlaylists(validProvider);
+        if (validProvider === 'qq') logger?.log('info', 'QQ playlists ' + lists.length + ' created ' + lists.filter(p => p.isMine).length);
+        return lists;
+      } catch (err) {
+        if (validProvider === 'qq') logger?.log('warn', 'QQ playlists failed ' + (err instanceof ProviderError ? err.code : 'unknown'));
+        throw err;
+      }
     })
   );
   ipcMain.handle(
     IPC_CHANNELS.LIBRARY_GET_PLAYLIST_TRACKS,
     (e, provider: unknown, playlistId: unknown, limit?: unknown, offset?: unknown) => {
       let total: number | undefined;
+      let nextOffset: number | undefined;
       return wrapResult(async () => {
         checkSender(e);
         const validProvider = assertOnlineProviderId(provider);
-        const validPlaylistId = assertNumericId(playlistId, 'playlistId');
+        const validPlaylistId = assertProviderEntityId(validProvider, 'playlist', playlistId, 'playlistId');
         const validLimit = assertBoundedInt(limit, 100, 1, 1000, 'limit');
         const validOffset = assertBoundedInt(offset, 0, 0, 100_000, 'offset');
-        return registry.getPlaylistTracks(validProvider, validPlaylistId, validLimit, validOffset, count => { total = count; });
-      }).then(result => ({ ...result, total }));
+        return registry.getPlaylistTracks(validProvider, validPlaylistId, validLimit, validOffset, (count, next) => {
+          total = count;
+          if (typeof next === 'number') nextOffset = next;
+        });
+      }).then(result => ({ ...result, total, ...(nextOffset !== undefined ? { nextOffset } : {}) }));
     }
   );
   ipcMain.handle(IPC_CHANNELS.LIBRARY_GET_LIKED_IDS, (e, provider: unknown) =>
@@ -743,7 +1018,7 @@ export function registerIpcHandlers(deps: {
       wrapResult(async () => {
         checkSender(e);
         const validProvider = assertOnlineProviderId(provider);
-        const validTrackId = assertNumericId(trackId, 'trackId');
+        const validTrackId = assertProviderEntityId(validProvider, 'track', trackId, 'trackId');
         const validLiked = assertBoolean(liked, 'liked');
         return registry.toggleLikeTrack(validProvider, validTrackId, validLiked);
       })
@@ -754,98 +1029,115 @@ export function registerIpcHandlers(deps: {
       wrapResult(async () => {
         checkSender(e);
         const validProvider = assertOnlineProviderId(provider);
-        const validPlaylistId = assertNumericId(playlistId, 'playlistId');
-        const validTrackId = assertNumericId(trackId, 'trackId');
+        const validPlaylistId = assertProviderEntityId(validProvider, 'playlist', playlistId, 'playlistId');
+        const validTrackId = assertProviderEntityId(validProvider, 'track', trackId, 'trackId');
         return registry.addTrackToPlaylist(validProvider, validPlaylistId, validTrackId);
       })
   );
   ipcMain.handle(
     IPC_CHANNELS.LIBRARY_CREATE_PLAYLIST,
-    (e, name: unknown, privacy?: unknown) =>
+    (e, name: unknown, privacy?: unknown, provider?: unknown) =>
       wrapResult(async () => {
         checkSender(e);
+        const tail = providerArgs(provider);
         const validName = assertNonEmptyString(name, 'name', 80);
         const validPrivacy = privacy === undefined ? false : assertBoolean(privacy, 'privacy');
-        return registry.createPlaylist(validName, validPrivacy);
+        return registry.createPlaylist(validName, validPrivacy, ...tail);
       })
   );
   ipcMain.handle(
     IPC_CHANNELS.LIBRARY_RENAME_PLAYLIST,
-    (e, playlistId: unknown, name: unknown) =>
+    (e, playlistId: unknown, name: unknown, provider?: unknown) =>
       wrapResult(async () => {
         checkSender(e);
-        const validPlaylistId = assertNumericId(playlistId, 'playlistId');
+        const tail = providerArgs(provider);
+        const validProvider = tail[0] ?? DEFAULT_PROVIDER;
+        const validPlaylistId = assertProviderEntityId(validProvider, 'playlist', playlistId, 'playlistId');
         const validName = assertNonEmptyString(name, 'name', 80);
-        return registry.renamePlaylist(validPlaylistId, validName);
+        return registry.renamePlaylist(validPlaylistId, validName, ...tail);
       })
   );
   ipcMain.handle(
     IPC_CHANNELS.LIBRARY_DELETE_PLAYLIST,
-    (e, playlistId: unknown) =>
+    (e, playlistId: unknown, provider?: unknown) =>
       wrapResult(async () => {
         checkSender(e);
-        const validPlaylistId = assertNumericId(playlistId, 'playlistId');
-        return registry.deletePlaylist(validPlaylistId);
+        const tail = providerArgs(provider);
+        const validProvider = tail[0] ?? DEFAULT_PROVIDER;
+        const validPlaylistId = assertProviderEntityId(validProvider, 'playlist', playlistId, 'playlistId');
+        return registry.deletePlaylist(validPlaylistId, ...tail);
       })
   );
   ipcMain.handle(
     IPC_CHANNELS.LIBRARY_REMOVE_FROM_PLAYLIST,
-    (e, playlistId: unknown, trackId: unknown) =>
+    (e, playlistId: unknown, trackId: unknown, provider?: unknown) =>
       wrapResult(async () => {
         checkSender(e);
-        const validPlaylistId = assertNumericId(playlistId, 'playlistId');
-        const validTrackId = assertNumericId(trackId, 'trackId');
-        return registry.removeTrackFromPlaylist(validPlaylistId, validTrackId);
+        const tail = providerArgs(provider);
+        const validProvider = tail[0] ?? DEFAULT_PROVIDER;
+        const validPlaylistId = assertProviderEntityId(validProvider, 'playlist', playlistId, 'playlistId');
+        const validTrackId = assertProviderEntityId(validProvider, 'track', trackId, 'trackId');
+        return registry.removeTrackFromPlaylist(validPlaylistId, validTrackId, ...tail);
       })
   );
   ipcMain.handle(
     IPC_CHANNELS.LIBRARY_SUBSCRIBE_PLAYLIST,
-    (e, playlistId: unknown, subscribe: unknown) =>
+    (e, playlistId: unknown, subscribe: unknown, provider?: unknown) =>
       wrapResult(async () => {
         checkSender(e);
-        const validPlaylistId = assertNumericId(playlistId, 'playlistId');
+        const tail = providerArgs(provider);
+        const validProvider = tail[0] ?? DEFAULT_PROVIDER;
+        const validPlaylistId = assertProviderEntityId(validProvider, 'playlist', playlistId, 'playlistId');
         const validSubscribe = assertBoolean(subscribe, 'subscribe');
-        return registry.toggleSubscribePlaylist(validPlaylistId, validSubscribe);
+        return registry.toggleSubscribePlaylist(validPlaylistId, validSubscribe, ...tail);
       })
   );
-  ipcMain.handle(IPC_CHANNELS.DISCOVER_GET_HOME, (e) =>
+  ipcMain.handle(IPC_CHANNELS.DISCOVER_GET_HOME, (e, provider?: unknown) =>
     wrapResult(async () => {
       checkSender(e);
-      return registry.getHomeDiscover();
+      const tail = providerArgs(provider);
+      return registry.getHomeDiscover(...tail);
     })
   );
-  ipcMain.handle(IPC_CHANNELS.SEARCH_TRACKS, (e, keyword: unknown, provider: unknown, limit?: unknown) =>
-    wrapResult(async () => {
+  ipcMain.handle(IPC_CHANNELS.SEARCH_TRACKS, (e, keyword: unknown, provider: unknown, limit?: unknown) => {
+    const failedProviders: OnlineProviderId[] = [];
+    return wrapResult(async () => {
       checkSender(e);
       const validKeyword = assertOptionalString(keyword, 'keyword', 500);
       const validScope = assertSearchScope(provider);
       const validLimit = assertBoundedInt(limit, 25, 1, 100, 'limit');
-      return registry.search(validKeyword, validScope, validLimit);
-    })
-  );
+      return registry.search(validKeyword, validScope, validLimit, (id, error) => {
+        failedProviders.push(id);
+        if (error instanceof ProviderError && error.provider === id) notifyAuthExpired(error);
+      });
+    }).then(result => failedProviders.length ? { ...result, failedProviders } : result);
+  });
   ipcMain.handle(
     IPC_CHANNELS.SEARCH_COMPOSITE,
-    (e, keyword: unknown, type: unknown, limit?: unknown, offset?: unknown) =>
+    (e, keyword: unknown, type: unknown, limit?: unknown, offset?: unknown, provider?: unknown) =>
       wrapResult(async () => {
         checkSender(e);
+        const tail = providerArgs(provider);
         const validKeyword = assertOptionalString(keyword, 'keyword', 500);
         const validType = assertSearchType(type);
         const validLimit = assertBoundedInt(limit, 30, 1, 100, 'limit');
         const validOffset = assertBoundedInt(offset, 0, 0, 100_000, 'offset');
-        return registry.searchComposite(validKeyword, validType, validLimit, validOffset);
+        return registry.searchComposite(validKeyword, validType, validLimit, validOffset, ...tail);
       })
   );
-  ipcMain.handle(IPC_CHANNELS.SEARCH_SUGGEST, (e, keyword: unknown) =>
+  ipcMain.handle(IPC_CHANNELS.SEARCH_SUGGEST, (e, keyword: unknown, provider?: unknown) =>
     wrapResult(async () => {
       checkSender(e);
+      const tail = providerArgs(provider);
       const validKeyword = assertOptionalString(keyword, 'keyword', 200);
-      return registry.getSearchSuggestions(validKeyword);
+      return registry.getSearchSuggestions(validKeyword, ...tail);
     })
   );
-  ipcMain.handle(IPC_CHANNELS.SEARCH_HOT, (e) =>
+  ipcMain.handle(IPC_CHANNELS.SEARCH_HOT, (e, provider?: unknown) =>
     wrapResult(async () => {
       checkSender(e);
-      return registry.getHotSearches();
+      const tail = providerArgs(provider);
+      return registry.getHotSearches(...tail);
     })
   );
   ipcMain.handle(IPC_CHANNELS.SHARE_RESOLVE, (e, url: unknown) =>
@@ -856,73 +1148,96 @@ export function registerIpcHandlers(deps: {
     })
   );
 
-  ipcMain.handle(IPC_CHANNELS.ARTIST_GET_DETAIL, (e, artistId: unknown) =>
+  ipcMain.handle(IPC_CHANNELS.ARTIST_GET_DETAIL, (e, artistId: unknown, provider?: unknown) =>
     wrapResult(async () => {
       checkSender(e);
-      const validArtistId = assertNumericId(artistId, 'artistId');
-      return registry.getArtistDetail(validArtistId);
+      const tail = providerArgs(provider);
+      const validProvider = tail[0] ?? DEFAULT_PROVIDER;
+      const validArtistId = assertProviderEntityId(validProvider, 'artist', artistId, 'artistId');
+      return registry.getArtistDetail(validArtistId, ...tail);
     })
   );
-  ipcMain.handle(IPC_CHANNELS.ALBUM_GET_DETAIL, (e, albumId: unknown) =>
+  ipcMain.handle(IPC_CHANNELS.ALBUM_GET_DETAIL, (e, albumId: unknown, provider?: unknown) =>
     wrapResult(async () => {
       checkSender(e);
-      const validAlbumId = assertNumericId(albumId, 'albumId');
-      return registry.getAlbumDetail(validAlbumId);
+      const tail = providerArgs(provider);
+      const validProvider = tail[0] ?? DEFAULT_PROVIDER;
+      const validAlbumId = assertProviderEntityId(validProvider, 'album', albumId, 'albumId');
+      return registry.getAlbumDetail(validAlbumId, ...tail);
     })
   );
-  ipcMain.handle(IPC_CHANNELS.DISCOVER_GET_TOPLISTS, (e) =>
+  ipcMain.handle(IPC_CHANNELS.DISCOVER_GET_TOPLISTS, (e, provider?: unknown) =>
     wrapResult(async () => {
       checkSender(e);
-      return registry.getToplists();
+      const tail = providerArgs(provider);
+      return registry.getToplists(...tail);
     })
   );
-  ipcMain.handle(IPC_CHANNELS.FM_GET_NEXT, (e) =>
+  ipcMain.handle(IPC_CHANNELS.FM_GET_NEXT, (e, provider?: unknown) =>
     wrapResult(async () => {
       checkSender(e);
-      return registry.getPersonalFm();
+      const tail = providerArgs(provider);
+      return registry.getPersonalFm(...tail);
     })
   );
-  ipcMain.handle(IPC_CHANNELS.FM_TRASH, (e, trackId: unknown) =>
+  ipcMain.handle(IPC_CHANNELS.FM_TRASH, (e, trackId: unknown, provider?: unknown) =>
     wrapResult(async () => {
       checkSender(e);
-      const validTrackId = assertNumericId(trackId, 'trackId');
-      return registry.trashPersonalFm(validTrackId);
+      const tail = providerArgs(provider);
+      const validProvider = tail[0] ?? DEFAULT_PROVIDER;
+      const validTrackId = assertProviderEntityId(validProvider, 'track', trackId, 'trackId');
+      return registry.trashPersonalFm(validTrackId, ...tail);
     })
   );
-  ipcMain.handle(IPC_CHANNELS.CLOUD_GET_TRACKS, (e, limit?: unknown, offset?: unknown) =>
+  ipcMain.handle(IPC_CHANNELS.CLOUD_GET_TRACKS, (e, limit?: unknown, offset?: unknown, provider?: unknown) =>
     wrapResult(async () => {
       checkSender(e);
+      const tail = providerArgs(provider);
       const validLimit = assertBoundedInt(limit, 50, 1, 200, 'limit');
       const validOffset = assertBoundedInt(offset, 0, 0, 100_000, 'offset');
-      return registry.getUserCloud(validLimit, validOffset);
+      return registry.getUserCloud(validLimit, validOffset, ...tail);
     })
   );
-  ipcMain.handle(IPC_CHANNELS.RECENT_GET_SONGS, (e, limit?: unknown) =>
+  ipcMain.handle(IPC_CHANNELS.RECENT_GET_SONGS, (e, limit?: unknown, provider?: unknown) =>
     wrapResult(async () => {
       checkSender(e);
+      const tail = providerArgs(provider);
       const validLimit = assertBoundedInt(limit, 100, 1, 300, 'limit');
-      return registry.getRecentPlayed(validLimit);
+      return registry.getRecentPlayed(validLimit, ...tail);
     })
   );
   ipcMain.handle(
     IPC_CHANNELS.TRACK_SCROBBLE,
-    (e, trackId: unknown, sourceId?: unknown, timeSec?: unknown) =>
+    (e, trackId: unknown, sourceId?: unknown, timeSec?: unknown, provider?: unknown) =>
       wrapResult(async () => {
         checkSender(e);
-        const validTrackId = assertNumericId(trackId, 'trackId');
+        const tail = providerArgs(provider);
+        const validProvider = tail[0] ?? DEFAULT_PROVIDER;
+        const validTrackId = assertProviderEntityId(validProvider, 'track', trackId, 'trackId');
         const validSourceId =
-          sourceId === undefined || sourceId === '' ? '0' : assertNumericId(sourceId, 'sourceId');
+          sourceId === undefined || sourceId === '' ? '0' : assertProviderEntityId(validProvider, 'playlist', sourceId, 'sourceId');
         const validTimeSec = assertBoundedInt(timeSec, 30, 1, 86_400, 'timeSec');
-        return registry.scrobbleTrack(validTrackId, validSourceId, validTimeSec);
+        return registry.scrobbleTrack(validTrackId, validSourceId, validTimeSec, ...tail);
       })
   );
 
   ipcMain.handle(
     IPC_CHANNELS.TRACK_GET_STREAM,
-    (e, provider: unknown, trackId: unknown, quality?: unknown) =>
+    (e, provider: unknown, trackId: unknown, quality?: unknown, options?: unknown) =>
       wrapResult(async () => {
         checkSender(e);
         const validProvider = assertProviderId(provider);
+        let bypassCache = false;
+        if (options !== undefined && options !== null) {
+          if (typeof options !== 'object' || Array.isArray(options)) {
+            throw new ProviderError('UNKNOWN_ERROR', 'options 参数格式非法');
+          }
+          const optObj = options as { bypassCache?: unknown };
+          if (optObj.bypassCache !== undefined && typeof optObj.bypassCache !== 'boolean') {
+            throw new ProviderError('UNKNOWN_ERROR', 'bypassCache 参数必须为布尔值');
+          }
+          bypassCache = Boolean(optObj.bypassCache);
+        }
         if (validProvider === 'local') {
           const validTrackId = assertLocalTrackId(trackId, 'trackId');
           if (!localLibrary) {
@@ -948,18 +1263,35 @@ export function registerIpcHandlers(deps: {
           };
         }
 
-        const validTrackId = assertNumericId(trackId, 'trackId');
+        const validTrackId = assertProviderEntityId(validProvider, 'track', trackId, 'trackId');
         const validQuality = assertOptionalAudioQuality(quality);
         const raw = await registry.resolveRawStream(validProvider, validTrackId, validQuality);
         // 30 秒 VIP 试听流绝不写入正式曲目缓存键，避免开通 VIP 后命中旧试听片段
-        const cacheKey = !raw.isPreviewOnly && raw.quality
-          ? `v2:${validProvider}:${validTrackId}:${raw.quality}`
+        const cacheQuality = streamCacheQuality(raw);
+        const cacheKey = cacheQuality
+          ? `v2:${validProvider}:${validTrackId}:${cacheQuality}`
+          : undefined;
+        if (bypassCache) {
+          const cacheWithDelete = audioCache as { delete?: (k: string) => Promise<boolean> } | undefined;
+          if (cacheKey) {
+            await cacheWithDelete?.delete?.(cacheKey);
+          }
+          if (validQuality && validQuality !== cacheQuality) {
+            await cacheWithDelete?.delete?.(`v2:${validProvider}:${validTrackId}:${validQuality}`);
+          }
+        }
+        const cacheWithHas = audioCache as { has?: (k: string) => boolean } | undefined;
+        const fromCache = Boolean(cacheKey && !bypassCache && cacheWithHas?.has?.(cacheKey));
+        const proxyOpts = cacheKey
+          ? bypassCache
+            ? { cacheKey, bypassCache: true }
+            : { cacheKey }
           : undefined;
         const { streamUrl, expiresAt } = audioProxy.registerStream(
           raw.url,
           raw.headers,
-          undefined,
-          cacheKey ? { cacheKey } : undefined
+          raw.ttlMs,
+          proxyOpts
         );
         return {
           streamUrl,
@@ -968,6 +1300,7 @@ export function registerIpcHandlers(deps: {
           previewEndMs: raw.previewEndMs,
           bitrate: raw.bitrate,
           quality: raw.quality,
+          ...(fromCache ? { fromCache: true } : {}),
           expiresAt
         };
       })
@@ -1016,7 +1349,7 @@ export function registerIpcHandlers(deps: {
         await localLibrary.ensureScanned?.();
         return localLibrary.getTrackLyrics(validTrackId);
       }
-      const validTrackId = assertNumericId(trackId, 'trackId');
+      const validTrackId = assertProviderEntityId(validProvider, 'track', trackId, 'trackId');
       return registry.getLyrics(validProvider, validTrackId);
     })
   );
@@ -1064,7 +1397,9 @@ export function registerIpcHandlers(deps: {
       checkSender(e);
       const validPath = assertNonEmptyString(folderPath, 'folderPath', 4096);
       if (!localLibrary) return { folders: [], tracks: [] };
-      return localLibrary.removeFolder(validPath);
+      const snap = await localLibrary.removeFolder(validPath);
+      (audioProxy as { revokeUnauthorizedLocalFiles?: () => number }).revokeUnauthorizedLocalFiles?.();
+      return snap;
     })
   );
 
@@ -1134,22 +1469,58 @@ export function registerIpcHandlers(deps: {
       return saved;
     })
   );
-  ipcMain.handle(IPC_CHANNELS.STATE_SAVE, (e, state: unknown) =>
+  ipcMain.handle(IPC_CHANNELS.STATE_SAVE, (e, state: unknown, rawQueueVersion?: unknown) =>
     wrapResult(async () => {
       checkSender(e);
-      const safeState = assertPersistedState(state);
-      if (!stateStore.save(safeState)) {
+      const detailed = sanitizePersistedStateDetailed(state);
+      if (!detailed) {
+        throw new ProviderError('UNKNOWN_ERROR', '播放器状态格式非法');
+      }
+      const queueVersion = parseOptionalQueueVersion(rawQueueVersion);
+      const saved =
+        typeof stateStore.saveSanitizedAsync === 'function'
+          ? await stateStore.saveSanitizedAsync(detailed.state, queueVersion)
+          : typeof stateStore.saveSanitized === 'function'
+            ? stateStore.saveSanitized(detailed.state, queueVersion)
+            : stateStore.save(detailed.state, queueVersion);
+      if (!saved) {
         throw new ProviderError('UNKNOWN_ERROR', '保存播放器状态失败');
       }
     })
   );
-  ipcMain.on(IPC_CHANNELS.STATE_SAVE_SYNC, (e, state: unknown) => {
+  ipcMain.on(IPC_CHANNELS.STATE_SAVE_SYNC, (e, state: unknown, rawQueueVersion?: unknown) => {
     try {
       checkSender(e);
-      const safeState = assertPersistedState(state);
-      e.returnValue = stateStore.save(safeState);
+      const detailed = sanitizePersistedStateDetailed(state);
+      if (!detailed) {
+        e.returnValue = false;
+        return;
+      }
+      const queueVersion = parseOptionalQueueVersion(rawQueueVersion);
+      e.returnValue =
+        typeof stateStore.saveSanitized === 'function'
+          ? stateStore.saveSanitized(detailed.state, queueVersion)
+          : stateStore.save(detailed.state, queueVersion);
     } catch {
       e.returnValue = false;
+    }
+  });
+  ipcMain.handle(IPC_CHANNELS.STATE_SAVE_META, (e, meta: unknown) =>
+    wrapResult(async () => {
+      checkSender(e);
+      const safeMeta = assertPersistedMetaState(meta);
+      return typeof stateStore.saveMetaAsync === 'function'
+        ? stateStore.saveMetaAsync(safeMeta)
+        : stateStore.saveMeta(safeMeta);
+    })
+  );
+  ipcMain.on(IPC_CHANNELS.STATE_SAVE_META_SYNC, (e, meta: unknown) => {
+    try {
+      checkSender(e);
+      const safeMeta = assertPersistedMetaState(meta);
+      e.returnValue = stateStore.saveMeta(safeMeta);
+    } catch {
+      e.returnValue = { saved: false };
     }
   });
   ipcMain.on(IPC_CHANNELS.TRAY_UPDATE_STATE, (e, payload: unknown) => {
@@ -1200,7 +1571,7 @@ export function registerIpcHandlers(deps: {
   ipcMain.on(IPC_CHANNELS.DESKTOP_LYRICS_COMMAND, (e, cmd: unknown) => {
     try {
       if (!getDesktopLyricsWindow) return;
-      assertAuthorizedWindowSender(e, [getDesktopLyricsWindow], allowedUrlCheck);
+      assertAuthorizedWindowSender(e, [getDesktopLyricsWindow], checkDesktopLyricsUrl);
       const validCmd = assertDesktopLyricsCommand(cmd);
       if (validCmd === 'play-pause' || validCmd === 'prev' || validCmd === 'next') {
         sendToWindow(IPC_CHANNELS.EVENT_MEDIA_ACTION, validCmd);
@@ -1215,7 +1586,7 @@ export function registerIpcHandlers(deps: {
   ipcMain.on(IPC_CHANNELS.DESKTOP_LYRICS_MOVE_BY, (e, dx: unknown, dy: unknown) => {
     try {
       if (!getDesktopLyricsWindow) return;
-      assertAuthorizedWindowSender(e, [getDesktopLyricsWindow], allowedUrlCheck);
+      assertAuthorizedWindowSender(e, [getDesktopLyricsWindow], checkDesktopLyricsUrl);
       const delta = assertDesktopLyricsMoveDelta(dx, dy);
       onDesktopLyricsMoveBy?.(delta.dx, delta.dy);
     } catch {
@@ -1229,7 +1600,7 @@ export function registerIpcHandlers(deps: {
     (e, edge: unknown, dx: unknown, dy: unknown) => {
       try {
         if (!getDesktopLyricsWindow) return;
-        assertAuthorizedWindowSender(e, [getDesktopLyricsWindow], allowedUrlCheck);
+        assertAuthorizedWindowSender(e, [getDesktopLyricsWindow], checkDesktopLyricsUrl);
         const args = assertDesktopLyricsResizeArgs(edge, dx, dy);
         onDesktopLyricsResizeBy?.(args.edge, args.dx, args.dy);
       } catch {
@@ -1242,7 +1613,7 @@ export function registerIpcHandlers(deps: {
   ipcMain.on(IPC_CHANNELS.TRAY_MENU_COMMAND, (e, cmd: unknown) => {
     try {
       if (!getTrayMenuWindow) return;
-      assertAuthorizedWindowSender(e, [getTrayMenuWindow], allowedUrlCheck);
+      assertAuthorizedWindowSender(e, [getTrayMenuWindow], checkTrayMenuUrl);
       const validCmd = assertTrayMenuCommand(cmd);
       onTrayMenuCommand?.(validCmd);
     } catch {

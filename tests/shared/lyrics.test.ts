@@ -253,3 +253,32 @@ describe('parseLyricsBundle', () => {
     ]);
   });
 });
+
+it('QRC 绝对和相对时间、实体、译文及回退', () => {
+  const lines = parseLyricsBundle({
+    qrc: '[1000,2000]我(0,1200)&amp;你(1200,800)\n[3200,700]好(3200,700)',
+    tlyric: '[00:01.00]We'
+  });
+  expect(lines[0]).toEqual({timeMs:1000,endMs:3000,text:'我&你',translation:'We',words:[
+    {startMs:1000,durationMs:1200,text:'我'}, {startMs:2200,durationMs:800,text:'&你'}
+  ]});
+  expect(lines[1].words?.[0].startMs).toBe(3200);
+  expect(parseLyricsBundle({qrc:'invalid', lrc:'[00:03]正常'})).toEqual([{timeMs:3000,text:'正常'}]);
+});
+
+it('解包 XML 格式 QRC 并解码 LRC 实体，忽略 QQ 空译文占位 //', () => {
+  const qrcLines = parseLyricsBundle({
+    qrc: '<Lyric_1 LyricType="1" LyricContent="[1000,500]I&apos;m(1000,500)&#10;[2000,500]A&amp;B(2000,500)"/>',
+    tlyric: '[00:01.00]我是&quot;你&quot;\n[00:02.00]//'
+  });
+  expect(qrcLines).toEqual([
+    { timeMs: 1000, endMs: 1500, text: "I'm", translation: '我是"你"', words: [{ startMs: 1000, durationMs: 500, text: "I'm" }] },
+    { timeMs: 2000, endMs: 2500, text: 'A&B', words: [{ startMs: 2000, durationMs: 500, text: 'A&B' }] }
+  ]);
+
+  const lrcLines = parseLrc('[00:01.00]It&#39;s &amp; me\n[00:02.00]Next', '[00:01.00]&quot;它&quot;与我\n[00:02.00]//');
+  expect(lrcLines).toEqual([
+    { timeMs: 1000, text: "It's & me", translation: '"它"与我' },
+    { timeMs: 2000, text: 'Next' }
+  ]);
+});

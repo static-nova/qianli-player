@@ -1,3 +1,4 @@
+import { hasProviderCapability, ONLINE_PROVIDERS, PROVIDER_META } from '@shared/providers';
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import {
   ArrowDown,
@@ -10,6 +11,7 @@ import {
   Pencil,
   Search,
   Trash2,
+  UserRound,
   X
 } from 'lucide-react';
 import { PlayIcon, ShuffleIcon } from './PlaybackIcons';
@@ -74,7 +76,6 @@ export function PlaylistView() {
   const activePlaylistHasMore = useLibraryStore((s) => s.activePlaylistHasMore);
   const loadingTracks = useLibraryStore((s) => s.loadingTracks);
   const loadingMoreTracks = useLibraryStore((s) => s.loadingMoreTracks);
-  const likedIds = useLibraryStore((s) => s.likedIds.netease);
   const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
   const removeTrackFromPlaylist = useLibraryStore((s) => s.removeTrackFromPlaylist);
   const toggleSubscribePlaylist = useLibraryStore((s) => s.toggleSubscribePlaylist);
@@ -103,7 +104,8 @@ export function PlaylistView() {
   const [subscribing, setSubscribing] = useState(false);
 
   const entry = useUiStore((s) => s.navHistory[s.navIndex]);
-  const viewKey = (statuses.netease.accountId ?? 'guest') + '/' + activePlaylist?.uid;
+  const provider = activePlaylist?.provider ?? ONLINE_PROVIDERS[0];
+  const viewKey = (statuses[provider].accountId ?? 'guest') + '/' + activePlaylist?.uid;
   const restoreTop = useRef<number | null>(null);
   const view = useRef({ query: filterQuery, sort: sortKey, direction: sortDirection, top: 0 });
   useEffect(() => {
@@ -131,23 +133,24 @@ export function PlaylistView() {
     if (el.scrollTop >= top - 1 || !activePlaylistHasMore) restoreTop.current = null;
   }, [filterQuery, sortKey, sortDirection, loadingTracks, activeTracks, activePlaylistHasMore, viewKey]);
 
-  const canEditActivePlaylist = Boolean(
+  const ownsPlaylist = Boolean(
     activePlaylist && activePlaylist.isMine && !activePlaylist.isLiked
   );
-  const canSubscribeActivePlaylist = Boolean(
+  const canEditActivePlaylist = ownsPlaylist && hasProviderCapability(provider, 'library.playlistCrud');
+  const canRemoveTracks = ownsPlaylist && hasProviderCapability(provider, 'library.removeFromPlaylist');
+  const canSubscribeActivePlaylist = hasProviderCapability(provider, 'library.subscribePlaylist') && Boolean(
     activePlaylist && !activePlaylist.isMine && !activePlaylist.isLiked
   );
   const isSubscribed = useMemo(
     () =>
       Boolean(
         activePlaylist &&
-          statuses.netease.loggedIn &&
-          playlists.netease.some((pl) => pl.id === activePlaylist.id)
+          statuses[provider].loggedIn &&
+          playlists[provider].some((pl) => pl.id === activePlaylist.id)
       ),
-    [activePlaylist, playlists.netease, statuses.netease.loggedIn]
+    [activePlaylist, playlists[provider], statuses[provider].loggedIn]
   );
 
-  const likedIdSet = useMemo(() => new Set(likedIds), [likedIds]);
   const normalizedQuery = filterQuery.trim();
   const isFiltering = normalizedQuery.length > 0;
   const isSorting = sortKey !== 'default';
@@ -182,10 +185,10 @@ export function PlaylistView() {
 
   const handlePlayRow = useCallback(
     (track: UnifiedTrack) => {
-      if (needsAllTracks) void playTrack(track, displayedTracks);
-      else playPagedTrack(track, displayedTracks);
+      if (needsAllTracks) void playTrack(track, displayedTracks, { sourceId: activePlaylist?.id });
+      else playPagedTrack(track, displayedTracks, false, activePlaylist?.id);
     },
-    [playTrack, displayedTracks, needsAllTracks]
+    [playTrack, displayedTracks, needsAllTracks, activePlaylist?.id]
   );
 
   const handleEnqueueRow = useCallback(
@@ -217,10 +220,10 @@ export function PlaylistView() {
         x: e.clientX,
         y: e.clientY,
         onPlay: handlePlayRow,
-        ...(canEditActivePlaylist ? { onRemoveFromPlaylist: handleRemoveFromPlaylist } : {})
+        ...(canRemoveTracks ? { onRemoveFromPlaylist: handleRemoveFromPlaylist } : {})
       });
     },
-    [handlePlayRow, canEditActivePlaylist, handleRemoveFromPlaylist]
+    [handlePlayRow, canRemoveTracks, handleRemoveFromPlaylist]
   );
 
   const handleEndReached = useCallback(() => {
@@ -229,7 +232,7 @@ export function PlaylistView() {
     }
   }, [activePlaylistHasMore, loadingMoreTracks, loadMorePlaylistTracks]);
 
-  const anyLoggedIn = statuses.netease.loggedIn;
+  const anyLoggedIn = ONLINE_PROVIDERS.some(id => statuses[id].loggedIn);
 
   // 未登录且无已选歌单时的简约欢迎引导
   if (!activePlaylist && !anyLoggedIn) {
@@ -260,13 +263,13 @@ export function PlaylistView() {
           className="text-[13px] max-w-[420px] mt-2 leading-relaxed"
           style={{ color: 'var(--text-secondary)' }}
         >
-          连接你的网易云音乐账号，同步歌单与每日推荐，在全屏流光歌词中静享高品音源。
+          连接音乐账号，同步个人歌单，在全屏流光歌词中静享高品音源。
         </p>
 
         <div className="flex flex-wrap items-center justify-center gap-3 mt-7">
           <button
             type="button"
-            onClick={() => openAuthModal('netease')}
+            onClick={() => openAuthModal(provider)}
             data-ripple="accent"
             className="qianli-press qianli-ripple h-10 px-5 rounded-xl text-[13px] font-medium flex items-center gap-2 hover:opacity-90 cursor-pointer"
             style={{
@@ -274,13 +277,8 @@ export function PlaylistView() {
               color: 'var(--accent-btn-text)'
             }}
           >
-            <span
-              className="w-4 h-4 rounded-[5px] inline-flex items-center justify-center text-[10px] font-semibold"
-              style={{ background: '#e11d48', color: '#ffffff' }}
-            >
-              云
-            </span>
-            <span>扫码登录网易云</span>
+            <UserRound className="w-4 h-4" />
+            <span>登录音乐账号</span>
           </button>
         </div>
 
@@ -324,7 +322,7 @@ export function PlaylistView() {
     if (!needsAllTracks && !shuffle && before.activePlaylistHasMore) {
       const first = before.activeTracks.find(t => t.playable);
       if (first) {
-        playPagedTrack(first, before.activeTracks);
+        playPagedTrack(first, before.activeTracks, false, before.activePlaylist?.id);
         return;
       }
     }
@@ -342,14 +340,14 @@ export function PlaylistView() {
     const base = playable.length ? playable : tracks;
     const list = shuffle ? shuffleCopy(base) : base;
     if (shuffle) showToast('已随机混排 · ' + list.length + ' 首');
-    void playTrack(list[0], list);
+    void playTrack(list[0], list, { sourceId: latest.activePlaylist?.id });
   };
 
   const handleToggleSubscribe = async () => {
     if (!activePlaylist || subscribing) return;
-    if (!statuses.netease.loggedIn || statuses.netease.expired) {
-      openAuthModal('netease');
-      showToast('请先登录网易云账号后再收藏歌单');
+    if (!statuses[provider].loggedIn || statuses[provider].expired) {
+      openAuthModal(provider);
+      showToast(`请先登录${PROVIDER_META[provider].shortName}账号后再收藏歌单`);
       return;
     }
     setSubscribing(true);
@@ -399,7 +397,8 @@ export function PlaylistView() {
 
             <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[12.5px]">
               <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                {trackCountLabel}
+                {PROVIDER_META[provider].name} · {trackCountLabel}
+                {!hasProviderCapability(provider, 'library.addToPlaylist') && ' · 只读'}
               </span>
             </div>
 
@@ -653,7 +652,6 @@ export function PlaylistView() {
                 scrollContainerRef={scrollRef}
                 currentTrackUid={currentTrackUid}
                 isPlaying={isPlaying}
-                likedIdSet={likedIdSet}
                 onPlayTrack={handlePlayRow}
                 onEnqueueTrack={handleEnqueueRow}
                 onToggleLike={handleToggleLike}

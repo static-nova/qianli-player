@@ -130,6 +130,8 @@ body,
   --heart-red-border: rgba(250, 45, 72, 0.34);
   --badge-netease-bg: rgba(250, 45, 72, 0.16);
   --badge-netease-text: #ff596e;
+  --badge-qq-bg: rgba(28, 205, 143, .16);
+  --badge-qq-text: #57dfac;
   --badge-local-bg: rgba(125, 211, 252, 0.14);
   --badge-local-text: rgba(186, 230, 253, 0.95);
   --badge-preview-bg: rgba(255, 159, 10, 0.16);
@@ -198,6 +200,8 @@ body,
   --heart-red-border: rgba(250, 35, 59, 0.26);
   --badge-netease-bg: rgba(250, 35, 59, 0.10);
   --badge-netease-text: #d60017;
+  --badge-qq-bg: rgba(0, 153, 101, .12);
+  --badge-qq-text: #00734c;
   --badge-local-bg: rgba(2, 132, 199, 0.10);
   --badge-local-text: #0369a1;
   --badge-preview-bg: rgba(217, 119, 6, 0.12);

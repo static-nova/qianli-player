@@ -12,13 +12,20 @@ type StreamEntry =
       headers: Record<string, string>;
       expiresAt: number;
       cacheKey?: string;
+      bypassCache?: boolean;
     }
   | {
       kind: 'local';
       filePath: string;
       contentType: string;
       expiresAt: number;
+      trackId?: string;
     };
+
+export type LocalFileAuthorizer = (info: {
+  filePath: string;
+  trackId?: string;
+}) => { filePath: string; contentType?: string } | null;
 
 interface LocalCoverEntry {
   data: Buffer;
@@ -81,6 +88,90 @@ function parseSingleByteRange(rangeHeader: string | undefined, totalSize: number
     return { kind: 'unsatisfiable' };
   }
   return { kind: 'ok', start, end: Math.min(end, totalSize - 1) };
+}
+
+/** 分类响应 Content-Type：明确拒绝 HTML/JSON/XML/文本等错误页，兼容常见音频与通用二进制流。 */
+function classifyCacheableContentType(rawHeader: string | null): 'audio' | 'sniff' | 'reject' {
+  const mime = (rawHeader ?? '').split(';')[0].trim().toLowerCase();
+  if (!mime || mime === 'application/octet-stream' || mime === 'binary/octet-stream') {
+    return 'sniff';
+  }
+  if (
+    mime.startsWith('text/') ||
+    mime.startsWith('image/') ||
+    mime.startsWith('multipart/') ||
+    mime === 'application/json' ||
+    mime.endsWith('+json') ||
+    mime === 'application/xml' ||
+    mime === 'application/xhtml+xml' ||
+    mime.endsWith('+xml') ||
+    mime === 'application/javascript' ||
+    mime === 'application/ecmascript'
+  ) {
+    return 'reject';
+  }
+  if (
+    mime.startsWith('audio/') ||
+    mime === 'application/ogg' ||
+    mime === 'application/mp4' ||
+    mime === 'application/flac' ||
+    mime === 'application/x-flac' ||
+    mime === 'video/mp4' ||
+    mime === 'video/webm' ||
+    mime === 'video/ogg'
+  ) {
+    return 'audio';
+  }
+  return 'reject';
+}
+
+function looksLikeTextErrorPayload(buf: Buffer): boolean {
+  let offset = 0;
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    offset = 3;
+  }
+  while (offset < buf.length && (buf[offset] === 0x20 || buf[offset] === 0x09 || buf[offset] === 0x0a || buf[offset] === 0x0d)) {
+    offset++;
+  }
+  if (offset >= buf.length) return false;
+  const prefix = buf.subarray(offset, offset + 16).toString('utf-8').toLowerCase();
+  return (
+    prefix.startsWith('<!doctype') ||
+    prefix.startsWith('<html') ||
+    prefix.startsWith('<head') ||
+    prefix.startsWith('<body') ||
+    prefix.startsWith('<?xml') ||
+    prefix.startsWith('<error') ||
+    prefix.startsWith('<title') ||
+    prefix.startsWith('{"') ||
+    prefix.startsWith('["')
+  );
+}
+
+function hasKnownAudioSignature(buf: Buffer): boolean {
+  if (buf.length < 4) return false;
+  // ID3v2
+  if (buf[0] === 0x49 && buf[1] === 0x44 && buf[2] === 0x33) return true;
+  // MPEG / ADTS frame sync
+  if (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0 && (buf[1] & 0x18) !== 0x08 && (buf[1] & 0x06) !== 0x00) {
+    return true;
+  }
+  // fLaC / OggS / MAC  / wvpk
+  const head4 = buf.subarray(0, 4).toString('ascii');
+  if (head4 === 'fLaC' || head4 === 'OggS' || head4 === 'MAC ' || head4 === 'wvpk') return true;
+  // EBML (WebM/MKA)
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return true;
+  // ASF/WMA
+  if (buf[0] === 0x30 && buf[1] === 0x26 && buf[2] === 0xb2 && buf[3] === 0x75) return true;
+  // RIFF....WAVE / FORM....AIFF/AIFC
+  if (buf.length >= 12) {
+    const form8 = buf.subarray(8, 12).toString('ascii');
+    if (head4 === 'RIFF' && form8 === 'WAVE') return true;
+    if (head4 === 'FORM' && (form8 === 'AIFF' || form8 === 'AIFC')) return true;
+  }
+  // MP4 / M4A ftyp box
+  if (buf.length >= 8 && buf.subarray(4, 8).toString('ascii') === 'ftyp') return true;
+  return false;
 }
 
 /** 仅允许带明确 Content-Length 的完整 200 OK 或覆盖完整文件 0-(total-1)/total 的 206（且无 content-encoding）写入磁盘缓存。 */
@@ -196,6 +287,26 @@ export class AudioProxyServer {
     this.coverReader = reader;
   }
 
+  private localFileAuthorizer: LocalFileAuthorizer | null = null;
+
+  setLocalFileAuthorizer(authorizer: LocalFileAuthorizer | null): void {
+    this.localFileAuthorizer = authorizer;
+  }
+
+  /** 主动吊销所有已失去目录授权的本地文件令牌（防止目录移除后重加复活旧 URL）。 */
+  revokeUnauthorizedLocalFiles(): number {
+    if (!this.localFileAuthorizer) return 0;
+    let revoked = 0;
+    for (const [token, entry] of [...this.tokens.entries()]) {
+      if (entry.kind !== 'local') continue;
+      if (!this.localFileAuthorizer({ filePath: entry.filePath, trackId: entry.trackId })) {
+        this.tokens.delete(token);
+        revoked += 1;
+      }
+    }
+    return revoked;
+  }
+
   private readonly covers = new Map<string, LocalCoverEntry>();
   private readonly allowLoopbackUpstream: boolean;
   private readonly connectTimeoutMs: number;
@@ -270,7 +381,7 @@ export class AudioProxyServer {
     targetUrl: string,
     headers: Record<string, string> = {},
     ttlMs: number = DEFAULT_TTL_MS,
-    options?: { cacheKey?: string }
+    options?: { cacheKey?: string; bypassCache?: boolean }
   ): { streamUrl: string; expiresAt: number } {
     if (!this.port) throw new Error('AudioProxyServer is not started');
     if (!Number.isFinite(ttlMs)) {
@@ -289,12 +400,14 @@ export class AudioProxyServer {
     const token = crypto.randomBytes(24).toString('base64url');
     const expiresAt = Date.now() + ttlMs;
     const cacheKey = options?.cacheKey?.trim() || undefined;
+    const bypassCache = Boolean(options?.bypassCache);
     this.tokens.set(token, {
       kind: 'remote',
       targetUrl: parsedUrl.toString(),
       headers,
       expiresAt,
-      ...(cacheKey ? { cacheKey } : {})
+      ...(cacheKey ? { cacheKey } : {}),
+      ...(bypassCache ? { bypassCache: true } : {})
     });
     return {
       streamUrl: `http://127.0.0.1:${this.port}/stream/${token}`,
@@ -306,7 +419,8 @@ export class AudioProxyServer {
   registerLocalFile(
     filePath: string,
     contentType: string,
-    ttlMs: number = DEFAULT_TTL_MS
+    ttlMs: number = DEFAULT_TTL_MS,
+    options?: { trackId?: string }
   ): { streamUrl: string; expiresAt: number } {
     if (!this.port) throw new Error('AudioProxyServer is not started');
     if (!Number.isFinite(ttlMs)) {
@@ -329,7 +443,8 @@ export class AudioProxyServer {
       kind: 'local',
       filePath,
       contentType: contentType?.trim() || 'application/octet-stream',
-      expiresAt
+      expiresAt,
+      ...(options?.trackId ? { trackId: options.trackId } : {})
     });
     return {
       streamUrl: `http://127.0.0.1:${this.port}/stream/${token}`,
@@ -376,12 +491,13 @@ export class AudioProxyServer {
     headers: Record<string, string>,
     signal: AbortSignal
   ): Promise<Response> {
-    let currentUrl = this.assertAllowedUpstreamUrl(initialUrl).toString();
+    let currentUrl = this.assertAllowedUpstreamUrl(initialUrl);
+    let requestHeaders = new Headers(headers);
 
     for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
       const res = await fetch(currentUrl, {
         method,
-        headers,
+        headers: requestHeaders,
         redirect: 'manual',
         signal
       });
@@ -406,7 +522,14 @@ export class AudioProxyServer {
       } catch {
         throw new Error('Invalid redirect Location');
       }
-      currentUrl = this.assertAllowedUpstreamUrl(nextUrl.toString()).toString();
+      const validated = this.assertAllowedUpstreamUrl(nextUrl.toString());
+      if (validated.origin !== currentUrl.origin) {
+        // 跨源后不再恢复原凭据，即使后续跳转回初始域名。
+        requestHeaders = new Headers(requestHeaders);
+        requestHeaders.delete('cookie');
+        requestHeaders.delete('authorization');
+      }
+      currentUrl = validated;
     }
 
     throw new Error('Too many upstream redirects');
@@ -528,11 +651,26 @@ export class AudioProxyServer {
       return;
     }
 
-    // 本地音频文件：完全绕过 AudioDiskCache，直接切片流式响应
+    // 本地音频文件：每次请求重验目录授权与规范 realpath，完全绕过 AudioDiskCache
     if (entry.kind === 'local') {
+      let authorizedPath = entry.filePath;
+      let authorizedContentType = entry.contentType;
+      if (this.localFileAuthorizer) {
+        const auth = this.localFileAuthorizer({ filePath: entry.filePath, trackId: entry.trackId });
+        if (!auth) {
+          this.tokens.delete(token);
+          res.writeHead(404, { 'Cache-Control': 'no-store' });
+          res.end('Local file authorization revoked');
+          return;
+        }
+        authorizedPath = auth.filePath;
+        if (auth.contentType) authorizedContentType = auth.contentType;
+      }
       let stat: fs.Stats;
+      let canonicalPath: string;
       try {
-        stat = fs.statSync(entry.filePath);
+        canonicalPath = fs.realpathSync(authorizedPath);
+        stat = fs.statSync(canonicalPath);
         if (!stat.isFile()) {
           res.writeHead(404, { 'Cache-Control': 'no-store' });
           res.end('Local file unavailable');
@@ -544,15 +682,15 @@ export class AudioProxyServer {
         return;
       }
       this.serveDiskFile(req, res, {
-        filePath: entry.filePath,
+        filePath: canonicalPath,
         size: stat.size,
-        contentType: entry.contentType
+        contentType: authorizedContentType
       });
       return;
     }
 
-    // 磁盘缓存命中：直接本地文件切片响应，零上游请求
-    if (this.diskCache && entry.cacheKey) {
+    // 磁盘缓存命中（bypassCache=true 时跳过读取以强制重访上游）
+    if (this.diskCache && entry.cacheKey && !entry.bypassCache) {
       const cached = this.diskCache.get(entry.cacheKey);
       if (cached) {
         this.serveDiskFile(req, res, cached);
@@ -658,8 +796,12 @@ export class AudioProxyServer {
         return;
       }
 
-      const expectedCacheSize =
+      const cacheMimeClass =
         this.diskCache && entry.cacheKey
+          ? classifyCacheableContentType(upstream.headers.get('content-type'))
+          : 'reject';
+      const expectedCacheSize =
+        this.diskCache && entry.cacheKey && cacheMimeClass !== 'reject'
           ? resolveCacheableExpectedSize(upstream, hasContentEncoding)
           : false;
       if (expectedCacheSize !== false && this.diskCache && entry.cacheKey) {
@@ -700,9 +842,19 @@ export class AudioProxyServer {
       });
 
       if (writeSession) {
-        // 尾块落盘屏障：仅暂存最后一片直至 commit 原子 rename 完成再推送收尾，
-        // 既保持流式首帧零阻塞，又保证客户端收到最后一字节时磁盘缓存已 100% 可命中
+        // 尾块落盘屏障 + 首包内容嗅探 + 背压保护：
+        // 若磁盘慢/停滞或首包为 HTML/JSON/非音频内容，立即中止缓存分支并继续向客户端直通播放
         let pendingChunk: Buffer | null = null;
+        let sniffBuf: Buffer = Buffer.alloc(0);
+        let sniffDecided = false;
+        const maxDrainWaitMs = Math.max(50, Math.min(1000, Math.floor(this.idleTimeoutMs / 2)));
+        const detachCacheSession = () => {
+          const dead = writeSession;
+          writeSession = null;
+          if (dead) {
+            void dead.abort().catch(() => {});
+          }
+        };
         const tee = new Transform({
           transform(chunk, _encoding, callback) {
             const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
@@ -710,18 +862,95 @@ export class AudioProxyServer {
               callback();
               return;
             }
-            if (writeSession && !abortedOrErrored) {
-              writeSession.write(buf);
+            if (!writeSession || abortedOrErrored) {
+              if (pendingChunk) {
+                this.push(pendingChunk);
+                pendingChunk = null;
+              }
+              this.push(buf);
+              callback();
+              return;
             }
+
+            if (!sniffDecided) {
+              sniffBuf = sniffBuf.length < 32 ? Buffer.concat([sniffBuf, buf]).subarray(0, 32) : sniffBuf;
+              if (looksLikeTextErrorPayload(sniffBuf)) {
+                detachCacheSession();
+                sniffDecided = true;
+                if (pendingChunk) {
+                  this.push(pendingChunk);
+                  pendingChunk = null;
+                }
+                this.push(buf);
+                callback();
+                return;
+              }
+              if (cacheMimeClass === 'audio' || sniffBuf.length >= 12) {
+                sniffDecided = true;
+                if (cacheMimeClass === 'sniff' && !hasKnownAudioSignature(sniffBuf)) {
+                  detachCacheSession();
+                  if (pendingChunk) {
+                    this.push(pendingChunk);
+                    pendingChunk = null;
+                  }
+                  this.push(buf);
+                  callback();
+                  return;
+                }
+              }
+            }
+
+            const writeOk = writeSession.write(buf);
             if (pendingChunk) {
               this.push(pendingChunk);
             }
             pendingChunk = buf;
+
+            if (writeOk === false) {
+              if (writeSession.isAborted?.() || !writeSession.waitForDrain) {
+                detachCacheSession();
+                if (pendingChunk) {
+                  this.push(pendingChunk);
+                  pendingChunk = null;
+                }
+                callback();
+                return;
+              }
+              if (idleTimer) clearTimeout(idleTimer);
+              void writeSession
+                .waitForDrain(maxDrainWaitMs)
+                .then((drained) => {
+                  if (!drained) {
+                    detachCacheSession();
+                    if (pendingChunk && !res.destroyed) {
+                      this.push(pendingChunk);
+                      pendingChunk = null;
+                    }
+                  }
+                  if (!abortedOrErrored && !streamEndedCleanly) {
+                    resetIdleTimer();
+                  }
+                  callback();
+                })
+                .catch(() => {
+                  detachCacheSession();
+                  callback();
+                });
+              return;
+            }
             callback();
           },
           flush(callback) {
             clearTimers();
             streamEndedCleanly = true;
+            if (!sniffDecided && writeSession) {
+              if (
+                looksLikeTextErrorPayload(sniffBuf) ||
+                (cacheMimeClass === 'sniff' && !hasKnownAudioSignature(sniffBuf))
+              ) {
+                detachCacheSession();
+              }
+            }
             const session = writeSession;
             writeSession = null;
             const finish = () => {

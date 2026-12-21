@@ -1,0 +1,43 @@
+import { isOnlineProviderId, getProviderDescriptor } from '@shared/providers';
+import type { OnlineProviderId } from '@shared/types';
+
+interface ProviderTabsProps<T extends OnlineProviderId | 'all'> {
+  label: string;
+  options: readonly T[];
+  selected: T;
+  onSelect: (provider: T) => void;
+}
+
+export function ProviderTabs<T extends OnlineProviderId | 'all'>({
+  label, options, selected, onSelect
+}: ProviderTabsProps<T>) {
+  if (options.length < 2) return null;
+  return (
+    <div
+      role="group"
+      aria-label={label}
+      className="inline-flex items-center gap-0.5 rounded-full p-[3px] shrink-0"
+      style={{ background: 'var(--surface-1)', border: '1px solid var(--divider)' }}
+    >
+      {options.map(id => {
+        const active = selected === id;
+        const meta = isOnlineProviderId(id) ? getProviderDescriptor(id) : null;
+        return (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={active}
+            onClick={() => { if (!active) onSelect(id); }}
+            className="qianli-press acrylic-hover rounded-full h-7 px-3.5 text-[12px] font-medium transition-colors cursor-pointer"
+            style={active ? {
+              background: meta?.badgeBg ?? 'var(--am-accent-soft)',
+              color: meta?.badgeText ?? 'var(--am-accent-text)'
+            } : { color: 'var(--text-secondary)' }}
+          >
+            {meta ? (meta.shortName.length <= 2 ? meta.name : meta.shortName) : '全部'}
+          </button>
+        );
+      })}
+    </div>
+  );
+}

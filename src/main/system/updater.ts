@@ -106,6 +106,7 @@ export class AppUpdater {
   private readonly logger?: AppLogger;
   private lastCheckResult: UpdateCheckResult | null = null;
   private downloading = false;
+  private installPromise: Promise<boolean> | null = null;
 
   constructor(options?: AppUpdaterOptions) {
     this.isPackaged = options?.isPackaged ?? Boolean(app.isPackaged);
@@ -196,43 +197,54 @@ export class AppUpdater {
     }
   }
 
-  async downloadAndInstall(): Promise<boolean> {
-    if (!this.isSupported() || this.downloading) {
-      return false;
+  downloadAndInstall(): Promise<boolean> {
+    if (!this.isSupported()) {
+      return Promise.resolve(false);
     }
-
-    if (this.lastCheckResult?.status !== 'available') {
-      const checked = await this.checkForUpdates();
-      if (checked.status !== 'available') {
-        return false;
-      }
+    if (this.installPromise) {
+      return this.installPromise;
     }
 
     this.downloading = true;
-    try {
-      const autoUpdater = await this.getConfiguredAutoUpdater();
-      const progressListener = (info: AutoUpdaterProgressLike) => {
-        this.onProgress?.(toDownloadProgress(info));
-      };
-      autoUpdater.on('download-progress', progressListener);
-      try {
-        await autoUpdater.downloadUpdate();
-      } finally {
-        if (typeof autoUpdater.off === 'function') {
-          autoUpdater.off('download-progress', progressListener);
-        } else if (typeof autoUpdater.removeListener === 'function') {
-          autoUpdater.removeListener('download-progress', progressListener);
+    const task = (async (): Promise<boolean> => {
+      if (this.lastCheckResult?.status !== 'available') {
+        const checked = await this.checkForUpdates();
+        if (checked.status !== 'available') {
+          return false;
         }
       }
 
-      this.logger?.log('info', 'update downloaded; invoking quitAndInstall');
-      autoUpdater.quitAndInstall(false, true);
-      return true;
-    } catch (err) {
-      this.logger?.log('error', 'downloadAndInstall failed', err);
-      return false;
-    } finally {
+      try {
+        const autoUpdater = await this.getConfiguredAutoUpdater();
+        const progressListener = (info: AutoUpdaterProgressLike) => {
+          this.onProgress?.(toDownloadProgress(info));
+        };
+        autoUpdater.on('download-progress', progressListener);
+        try {
+          await autoUpdater.downloadUpdate();
+        } finally {
+          if (typeof autoUpdater.off === 'function') {
+            autoUpdater.off('download-progress', progressListener);
+          } else if (typeof autoUpdater.removeListener === 'function') {
+            autoUpdater.removeListener('download-progress', progressListener);
+          }
+        }
+
+        this.logger?.log('info', 'update downloaded; invoking quitAndInstall');
+        autoUpdater.quitAndInstall(false, true);
+        return true;
+      } catch (err) {
+        this.logger?.log('error', 'downloadAndInstall failed', err);
+        return false;
+      }
+    })().finally(() => {
       this.downloading = false;
-    }
+      if (this.installPromise === task) {
+        this.installPromise = null;
+      }
+    });
+
+    this.installPromise = task;
+    return task;
   }
 }

@@ -1,3 +1,4 @@
+import { isOnlineProviderId, hasProviderCapability } from '@shared/providers';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignLeft,
@@ -1181,7 +1182,7 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
   const showCover = Boolean(currentTrack.coverUrl) && brokenCoverUid !== currentTrack.uid;
 
   const isLiked =
-    currentTrack.provider === 'netease'
+    isOnlineProviderId(currentTrack.provider)
       ? (likedIds[currentTrack.provider] ?? []).includes(currentTrack.id)
       : false;
   const isLiking = likingTrackUid === currentTrack.uid;
@@ -1434,7 +1435,7 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
               </p>
             </div>
 
-            {!isLocalTrack && (
+            {currentTrack && hasProviderCapability(currentTrack.provider, 'library.toggleLike') && (
               <div className="flex items-center shrink-0 pt-0.5">
                 <button
                   type="button"

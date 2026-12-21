@@ -404,6 +404,24 @@ describe('DesktopLyricsController', () => {
     });
   });
 
+  it('Item 03: ignores ELECTRON_RENDERER_URL when packaged and scopes preload window role', () => {
+    process.env.ELECTRON_RENDERER_URL = 'http://localhost:5173';
+    electronMock.app.isPackaged = true;
+    try {
+      const controller = new DesktopLyricsController();
+      controller.open();
+      const win = electronMock.createdWindows[0];
+      expect(win.loadURL).not.toHaveBeenCalled();
+      expect(win.loadFile).toHaveBeenCalledWith(expect.stringContaining('index.html'), {
+        hash: '/desktop-lyrics'
+      });
+      const wp = win.options.webPreferences as { additionalArguments?: string[] };
+      expect(wp.additionalArguments).toContain('--qianli-window=desktop-lyrics');
+    } finally {
+      electronMock.app.isPackaged = false;
+    }
+  });
+
   it('applies click-through lock with forward:true and syncs state', () => {
     const onLockedChanged = vi.fn();
     const controller = new DesktopLyricsController({ onLockedChanged });
@@ -701,7 +719,7 @@ describe('Preload Desktop Lyrics State Buffer & Drag Bridge', () => {
     const argv = process.argv;
     try {
       process.argv = [...argv, '--qianli-cover-port=45678'];
-      await import('../src/preload/index');
+      await import('../../src/preload/index');
     } finally {
       process.argv = argv;
     }

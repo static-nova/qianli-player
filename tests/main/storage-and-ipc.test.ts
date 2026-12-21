@@ -5,6 +5,8 @@ import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS } from '@shared/ipc-channels';
 import { ProviderError } from '@main/providers/provider.interface';
+import { ProviderRegistry } from '@main/providers/registry';
+import { PROVIDER_DESCRIPTORS } from '@shared/providers';
 
 const electronMock = vi.hoisted(() => {
   let encryptionAvailable = true;
@@ -37,6 +39,7 @@ const electronMock = vi.hoisted(() => {
       registeredShortcuts.clear();
       themeSource = 'dark';
       shouldUseDarkColors = true;
+      electronMock.app.isPackaged = false;
       electronMock.app.setLoginItemSettings.mockClear();
       electronMock.app.quit.mockClear();
       electronMock.app.getVersion.mockClear();
@@ -150,13 +153,14 @@ import {
   readNativeWindowHandle,
   WM_NCACTIVATE
 } from '@main/window/win32-backdrop-guard';
-import { createProdCspPlugin, PROD_META_CSP } from '../electron.vite.config';
+import { createProdCspPlugin, PROD_META_CSP } from '../../electron.vite.config';
 import {
   assertAuthorizedSender,
   assertBoundedInt,
   assertNumericId,
   assertOptionalAudioQuality,
   assertPersistedState,
+  assertProviderEntityId,
   assertProviderId,
   assertSearchType,
   assertSystemSettingsPayload,
@@ -180,6 +184,48 @@ describe('CredentialStore', () => {
 
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('keeps independent encrypted sessions when one platform logs out of a locked vault', () => {
+    const initial = new CredentialStore(tmpDir);
+    const qq = { v: 1 as const, cookie: 'uin=7; qm_keyst=private', loginType: 'qq', refreshToken: 'refresh' };
+    expect(initial.setCredentialPayload('qq', qq)).toEqual({ persistence: 'persisted' });
+    expect(initial.setCookie('netease', 'MUSIC_U=one')).toEqual({ persistence: 'persisted' });
+    const both = new CredentialStore(tmpDir);
+    expect(both.getCredentialPayload('qq')).toEqual(qq);
+    expect(both.getCookie('netease')).toBe('MUSIC_U=one');
+    const file = path.join(tmpDir, 'credentials.vault.json');
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(raw.encrypted).toBe(true);
+    expect(Buffer.from(raw.data.qq, 'base64').toString()).toBe('enc:' + JSON.stringify(qq));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      electronMock.setEncryptionAvailable(false);
+      const locked = new CredentialStore(tmpDir);
+      expect(locked.clearCookie('qq')).toMatchObject({ reason: 'vault-locked', logoutMarkerWritten: true });
+      expect(locked.hasPendingClear('netease')).toBe(false);
+    } finally {
+      warn.mockRestore();
+      electronMock.setEncryptionAvailable(true);
+    }
+    const restored = new CredentialStore(tmpDir);
+    expect(restored.getCookie('netease')).toBe('MUSIC_U=one');
+    expect(restored.getCredentialPayload('qq')).toBeUndefined();
+    expect(new CredentialStore(tmpDir).getCookie('qq')).toBe('');
+  });
+
+  it('reads legacy encrypted cookies and keeps structured credentials out of cookie headers', () => {
+    const store = new CredentialStore(tmpDir);
+    store.setCookie('netease', 'MUSIC_U=legacy');
+    const upgraded = new CredentialStore(tmpDir);
+    expect(upgraded.getCredentialPayload('netease')).toEqual({ v: 1, cookie: 'MUSIC_U=legacy' });
+    const payload = { v: 1 as const, cookie: 'MUSIC_U=test', refreshToken: 'private', expiresAt: 12345 };
+    expect(upgraded.setCredentialPayload('netease', payload)).toEqual({ persistence: 'persisted' });
+    const restored = new CredentialStore(tmpDir);
+    expect(restored.getCookie('netease')).toBe('MUSIC_U=test');
+    expect(restored.getCredentialPayload('netease')).toEqual(payload);
+    restored.clearCookie('netease');
+    expect(new CredentialStore(tmpDir).getCredentialPayload('netease')).toBeUndefined();
   });
 
   it('encrypts and persists credentials atomically when safeStorage is available', () => {
@@ -234,6 +280,82 @@ describe('CredentialStore', () => {
     locked.setCookie('netease', 'MUSIC_U=new_temp');
     expect(fs.readFileSync(vaultPath, 'utf-8')).toBe(encryptedDiskContent);
 
+    warnSpy.mockRestore();
+  });
+
+  it('Item 01: reports disk-error/vault-locked/encryption-unavailable and blocks auto-login with logout marker', () => {
+    const vaultPath = path.join(tmpDir, 'credentials.vault.json');
+    const initial = new CredentialStore(tmpDir);
+    const saveRes = initial.setCookie('netease', 'MUSIC_U=saved_token');
+    expect(saveRes).toEqual({ persistence: 'persisted' });
+
+    // 1) 模拟 credentials.vault.json 原子替换失败：当前内存立即清空，写出独立退出标记阻止重启自动登录
+    const origRename = fs.renameSync;
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to) === vaultPath) throw new Error('simulated disk error');
+      return origRename(from, to);
+    });
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const clearRes = initial.clearCookie('netease');
+    expect(clearRes.persistence).toBe('failed');
+    expect(clearRes.reason).toBe('disk-error');
+    expect(clearRes.logoutMarkerWritten).toBe(true);
+    expect(initial.getCookie('netease')).toBe('');
+    expect(initial.hasPendingClear('netease')).toBe(true);
+
+    // 重启后不应恢复旧账号，但仍保留待清理标记
+    renameSpy.mockRestore();
+    const restartedWhileBlocked = new CredentialStore(tmpDir);
+    expect(restartedWhileBlocked.getCookie('netease')).toBe('');
+    expect(restartedWhileBlocked.hasPendingClear('netease')).toBe(false);
+    // 可写启动时已延迟清理完成
+    expect(new CredentialStore(tmpDir).getCookie('netease')).toBe('');
+
+    // 2) 加密服务不可用 + 磁盘存在旧凭据：锁定 vault 不覆写，写出退出标记
+    const seeded = new CredentialStore(tmpDir);
+    expect(seeded.setCookie('netease', 'MUSIC_U=locked_old')).toEqual({ persistence: 'persisted' });
+    const rawVault = fs.readFileSync(vaultPath, 'utf-8');
+    electronMock.setEncryptionAvailable(false);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const locked = new CredentialStore(tmpDir);
+    const lockedClear = locked.clearCookie('netease');
+    expect(lockedClear.persistence).toBe('failed');
+    expect(lockedClear.reason).toBe('vault-locked');
+    expect(lockedClear.logoutMarkerWritten).toBe(true);
+    expect(fs.readFileSync(vaultPath, 'utf-8')).toBe(rawVault);
+    expect(locked.getCookie('netease')).toBe('');
+
+    // 3) 恢复加密服务后再次重试 clearCookie 可彻底清除并解除 pendingClear
+    electronMock.setEncryptionAvailable(true);
+    const recovered = new CredentialStore(tmpDir);
+    expect(recovered.getCookie('netease')).toBe('');
+    const retryRes = recovered.clearCookie('netease');
+    expect(retryRes).toEqual({ persistence: 'persisted' });
+    expect(recovered.hasPendingClear('netease')).toBe(false);
+
+    // 4) 切换账号遭遇写盘失败应返回 failed，不误报已持久化
+    const failSwitchSpy = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+      throw new Error('disk full');
+    });
+    const switchRes = recovered.setCookie('netease', 'MUSIC_U=unsaved_new');
+    expect(switchRes.persistence).toBe('failed');
+    expect(switchRes.reason).toBe('disk-error');
+    failSwitchSpy.mockRestore();
+
+    // 5) 全新无磁盘凭据且加密不可用：写入仅内存生效
+    const freshDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qianli-cred-mem-'));
+    try {
+      electronMock.setEncryptionAvailable(false);
+      const memStore = new CredentialStore(freshDir);
+      expect(memStore.setCookie('netease', 'MUSIC_U=mem_only')).toEqual({
+        persistence: 'memory-only',
+        reason: 'encryption-unavailable'
+      });
+    } finally {
+      fs.rmSync(freshDir, { recursive: true, force: true });
+    }
+
+    errSpy.mockRestore();
     warnSpy.mockRestore();
   });
 
@@ -311,6 +433,20 @@ describe('StateStore & Sanitization', () => {
     expect(sanitizePersistedState({ theme: 'dark', volume: -3, playMode: 'list', queue: [], currentIndex: 0 })?.volume).toBe(0);
     expect(sanitizePersistedState(null)).toBeNull();
     expect(sanitizePersistedState([])).toBeNull();
+  });
+
+  it('preserves mixed-provider queue identities and current index across restart', () => {
+    const track = { title: 'Song', artists: ['Artist'], album: '', coverUrl: '', durationMs: 1000, playable: true };
+    const queue = [
+      { ...track, provider: 'netease' as const, id: '7', uid: 'netease:7' },
+      { ...track, provider: 'qq' as const, id: '007sID', uid: 'qq:007sID' },
+      { ...track, provider: 'local' as const, id: '1234567890abcdef', uid: 'local:1234567890abcdef' }
+    ];
+    const store = new StateStore(tmpDir);
+    expect(store.save({ queue, currentIndex: 1, playMode: 'list', volume: 0.5, theme: 'dark' })).toBe(true);
+    const restored = new StateStore(tmpDir).load();
+    expect(restored?.queue.map(t => t.uid)).toEqual(['netease:7', 'qq:007sID', 'local:1234567890abcdef']);
+    expect(restored?.currentIndex).toBe(1);
   });
 
   it('完整保存大队列和随机顺序，拒绝重复索引', () => {
@@ -441,7 +577,19 @@ describe('StateStore & Sanitization', () => {
       volume: 0.8,
       playMode: 'list',
       currentIndex: 0,
-      queue: [],
+      queue: [
+        {
+          uid: 'netease:1',
+          id: '1',
+          provider: 'netease',
+          title: 'Valid',
+          artists: ['Artist'],
+          album: '',
+          coverUrl: '',
+          durationMs: 120_000,
+          playable: true
+        }
+      ],
       resumeTimeMs: 999_999_999,
       settings: {
         themePreference: 'system',
@@ -556,6 +704,82 @@ describe('Navigation & External URL Guards', () => {
     expect(isAllowedAppNavigation('https://music.163.com', { rendererUrl: '', rendererDir })).toBe(false);
   });
 
+  it('Item 03: ignores ELECTRON_RENDERER_URL when packaged, rejects non-loopback dev URLs, non-index files, and enforces window routes', () => {
+    const rendererDir = path.resolve(os.tmpdir(), 'qianli-renderer-sec');
+    const indexUrl = pathToFileURL(path.join(rendererDir, 'index.html')).toString();
+    const otherInsideUrl = pathToFileURL(path.join(rendererDir, 'other.html')).toString();
+
+    // 打包模式即使带入 ELECTRON_RENDERER_URL 也绝不信任开发地址
+    expect(
+      isAllowedAppNavigation('http://localhost:5173/index.html', {
+        isPackaged: true,
+        rendererUrl: 'http://localhost:5173',
+        rendererDir
+      })
+    ).toBe(false);
+    expect(
+      isAllowedAppNavigation(indexUrl, {
+        isPackaged: true,
+        rendererUrl: 'http://localhost:5173',
+        rendererDir,
+        windowRole: 'main'
+      })
+    ).toBe(true);
+    expect(
+      isAllowedAppNavigation(otherInsideUrl, {
+        isPackaged: true,
+        rendererUrl: '',
+        rendererDir
+      })
+    ).toBe(false);
+
+    // 路由匹配
+    expect(
+      isAllowedAppNavigation(`${indexUrl}#/desktop-lyrics`, {
+        isPackaged: true,
+        rendererDir,
+        windowRole: 'desktop-lyrics'
+      })
+    ).toBe(true);
+    expect(
+      isAllowedAppNavigation(`${indexUrl}#/desktop-lyrics`, {
+        isPackaged: true,
+        rendererDir,
+        windowRole: 'main'
+      })
+    ).toBe(false);
+    expect(
+      isAllowedAppNavigation(`${indexUrl}#/tray-menu`, {
+        isPackaged: true,
+        rendererDir,
+        windowRole: 'tray-menu'
+      })
+    ).toBe(true);
+    expect(
+      isAllowedAppNavigation(indexUrl, {
+        isPackaged: true,
+        rendererDir,
+        windowRole: 'tray-menu'
+      })
+    ).toBe(false);
+
+    // 开发模式下拒绝非本机回环地址与非入口路径
+    expect(
+      isAllowedAppNavigation('https://evil.example/index.html', {
+        isPackaged: false,
+        rendererUrl: 'https://evil.example',
+        rendererDir
+      })
+    ).toBe(false);
+    expect(
+      isAllowedAppNavigation('http://localhost:5173/other.html', {
+        isPackaged: false,
+        rendererUrl: 'http://localhost:5173',
+        rendererDir
+      })
+    ).toBe(false);
+  });
+
   it('normalizes https external URLs and rejects http, file, javascript, and credentialed URLs', () => {
     expect(normalizeSafeExternalUrl('https://music.163.com/song?id=1')).toBe('https://music.163.com/song?id=1');
     expect(normalizeSafeExternalUrl('http://music.163.com/song?id=1')).toBeNull();
@@ -575,6 +799,149 @@ describe('IPC Validation & registerIpcHandlers', () => {
 
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('authorizes generic QR requests, validates variants and suppresses stale confirmations', async () => {
+    const sender = { send: vi.fn() };
+    const event = { sender, senderFrame: { url: 'http://localhost:5173/' } };
+    const session = { key: 'session-id', qrImageDataUrl: 'data:image/png;base64,abc' };
+    const registry = new ProviderRegistry([{
+      id: 'netease',
+      capabilities: { auth: { qr: true } },
+      getSessionRevision: () => 3,
+      startQrLogin: async () => session,
+      pollQrLogin: async (key: string) => ({
+        status: 'confirmed', authStatus: { provider: 'netease', loggedIn: true, sessionRevision: key === session.key ? 3 : 1 }
+      }),
+      cancelPendingLogin: (key: string) => key === session.key
+    } as never]);
+    registerIpcHandlers({
+      getWindow: () => ({ isDestroyed: () => false, webContents: sender }) as unknown as Electron.BrowserWindow,
+      registry, audioProxy: {} as never, stateStore: new StateStore(tmpDir),
+      allowedUrlCheck: url => url === event.senderFrame.url
+    });
+    const start = electronMock.invokeHandlers.get(IPC_CHANNELS.AUTH_QR_START)!;
+    const poll = electronMock.invokeHandlers.get(IPC_CHANNELS.AUTH_QR_POLL)!;
+    const cancel = electronMock.invokeHandlers.get(IPC_CHANNELS.AUTH_QR_CANCEL)!;
+    expect(start).toBeTypeOf('function');
+    expect(await start({ ...event, sender: {} }, 'netease')).toMatchObject({ ok: false });
+    expect(await start(event, 'local')).toMatchObject({ ok: false });
+    expect(await start(event, 'netease', 'wx')).toMatchObject({ ok: false });
+    expect(await start(event, 'netease')).toEqual({ ok: true, data: session });
+    expect(await poll(event, 'netease', ' ')).toMatchObject({ ok: false });
+    await poll(event, 'netease', 'old');
+    expect(sender.send).not.toHaveBeenCalled();
+    await poll(event, 'netease', session.key);
+    expect(sender.send).toHaveBeenCalledOnce();
+    expect(await cancel(event, 'netease', session.key)).toEqual({ ok: true, data: true });
+  });
+
+  it('checks entity IDs by platform', () => {
+    expect(assertProviderEntityId('qq', 'track', '003Az0Xr', 'trackId')).toBe('003Az0Xr');
+    for (const id of ['a'.repeat(65), '../a', 'a\n,b', 'x&uin=1', 'constructor/path', 42]) {
+      expect(() => assertProviderEntityId('qq', 'track', id, 'trackId')).toThrow(ProviderError);
+    }
+    expect(assertProviderEntityId('netease', 'track', ' 123 ', 'trackId')).toBe('123');
+    expect(() => assertProviderEntityId('netease', 'artist', 'A5', 'artistId')).toThrow(ProviderError);
+  });
+
+  it('preserves partial search results and isolates auth and write operations across platforms', async () => {
+    const sender = { send: vi.fn() };
+    const event = { sender, senderFrame: { url: 'http://localhost:5173/' } };
+    const track = { uid: 'qq:Ab12', id: 'Ab12', provider: 'qq' };
+    const searchNetease = vi.fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new ProviderError('AUTH_EXPIRED', '登录过期', 'netease'))
+      .mockRejectedValueOnce(new ProviderError('AUTH_EXPIRED', '缺少平台'));
+    const registry = new ProviderRegistry([
+      {
+        id: 'netease', capabilities: PROVIDER_DESCRIPTORS.netease.capabilities,
+        getAuthStatus: async () => { throw new Error('offline'); },
+        searchTracks: searchNetease
+      } as never,
+      {
+        id: 'qq', capabilities: PROVIDER_DESCRIPTORS.qq.capabilities,
+        getAuthStatus: async () => ({ provider: 'qq', loggedIn: true }),
+        startQrLogin: async (variant: string) => ({ key: variant + '-session', qrImageDataUrl: 'data:image/png;base64,abc' }),
+        searchTracks: async () => [track],
+        getArtistDetail: async (id: string) => ({ artist: { provider: 'qq', id } }),
+        getUserPlaylists: async () => { throw new ProviderError('AUTH_EXPIRED', '登录过期', 'qq'); },
+        toggleLikeTrack: async () => true
+      } as never
+    ]);
+    registerIpcHandlers({
+      getWindow: () => ({ isDestroyed: () => false, webContents: sender }) as unknown as Electron.BrowserWindow,
+      registry, audioProxy: {} as never, stateStore: new StateStore(tmpDir),
+      allowedUrlCheck: url => url === event.senderFrame.url
+    });
+    const invoke = (channel: string, ...args: unknown[]) => electronMock.invokeHandlers.get(channel)!(event, ...args);
+    expect(await invoke(IPC_CHANNELS.AUTH_GET_ALL)).toMatchObject({
+      ok: true, data: { netease: { loggedIn: false, offline: true }, qq: { loggedIn: true } }
+    });
+    expect(await invoke(IPC_CHANNELS.SEARCH_TRACKS, 'song', 'all')).toEqual({
+      ok: true, data: [track], failedProviders: ['netease']
+    });
+    expect(await invoke(IPC_CHANNELS.AUTH_QR_START, 'qq', 'wx')).toMatchObject({
+      ok: true, data: { key: 'wx-session' }
+    });
+    expect(await invoke(IPC_CHANNELS.ARTIST_GET_DETAIL, 'A883', 'qq')).toMatchObject({
+      ok: true, data: { artist: { provider: 'qq', id: 'A883' } }
+    });
+    expect(await invoke(IPC_CHANNELS.LIBRARY_TOGGLE_LIKE, 'qq', 'Ab12', true)).toMatchObject({
+      ok: false, error: { code: 'UNSUPPORTED_CAPABILITY', provider: 'qq' }
+    });
+    await invoke(IPC_CHANNELS.LIBRARY_GET_PLAYLISTS, 'qq');
+    expect(sender.send).toHaveBeenCalledExactlyOnceWith(IPC_CHANNELS.EVENT_AUTH_UPDATED, {
+      provider: 'qq', loggedIn: false, expired: true
+    });
+    sender.send.mockClear();
+    expect(await invoke(IPC_CHANNELS.SEARCH_TRACKS, 'song', 'all')).toEqual({
+      ok: true, data: [track], failedProviders: ['netease']
+    });
+    await invoke(IPC_CHANNELS.SEARCH_TRACKS, 'song', 'all');
+    expect(sender.send).toHaveBeenCalledExactlyOnceWith(IPC_CHANNELS.EVENT_AUTH_UPDATED, {
+      provider: 'netease', loggedIn: false, expired: true
+    });
+  });
+
+  it('rejects disabled and unimplemented provider methods explicitly and isolates failed auth lookups', async () => {
+    const registry = new ProviderRegistry([{
+      id: 'netease', capabilities: { discover: { personalFm: false, toplist: true } },
+      getAuthStatus: async () => { throw new Error('offline'); },
+      getPersonalFm: async () => []
+    } as never]);
+    await expect(registry.getPersonalFm()).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY', provider: 'netease'
+    });
+    await expect(registry.getToplists()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect((await registry.getAllAuthStatus()).netease).toMatchObject({ loggedIn: false, offline: true });
+  });
+
+  it('allows getPlaylistTracks via library.userPlaylists or discover.toplist and forwards nextOffset in IPC', async () => {
+    const sender = { send: vi.fn() };
+    const event = { sender, senderFrame: { url: 'http://localhost:5173/' } };
+    const registry = new ProviderRegistry([
+      {
+        id: 'netease',
+        capabilities: {
+          ...PROVIDER_DESCRIPTORS.netease.capabilities,
+          search: { ...PROVIDER_DESCRIPTORS.netease.capabilities.search, playlist: false },
+          library: { ...PROVIDER_DESCRIPTORS.netease.capabilities.library, userPlaylists: true },
+          discover: { ...PROVIDER_DESCRIPTORS.netease.capabilities.discover, toplist: false }
+        },
+        getPlaylistTracks: async (_id: string, _limit?: number, _offset?: number, reportTotal?: (t: number, n?: number) => void) => {
+          reportTotal?.(250, 100);
+          return [{ uid: 'netease:1', id: '1', provider: 'netease', title: 'A', artists: [], album: '', coverUrl: '', durationMs: 0, playable: true }];
+        }
+      } as never
+    ]);
+    registerIpcHandlers({
+      getWindow: () => ({ isDestroyed: () => false, webContents: sender }) as unknown as Electron.BrowserWindow,
+      registry, audioProxy: {} as never, stateStore: new StateStore(tmpDir),
+      allowedUrlCheck: url => url === event.senderFrame.url
+    });
+    const res = await electronMock.invokeHandlers.get(IPC_CHANNELS.LIBRARY_GET_PLAYLIST_TRACKS)!(event, 'netease', '12', 200, 0);
+    expect(res).toMatchObject({ ok: true, total: 250, nextOffset: 100 });
   });
 
   it('rejects prototype keys, non-numeric IDs, out-of-bounds ints, and invalid themes', () => {
@@ -657,12 +1024,33 @@ describe('IPC Validation & registerIpcHandlers', () => {
       senderFrame: { url: 'https://evil.example/' }
     };
 
-    // assertAuthorizedSender 拦截非法来源帧
+    // assertAuthorizedSender 拦截非法来源帧与非主帧（子帧 / iframe）
     expect(() =>
       assertAuthorizedSender(untrustedEvent, () => mockWindow as unknown as Electron.BrowserWindow, (u) =>
         u.startsWith('http://localhost:5173/')
       )
     ).toThrow(ProviderError);
+
+    const mainFrameObj = { url: 'http://localhost:5173/index.html' };
+    const winWithMainFrame = {
+      isDestroyed: () => false,
+      webContents: { ...mockWebContents, mainFrame: mainFrameObj }
+    };
+    const subFrameObj = { url: 'http://localhost:5173/index.html', parent: mainFrameObj, top: mainFrameObj };
+    expect(() =>
+      assertAuthorizedSender(
+        { sender: winWithMainFrame.webContents, senderFrame: subFrameObj },
+        () => winWithMainFrame as unknown as Electron.BrowserWindow,
+        (u) => u.startsWith('http://localhost:5173/')
+      )
+    ).toThrow(ProviderError);
+    expect(() =>
+      assertAuthorizedSender(
+        { sender: winWithMainFrame.webContents, senderFrame: mainFrameObj },
+        () => winWithMainFrame as unknown as Electron.BrowserWindow,
+        (u) => u.startsWith('http://localhost:5173/')
+      )
+    ).not.toThrow();
 
     // AUTH_EXPIRED 自动向主窗口广播 EVENT_AUTH_UPDATED
     getUserPlaylists.mockRejectedValueOnce(new ProviderError('AUTH_EXPIRED', '登录已失效', 'netease'));
@@ -674,6 +1062,11 @@ describe('IPC Validation & registerIpcHandlers', () => {
       channel: IPC_CHANNELS.EVENT_AUTH_UPDATED,
       payload: { provider: 'netease', loggedIn: false, expired: true }
     });
+
+    sentEvents.length = 0;
+    getUserPlaylists.mockRejectedValueOnce(new ProviderError('AUTH_EXPIRED', '登录已失效'));
+    await getPlaylistsHandler(validEvent, 'netease');
+    expect(sentEvents).toHaveLength(0);
 
     // AUTH_SET_COOKIE 仅在 status.loggedIn 为 true 时广播
     sentEvents.length = 0;
@@ -873,6 +1266,13 @@ describe('IPC Validation & registerIpcHandlers', () => {
     expect(pausedTemplate.some((item) => item.label === '播放')).toBe(true);
     expect(pausedTemplate.some((item) => item.label === '喜欢当前歌曲')).toBe(true);
 
+    updateTrayState(mockTray as unknown as Electron.Tray, {
+      title: '稻香', artist: '周杰伦', isPlaying: true, isLiked: false, canLike: false
+    });
+    expect(electronMock.Menu.buildFromTemplate.mock.calls.at(-1)?.[0]).toContainEqual(
+      expect.objectContaining({ label: '喜欢当前歌曲', enabled: false })
+    );
+
     // 无曲目时回退默认 Tooltip
     updateTrayState(mockTray as unknown as Electron.Tray, null);
     expect(mockTray.setToolTip).toHaveBeenLastCalledWith('浅璃 · Glaze');
@@ -1042,6 +1442,10 @@ describe('IPC Validation & registerIpcHandlers', () => {
     const okSuggest = (await suggestHandler(validEvent, '晴天')) as { ok: boolean };
     expect(okSuggest.ok).toBe(true);
     expect(getSearchSuggestions).toHaveBeenCalledWith('晴天');
+    const suggest = electronMock.invokeHandlers.get(IPC_CHANNELS.SEARCH_SUGGEST)!;
+    expect(await suggest(validEvent, '晴天', 'local')).toMatchObject({ ok: false });
+    expect(await suggest(validEvent, '晴天', 'netease')).toMatchObject({ ok: true });
+    expect(getSearchSuggestions).toHaveBeenLastCalledWith('晴天', 'netease');
 
     const okHot = (await hotHandler(validEvent)) as { ok: boolean; data?: unknown[] };
     expect(okHot.ok).toBe(true);
@@ -1168,6 +1572,36 @@ describe('IPC Validation & registerIpcHandlers', () => {
     expect(scrobbleTrack).toHaveBeenCalledWith('186016', '18907', 42);
   });
 
+  it.each([
+    [{ bitrate: 900_000 }, 'lossless'],
+    [{ bitrate: 300_000 }, 'exhigh'],
+    [{ bitrate: 180_000 }, 'higher'],
+    [{ bitrate: 128_000 }, 'standard'],
+    [{ bitrate: 128_000, quality: 'hires' }, 'hires'],
+    [{ bitrate: 320_000, isPreviewOnly: true }, undefined],
+    [{ bitrate: 0 }, undefined],
+    [{ bitrate: Infinity }, undefined],
+    [{}, undefined]
+  ] as const)('uses stream metadata %j for cache tier %s only', async (metadata, tier) => {
+    const sender = { send: vi.fn() };
+    const raw = { url: 'https://example.com/full.mp3', isPreviewOnly: false, ...metadata };
+    const registerStream = vi.fn(() => ({ streamUrl: 'proxy', expiresAt: Date.now() + 60_000 }));
+    registerIpcHandlers({
+      getWindow: () => ({ isDestroyed: () => false, webContents: sender }) as unknown as Electron.BrowserWindow,
+      registry: { resolveRawStream: vi.fn().mockResolvedValue(raw) } as never,
+      audioProxy: { registerStream } as never,
+      stateStore: new StateStore(tmpDir),
+      allowedUrlCheck: () => true
+    });
+    const stream = electronMock.invokeHandlers.get(IPC_CHANNELS.TRACK_GET_STREAM)!;
+    const event = { sender, senderFrame: { url: 'http://localhost:5173/index.html' } };
+    const result = await stream(event, 'netease', '186016', 'lossless');
+    expect(result).toMatchObject({ ok: true, data: { quality: 'quality' in metadata ? metadata.quality : undefined } });
+    expect(registerStream).toHaveBeenCalledWith(
+      raw.url, undefined, undefined, tier ? { cacheKey: `v2:netease:186016:${tier}` } : undefined
+    );
+  });
+
   it('validates Task 7 cache IPC channels (auth, bounds) and skips cacheKey for 30s VIP previews', async () => {
     const mockWebContents = { send: vi.fn() };
     const mockWindow = {
@@ -1265,7 +1699,7 @@ describe('IPC Validation & registerIpcHandlers', () => {
       { cacheKey: 'v2:netease:186016:lossless' }
     );
 
-    resolveRawStream.mockResolvedValueOnce({ url: 'https://example.com/a.mp3', bitrate: 128000 });
+    resolveRawStream.mockResolvedValueOnce({ url: 'https://example.com/a.mp3', bitrate: 128000, ttlMs: 4567 });
 
     await streamH(validEvent, 'netease', '186017', 'exhigh');
     expect(registerStream).toHaveBeenNthCalledWith(
@@ -1277,6 +1711,7 @@ describe('IPC Validation & registerIpcHandlers', () => {
     );
     await streamH(validEvent, 'netease', '186018', 'lossless');
     expect(registerStream.mock.calls[2][3]).toBeUndefined();
+    expect(registerStream.mock.calls[2][2]).toBe(4567);
   });
 
 
@@ -1786,5 +2221,661 @@ describe('Win32 DWM Backdrop Guard', () => {
 
     destroyed = true;
     expect(keepWin32BackdropActive(fakeWin, { platform: 'win32', postNcActivate })).toBe(false);
+  });
+
+  it('Item 02: suppresses stale/superseded EVENT_AUTH_UPDATED broadcasts in IPC handlers', async () => {
+    const sentEvents: Array<{ channel: string; payload: unknown }> = [];
+    const mainFrame = { url: 'http://localhost:5173/index.html' };
+    const mockWebContents = {
+      mainFrame,
+      send: vi.fn((channel: string, payload: unknown) => {
+        sentEvents.push({ channel, payload });
+      })
+    };
+    const mockWindow = { isDestroyed: () => false, webContents: mockWebContents };
+    const cancelPendingLogin = vi.fn(() => true);
+    const mockProvider = {
+      id: 'netease',
+      capabilities: { auth: { qr: true, manualCookie: true } },
+      getSessionRevision: () => 5,
+      setManualCookie: vi.fn(),
+      logout: vi.fn(async () => ({ provider: 'netease', loggedIn: false, sessionRevision: 5 })),
+      cancelPendingLogin
+    };
+    const mockRegistry = {
+      netease: {
+        ...mockProvider,
+        startQrLogin: vi.fn(),
+        pollQrLogin: vi.fn()
+      },
+      get: vi.fn(() => mockRegistry.netease)
+    };
+    registerIpcHandlers({
+      getWindow: () => mockWindow as unknown as Electron.BrowserWindow,
+      registry: mockRegistry as never,
+      audioProxy: { registerStream: vi.fn() } as never,
+      stateStore: { load: vi.fn(), save: vi.fn() } as never,
+      allowedUrlCheck: (u) => u.startsWith('http://localhost:5173/')
+    });
+    const ev = { sender: mockWebContents, senderFrame: mainFrame };
+
+    // superseded 手动登录不得广播
+    mockProvider.setManualCookie.mockResolvedValueOnce({
+      provider: 'netease',
+      loggedIn: true,
+      superseded: true,
+      sessionRevision: 5
+    });
+    await electronMock.invokeHandlers.get(IPC_CHANNELS.AUTH_SET_COOKIE)!(ev, 'netease', 'MUSIC_U=old');
+    expect(sentEvents).toHaveLength(0);
+
+    // 过期 sessionRevision 的扫码确认不得广播
+    mockRegistry.netease.pollQrLogin.mockResolvedValueOnce({
+      status: 'confirmed',
+      authStatus: { provider: 'netease', loggedIn: true, sessionRevision: 4 }
+    });
+    await electronMock.invokeHandlers.get(IPC_CHANNELS.AUTH_NETEASE_QR_POLL)!(ev, 'old-key');
+    expect(sentEvents).toHaveLength(0);
+
+    // 有效当前 sessionRevision 正常广播
+    mockRegistry.netease.pollQrLogin.mockResolvedValueOnce({
+      status: 'confirmed',
+      authStatus: { provider: 'netease', loggedIn: true, sessionRevision: 5 }
+    });
+    await electronMock.invokeHandlers.get(IPC_CHANNELS.AUTH_NETEASE_QR_POLL)!(ev, 'live-key');
+    expect(sentEvents).toHaveLength(1);
+
+    // AUTH_NETEASE_QR_CANCEL 路由到 cancelPendingLogin
+    const cancelRes = (await electronMock.invokeHandlers.get(IPC_CHANNELS.AUTH_NETEASE_QR_CANCEL)!(ev, 'live-key')) as { ok: boolean };
+    expect(cancelRes.ok).toBe(true);
+    expect(cancelPendingLogin).toHaveBeenCalledWith('live-key');
+  });
+
+  it('Item 06/12: LOCAL_REMOVE_FOLDER revokes local tokens and TRACK_GET_STREAM supports bypassCache/fromCache', async () => {
+    const mainFrame = { url: 'http://localhost:5173/index.html' };
+    const mockWebContents = { mainFrame, send: vi.fn() };
+    const mockWindow = { isDestroyed: () => false, webContents: mockWebContents };
+    const revokeUnauthorizedLocalFiles = vi.fn(() => 1);
+    const registerStream = vi.fn(() => ({ streamUrl: 'http://127.0.0.1:45678/stream/tok', expiresAt: 12345 }));
+    const audioCache = {
+      has: vi.fn(() => true),
+      delete: vi.fn(async () => true),
+      getStats: vi.fn(),
+      clear: vi.fn(),
+      setMaxBytes: vi.fn()
+    };
+    const localLibrary = {
+      removeFolder: vi.fn(async () => ({ folders: [], tracks: [] }))
+    };
+    const mockRegistry = {
+      resolveRawStream: vi.fn(async () => ({
+        url: 'https://cdn.example.com/song.mp3',
+        isPreviewOnly: false,
+        quality: 'exhigh' as const,
+        bitrate: 320000
+      }))
+    };
+
+    registerIpcHandlers({
+      getWindow: () => mockWindow as unknown as Electron.BrowserWindow,
+      registry: mockRegistry as never,
+      audioProxy: { registerStream, registerLocalFile: vi.fn(), revokeUnauthorizedLocalFiles } as never,
+      audioCache: audioCache as never,
+      localLibrary: localLibrary as never,
+      stateStore: { load: vi.fn(), save: vi.fn() } as never,
+      allowedUrlCheck: (u) => u.startsWith('http://localhost:5173/')
+    });
+
+    const ev = { sender: mockWebContents, senderFrame: mainFrame };
+    await electronMock.invokeHandlers.get(IPC_CHANNELS.LOCAL_REMOVE_FOLDER)!(ev, 'C:\\Music');
+    expect(revokeUnauthorizedLocalFiles).toHaveBeenCalledTimes(1);
+
+    const streamH = electronMock.invokeHandlers.get(IPC_CHANNELS.TRACK_GET_STREAM)!;
+    const hitRes = (await streamH(ev, 'netease', '12345', 'exhigh')) as { ok: boolean; data?: { fromCache?: boolean } };
+    expect(hitRes.ok).toBe(true);
+    expect(hitRes.data?.fromCache).toBe(true);
+    expect(registerStream).toHaveBeenLastCalledWith(
+      'https://cdn.example.com/song.mp3',
+      undefined,
+      undefined,
+      { cacheKey: 'v2:netease:12345:exhigh' }
+    );
+
+    const bypassRes = (await streamH(ev, 'netease', '12345', 'exhigh', { bypassCache: true })) as { ok: boolean; data?: { fromCache?: boolean } };
+    expect(bypassRes.ok).toBe(true);
+    expect(bypassRes.data?.fromCache).toBeUndefined();
+    expect(audioCache.delete).toHaveBeenCalledWith('v2:netease:12345:exhigh');
+    expect(registerStream).toHaveBeenLastCalledWith(
+      'https://cdn.example.com/song.mp3',
+      undefined,
+      undefined,
+      { cacheKey: 'v2:netease:12345:exhigh', bypassCache: true }
+    );
+  });
+
+  it('Item 11: resolves portable/installed login-item targets consistently and reports real OS state on failure', async () => {
+    const { resolveLoginItemTarget } = await import('@main/ipc/register-handlers');
+    const localTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qianli-login-'));
+    const fakePortable = path.join(localTmpDir, 'Qianli-Portable.exe');
+    fs.writeFileSync(fakePortable, 'exe');
+
+    const prevPackaged = electronMock.app.isPackaged;
+    electronMock.app.isPackaged = true;
+    const appWithGet = electronMock.app as typeof electronMock.app & {
+      getLoginItemSettings?: ReturnType<typeof vi.fn>;
+    };
+    const origGet = appWithGet.getLoginItemSettings;
+    try {
+      // 安装版使用 process.execPath + --hidden
+      expect(resolveLoginItemTarget(true, {})).toEqual({
+        ok: true,
+        path: process.execPath,
+        args: ['--hidden'],
+        mode: 'installed'
+      });
+
+      // 便携版使用验证过的 PORTABLE_EXECUTABLE_FILE
+      expect(resolveLoginItemTarget(true, { PORTABLE_EXECUTABLE_FILE: fakePortable })).toEqual({
+        ok: true,
+        path: fakePortable,
+        args: ['--hidden'],
+        mode: 'portable'
+      });
+
+      // 便携版路径无效/缺失时绝不回退到临时 process.execPath
+      const badPortable = resolveLoginItemTarget(true, {
+        PORTABLE_EXECUTABLE_DIR: localTmpDir,
+        PORTABLE_EXECUTABLE_FILE: path.join(localTmpDir, 'missing.exe')
+      });
+      expect(badPortable.ok).toBe(false);
+
+      // IPC SETTINGS_APPLY_SYSTEM：当系统拒绝写入或实际状态不一致时返回真实值与错误
+      const mainFrame = { url: 'http://localhost:5173/index.html' };
+      const mockWc = { mainFrame, send: vi.fn() };
+      const mockWin = { isDestroyed: () => false, webContents: mockWc, setBackgroundMaterial: vi.fn() };
+      registerIpcHandlers({
+        getWindow: () => mockWin as unknown as Electron.BrowserWindow,
+        registry: {} as never,
+        audioProxy: { registerStream: vi.fn() } as never,
+        stateStore: { load: vi.fn(), save: vi.fn() } as never,
+        allowedUrlCheck: (u) => u.startsWith('http://localhost:5173/')
+      });
+      const applyH = electronMock.invokeHandlers.get(IPC_CHANNELS.SETTINGS_APPLY_SYSTEM)!;
+      const ev = { sender: mockWc, senderFrame: mainFrame };
+
+      electronMock.app.setLoginItemSettings.mockImplementationOnce(() => {
+        throw new Error('registry access denied');
+      });
+      appWithGet.getLoginItemSettings = vi.fn(() => ({ openAtLogin: false }));
+      const deniedRes = (await applyH(ev, {
+        themePreference: 'dark',
+        windowMaterial: 'acrylic',
+        closeAction: 'tray',
+        launchAtLogin: true,
+        startMinimizedToTray: true,
+        globalMediaShortcuts: false
+      })) as { ok: boolean; data?: { launchAtLogin: boolean; launchAtLoginError?: string } };
+      expect(deniedRes.ok).toBe(true);
+      expect(deniedRes.data?.launchAtLogin).toBe(false);
+      expect(deniedRes.data?.launchAtLoginError).toBeTruthy();
+      expect(electronMock.app.setLoginItemSettings).toHaveBeenLastCalledWith({
+        openAtLogin: true,
+        path: process.execPath,
+        args: ['--hidden']
+      });
+      expect(appWithGet.getLoginItemSettings).toHaveBeenLastCalledWith({
+        path: process.execPath,
+        args: ['--hidden']
+      });
+    } finally {
+      electronMock.app.isPackaged = prevPackaged;
+      if (origGet) appWithGet.getLoginItemSettings = origGet;
+      else delete appWithGet.getLoginItemSettings;
+      fs.rmSync(localTmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Batch 5: StateStore positional remap, sidecar recovery & meta persistence (#13, #14, #15, #27)', () => {
+  let tmpDir: string;
+
+  const makeValidTrack = (id: string, uid = `netease:${id}`) => ({
+    uid,
+    id,
+    provider: 'netease' as const,
+    title: `Track ${id}`,
+    artists: ['Singer'],
+    album: 'Album',
+    coverUrl: '',
+    durationMs: 240_000,
+    playable: true
+  });
+
+  const makeBadTrack = () => ({
+    uid: 'other:bad',
+    id: 'bad',
+    provider: 'other',
+    title: 'Invalid'
+  });
+
+  beforeEach(() => {
+    electronMock.reset();
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qianli-batch5-'));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('#15 remaps currentIndex & shuffleOrder positionally and clears resumeTimeMs when current track is dropped or duplicated', () => {
+    const a = makeValidTrack('1');
+    const b = makeValidTrack('2');
+    const bad = makeBadTrack();
+
+    // 无效项在当前歌曲之前：[bad, A, B], currentIndex=1(A), shuffleOrder=[2,1,0]
+    const beforeCurrent = sanitizePersistedState({
+      theme: 'dark',
+      volume: 0.7,
+      playMode: 'shuffle',
+      queue: [bad, a, b],
+      currentIndex: 1,
+      resumeTimeMs: 30_000,
+      shuffleOrder: [2, 1, 0]
+    });
+    expect(beforeCurrent?.queue.map((t) => t.uid)).toEqual(['netease:1', 'netease:2']);
+    expect(beforeCurrent?.currentIndex).toBe(0);
+    expect(beforeCurrent?.resumeTimeMs).toBe(30_000);
+    expect(beforeCurrent?.shuffleOrder).toEqual([1, 0]);
+
+    // 无效项在当前歌曲之后：[A, B, bad], currentIndex=1(B)
+    const afterCurrent = sanitizePersistedState({
+      theme: 'dark',
+      volume: 0.7,
+      playMode: 'list',
+      queue: [a, b, bad],
+      currentIndex: 1,
+      resumeTimeMs: 42_000
+    });
+    expect(afterCurrent?.currentIndex).toBe(1);
+    expect(afterCurrent?.resumeTimeMs).toBe(42_000);
+
+    // 无效项恰好为当前项且队列含重复歌曲：[A, bad, A], currentIndex=1 -> 不得错认重复项
+    const atCurrentDup = sanitizePersistedState({
+      theme: 'dark',
+      volume: 0.7,
+      playMode: 'list',
+      queue: [a, bad, a],
+      currentIndex: 1,
+      resumeTimeMs: 55_000
+    });
+    expect(atCurrentDup?.queue).toHaveLength(2);
+    expect(atCurrentDup?.currentIndex).toBe(-1);
+    expect(atCurrentDup?.resumeTimeMs).toBeUndefined();
+
+    // 重复歌曲存活：[A, bad, A], currentIndex=2 -> 新索引 1 并保留进度
+    const dupSurvives = sanitizePersistedState({
+      theme: 'dark',
+      volume: 0.7,
+      playMode: 'list',
+      queue: [a, bad, a],
+      currentIndex: 2,
+      resumeTimeMs: 45_000
+    });
+    expect(dupSurvives?.currentIndex).toBe(1);
+    expect(dupSurvives?.resumeTimeMs).toBe(45_000);
+
+    // 分文件加载失败时清除 resumeTimeMs 并保留偏好
+    const store = new StateStore(tmpDir);
+    const largeQueue = Array.from({ length: 201 }, (_, i) => makeValidTrack(String(i)));
+    expect(
+      store.save({
+        queue: largeQueue,
+        currentIndex: 10,
+        playMode: 'list',
+        volume: 0.35,
+        theme: 'light',
+        resumeTimeMs: 65_000
+      })
+    ).toBe(true);
+    const slotFile = path.join(tmpDir, 'playback-queue-0.json');
+    const slotAlt = path.join(tmpDir, 'playback-queue-1.json');
+    if (fs.existsSync(slotFile)) fs.unlinkSync(slotFile);
+    if (fs.existsSync(slotAlt)) fs.unlinkSync(slotAlt);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const recovered = new StateStore(tmpDir).load();
+    warnSpy.mockRestore();
+    expect(recovered?.queue).toHaveLength(0);
+    expect(recovered?.currentIndex).toBe(-1);
+    expect(recovered?.resumeTimeMs).toBeUndefined();
+    expect(recovered?.volume).toBe(0.35);
+    expect(recovered?.theme).toBe('light');
+  });
+
+  it('#14/#27 persists 199/200 inline, 201/500 via sidecar, rebuilds on missing/truncated/corrupt, and preserves old snapshot on rebuild failure', () => {
+    // 199 / 200 首内联保存；201 / 500 首走分文件且保留重复项位置、索引、随机顺序
+    for (const count of [199, 200, 201, 500]) {
+      const caseDir = fs.mkdtempSync(path.join(tmpDir, `q-${count}-`));
+      try {
+        const s = new StateStore(caseDir);
+        const queue = Array.from({ length: count }, (_, i) =>
+          makeValidTrack(i === 5 || i === 150 ? 'dup' : String(i), i === 5 || i === 150 ? 'netease:dup' : `netease:${i}`)
+        );
+        const shuffleOrder = queue.map((_, i) => count - 1 - i);
+        const currentIndex = count > 150 ? 150 : 1;
+        expect(
+          s.save({
+            queue,
+            shuffleOrder,
+            currentIndex,
+            playMode: 'shuffle',
+            volume: 0.6,
+            theme: 'dark',
+            resumeTimeMs: 12_345
+          })
+        ).toBe(true);
+
+        const files = fs.readdirSync(caseDir);
+        const hasSidecar = files.some((f) => f.startsWith('playback-queue-'));
+        expect(hasSidecar).toBe(count > 200);
+
+        const loaded = new StateStore(caseDir).load();
+        expect(loaded?.queue).toHaveLength(count);
+        expect(loaded?.queue[5].uid).toBe('netease:dup');
+        expect(loaded?.queue[150].uid).toBe('netease:dup');
+        expect(loaded?.currentIndex).toBe(currentIndex);
+        expect(loaded?.resumeTimeMs).toBe(12_345);
+        expect(loaded?.shuffleOrder).toEqual(shuffleOrder);
+      } finally {
+        fs.rmSync(caseDir, { recursive: true, force: true });
+      }
+    }
+
+    // 201 首：缺失、截断、头尾损坏 -> 保存/元数据保存自动重建到备用槽
+    const store = new StateStore(tmpDir);
+    const q201 = Array.from({ length: 201 }, (_, i) => makeValidTrack(String(i)));
+    const order201 = q201.map((_, i) => 200 - i);
+    expect(
+      store.save(
+        {
+          queue: q201,
+          shuffleOrder: order201,
+          currentIndex: 20,
+          playMode: 'shuffle',
+          volume: 0.5,
+          theme: 'dark',
+          resumeTimeMs: 10_000
+        },
+        1
+      )
+    ).toBe(true);
+
+    const activeSidecarPath = () => {
+      const stateJson = JSON.parse(fs.readFileSync(path.join(tmpDir, 'player-state.json'), 'utf8'));
+      return path.join(tmpDir, `playback-queue-${stateJson.queueSlot}.json`);
+    };
+
+    // 1) 删除当前分文件后仅改音量保存 -> 自动重建并切换槽位
+    const firstSlotPath = activeSidecarPath();
+    fs.unlinkSync(firstSlotPath);
+    expect(
+      store.saveMeta({
+        queueVersion: 1,
+        currentIndex: 20,
+        playMode: 'shuffle',
+        volume: 0.3,
+        theme: 'dark',
+        resumeTimeMs: 10_000
+      }).saved
+    ).toBe(true);
+    const secondSlotPath = activeSidecarPath();
+    expect(secondSlotPath).not.toBe(firstSlotPath);
+    let reloaded = new StateStore(tmpDir).load();
+    expect(reloaded?.queue).toHaveLength(201);
+    expect(reloaded?.volume).toBe(0.3);
+    expect(reloaded?.shuffleOrder).toEqual(order201);
+
+    // 2) 截断当前分文件 -> 通过 save 自动重建
+    fs.truncateSync(secondSlotPath, 10);
+    expect(
+      store.save(
+        {
+          queue: q201,
+          shuffleOrder: order201,
+          currentIndex: 21,
+          playMode: 'shuffle',
+          volume: 0.4,
+          theme: 'light',
+          resumeTimeMs: 20_000
+        },
+        1
+      )
+    ).toBe(true);
+    const thirdSlotPath = activeSidecarPath();
+    expect(thirdSlotPath).not.toBe(secondSlotPath);
+    reloaded = new StateStore(tmpDir).load();
+    expect(reloaded?.queue).toHaveLength(201);
+    expect(reloaded?.currentIndex).toBe(21);
+    expect(reloaded?.volume).toBe(0.4);
+
+    // 3) 头部字节损坏（保持文件大小与 mtime/ctime 尝试模拟原位篡改）
+    const origBuf = fs.readFileSync(thirdSlotPath);
+    const origStat = fs.statSync(thirdSlotPath);
+    const badBuf = Buffer.from(origBuf);
+    badBuf[0] = badBuf[0] === 0x7b ? 0x5b : 0x7b;
+    fs.writeFileSync(thirdSlotPath, badBuf);
+    fs.utimesSync(thirdSlotPath, origStat.atime, origStat.mtime);
+    expect(
+      store.saveMeta({
+        queueVersion: 1,
+        currentIndex: 22,
+        playMode: 'shuffle',
+        volume: 0.45,
+        theme: 'light',
+        resumeTimeMs: 25_000
+      }).saved
+    ).toBe(true);
+    reloaded = new StateStore(tmpDir).load();
+    expect(reloaded?.queue).toHaveLength(201);
+    expect(reloaded?.currentIndex).toBe(22);
+
+    // 4) 重建期间分文件 rename 失败 -> 返回 false，不破坏旧状态与旧槽，无 .tmp 残留
+    const stableSlotPath = activeSidecarPath();
+    const stableStateText = fs.readFileSync(path.join(tmpDir, 'player-state.json'), 'utf8');
+    const q202 = [...q201, makeValidTrack('201')];
+    const origRename = fs.renameSync;
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to).includes('playback-queue-')) throw new Error('sidecar rename failed');
+      return origRename(from, to);
+    });
+    expect(
+      store.save(
+        {
+          queue: q202,
+          currentIndex: 0,
+          playMode: 'list',
+          volume: 0.9,
+          theme: 'dark'
+        },
+        2
+      )
+    ).toBe(false);
+    renameSpy.mockRestore();
+    expect(fs.readFileSync(path.join(tmpDir, 'player-state.json'), 'utf8')).toBe(stableStateText);
+    expect(fs.existsSync(stableSlotPath)).toBe(true);
+    expect(fs.readdirSync(tmpDir).some((f) => f.endsWith('.tmp'))).toBe(false);
+    expect(new StateStore(tmpDir).load()?.queue).toHaveLength(201);
+
+    // 5) 切换中断：新分文件已写入，但 player-state.json rename 失败 -> 回滚新分文件，旧状态仍可加载
+    const statePath = path.join(tmpDir, 'player-state.json');
+    const renameSpy2 = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to) === statePath) throw new Error('state rename interrupted');
+      return origRename(from, to);
+    });
+    expect(
+      store.save(
+        {
+          queue: q202,
+          currentIndex: 0,
+          playMode: 'list',
+          volume: 0.9,
+          theme: 'dark'
+        },
+        2
+      )
+    ).toBe(false);
+    renameSpy2.mockRestore();
+    errSpy.mockRestore();
+    expect(fs.readFileSync(statePath, 'utf8')).toBe(stableStateText);
+    expect(fs.existsSync(stableSlotPath)).toBe(true);
+    expect(fs.readdirSync(tmpDir).some((f) => f.endsWith('.tmp'))).toBe(false);
+    expect(new StateStore(tmpDir).load()?.queue).toHaveLength(201);
+  });
+
+  it('#13 handles STATE_SAVE_META without queue traversal, fences stale async writes on sync quit save, and beats full-queue save at 10k & 50k tracks', async () => {
+    const store = new StateStore(tmpDir);
+    const mockWc = {
+      isDestroyed: () => false,
+      send: vi.fn(),
+      getURL: () => 'http://localhost:5173/index.html',
+      mainFrame: undefined as unknown
+    };
+    const mainFrame = { url: 'http://localhost:5173/index.html', parent: null };
+    mockWc.mainFrame = mainFrame;
+
+    registerIpcHandlers({
+      getWindow: () => ({ isDestroyed: () => false, webContents: mockWc } as never),
+      registry: {} as never,
+      audioProxy: { registerStream: vi.fn(), getPort: () => 45678 } as never,
+      stateStore: store,
+      allowedUrlCheck: (u) => u.startsWith('http://localhost:5173/')
+    });
+
+    const saveH = electronMock.invokeHandlers.get(IPC_CHANNELS.STATE_SAVE)!;
+    const saveMetaH = electronMock.invokeHandlers.get(IPC_CHANNELS.STATE_SAVE_META)!;
+    const saveMetaSyncH = electronMock.syncListeners.get(IPC_CHANNELS.STATE_SAVE_META_SYNC)!;
+    const ev = { sender: mockWc, senderFrame: mainFrame };
+
+    // 无快照时元数据保存应请求全量同步
+    const missingRes = (await saveMetaH(ev, {
+      queueVersion: 0,
+      currentIndex: 0,
+      playMode: 'list',
+      volume: 0.7,
+      theme: 'dark',
+      resumeTimeMs: 5_000
+    })) as { ok: boolean; data?: { saved: boolean; needsFullQueue?: boolean } };
+    expect(missingRes.ok).toBe(true);
+    expect(missingRes.data).toEqual({ saved: false, needsFullQueue: true });
+
+    // 写入异步全量队列后立刻触发同步保存（模拟退出前围栏），旧异步写不得覆盖新同步状态或误删活跃槽
+    const qOld = Array.from({ length: 205 }, (_, i) => makeValidTrack(`old${i}`));
+    const qNew = Array.from({ length: 206 }, (_, i) => makeValidTrack(`new${i}`));
+    const pendingAsync = store.saveSanitizedAsync(
+      { queue: qOld, currentIndex: 0, playMode: 'list', volume: 0.1, theme: 'dark' },
+      1
+    );
+    expect(
+      store.saveSanitized(
+        { queue: qNew, currentIndex: 5, playMode: 'list', volume: 0.8, theme: 'light', resumeTimeMs: 9_000 },
+        2
+      )
+    ).toBe(true);
+    await pendingAsync;
+    await store.flushPendingWrites();
+
+    const afterFence = new StateStore(tmpDir).load();
+    expect(afterFence?.queue).toHaveLength(206);
+    expect(afterFence?.volume).toBe(0.8);
+    expect(afterFence?.theme).toBe('light');
+    expect(afterFence?.currentIndex).toBe(5);
+    expect(afterFence?.resumeTimeMs).toBe(9_000);
+
+    // 版本不匹配返回 needsFullQueue
+    const mismatchEv = { ...ev, returnValue: undefined as unknown };
+    saveMetaSyncH(mismatchEv, {
+      queueVersion: 1,
+      currentIndex: 5,
+      playMode: 'list',
+      volume: 0.8,
+      theme: 'light',
+      resumeTimeMs: 12_000
+    });
+    expect(mismatchEv.returnValue).toEqual({ saved: false, needsFullQueue: true });
+
+    // 10k 与 50k 基准：进度更新只传元数据（无 queue 字段），耗时应显著低于全量保存
+    for (const size of [10_000, 50_000]) {
+      const benchDir = fs.mkdtempSync(path.join(tmpDir, `bench-${size}-`));
+      try {
+        const benchStore = new StateStore(benchDir);
+        const bigQueue = Array.from({ length: size }, (_, i) => makeValidTrack(String(i)));
+        const bigState = {
+          queue: bigQueue,
+          currentIndex: 100,
+          playMode: 'list' as const,
+          volume: 0.7,
+          theme: 'dark' as const,
+          resumeTimeMs: 15_000
+        };
+
+        // 直接替换测试用 save/meta 处理器目标以独立测量真实 StateStore
+        registerIpcHandlers({
+          getWindow: () => ({ isDestroyed: () => false, webContents: mockWc } as never),
+          registry: {} as never,
+          audioProxy: { registerStream: vi.fn(), getPort: () => 45678 } as never,
+          stateStore: benchStore,
+          allowedUrlCheck: (u) => u.startsWith('http://localhost:5173/')
+        });
+        const benchSave = electronMock.invokeHandlers.get(IPC_CHANNELS.STATE_SAVE)!;
+        const benchMeta = electronMock.invokeHandlers.get(IPC_CHANNELS.STATE_SAVE_META)!;
+
+        // 预热一次写入快照
+        const initRes = (await benchSave(ev, bigState, 1)) as { ok: boolean };
+        expect(initRes.ok).toBe(true);
+
+        const fullSamples: number[] = [];
+        const metaSamples: number[] = [];
+        for (let r = 0; r < 5; r++) {
+          const t0 = performance.now();
+          const resFull = (await benchSave(ev, { ...bigState, resumeTimeMs: 20_000 + r * 1000 }, 1)) as {
+            ok: boolean;
+          };
+          const t1 = performance.now();
+          expect(resFull.ok).toBe(true);
+          fullSamples.push(t1 - t0);
+
+          const m0 = performance.now();
+          const resMeta = (await benchMeta(ev, {
+            queueVersion: 1,
+            currentIndex: 100,
+            playMode: 'list',
+            volume: 0.7,
+            theme: 'dark',
+            resumeTimeMs: 30_000 + r * 1000
+          })) as { ok: boolean; data?: { saved: boolean } };
+          const m1 = performance.now();
+          expect(resMeta.ok).toBe(true);
+          expect(resMeta.data?.saved).toBe(true);
+          metaSamples.push(m1 - m0);
+        }
+
+        const median = (arr: number[]) => [...arr].sort((a, b) => a - b)[Math.floor(arr.length / 2)];
+        const fullMed = median(fullSamples);
+        const metaMed = median(metaSamples);
+        expect(metaMed).toBeLessThan(fullMed);
+        // 核实最新元数据已落盘且队列完整保留
+        const check = new StateStore(benchDir).load();
+        expect(check?.queue).toHaveLength(size);
+        expect(check?.resumeTimeMs).toBe(34_000);
+        console.info(
+          `[bench #13] size=${size} full_ms=${fullSamples.map((v) => v.toFixed(1)).join(',')} (med=${fullMed.toFixed(1)}) meta_ms=${metaSamples.map((v) => v.toFixed(1)).join(',')} (med=${metaMed.toFixed(1)})`
+        );
+      } finally {
+        fs.rmSync(benchDir, { recursive: true, force: true });
+      }
+    }
+    // 保留 unused lint
+    void saveH;
   });
 });

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { createProviderRecord, hasProviderCapability, isOnlineProviderId, ONLINE_PROVIDERS, PROVIDER_META } from '@shared/providers';
+import { useCallback, useMemo, useEffect, useRef, useState, type MouseEvent } from 'react';
 import type { UnifiedTrack } from '@shared/types';
 import { openTrackContextMenu } from './TrackContextMenu';
 import { useLibraryStore } from '@renderer/stores/library-store';
@@ -15,7 +16,6 @@ interface VirtualTrackListProps {
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
   currentTrackUid: string | null;
   isPlaying: boolean;
-  likedIdSet?: ReadonlySet<string>;
   showHeader?: boolean;
   hideAlbumColumn?: boolean;
   onOpenAlbum?: (track: UnifiedTrack) => void;
@@ -35,7 +35,6 @@ export function VirtualTrackList({
   scrollContainerRef,
   currentTrackUid,
   isPlaying,
-  likedIdSet,
   showHeader = true,
   hideAlbumColumn = false,
   onOpenAlbum,
@@ -138,7 +137,10 @@ export function VirtualTrackList({
     };
   }, [scrollContainerRef, shouldVirtualize, tracks.length, rowPitch, overscan]);
 
-  const lists = useLibraryStore(s => s.playlists.netease);
+  const playlists = useLibraryStore(s => s.playlists);
+  const likedIds = useLibraryStore(s => s.likedIds);
+  const liked = useMemo(() => createProviderRecord(id => new Set(likedIds[id])), [likedIds]);
+  const isLiked = (track: UnifiedTrack) => isOnlineProviderId(track.provider) && liked[track.provider].has(track.id);
   const [chosen, choose] = useState<Set<string> | null>(null);
   const anchor = useRef('');
   const [busy, setBusy] = useState(false);
@@ -160,30 +162,97 @@ export function VirtualTrackList({
     });
   }, [tracks, busy]);
 
-  async function collect(id: string) {
-    const list = lists.find(p => p.id === id);
+  const lists = ONLINE_PROVIDERS.flatMap(id =>
+    hasProviderCapability(id, 'library.addToPlaylist') && selected.some(t => t.provider === id)
+      ? playlists[id].filter(p => p.provider === id && p.isMine && !p.isLiked)
+      : []
+  );
+
+  async function collect(uid: string) {
+    const list = lists.find((p) => p.uid === uid);
     if (!list || busy) return;
     setBusy(true);
     cancel.current = false;
-    const epoch = useLibraryStore.getState().accountEpoch;
-    const remaining = new Set(selected.map(t => t.uid));
-    try {
-      for (const track of selected) {
-        if (cancel.current || useLibraryStore.getState().accountEpoch !== epoch) break;
-        if (track.provider !== 'netease') continue;
-        const res = await window.qianliAPI.addTrackToPlaylist('netease', list.id, track.id);
-        if (!res.ok || !res.data) break;
-        remaining.delete(track.uid);
+    const epoch = useLibraryStore.getState().providerEpochs[list.provider];
+    const targets = selected.filter((t) => t.provider === list.provider);
+    const retryable = new Set<string>();
+    let added = 0;
+    let existed = 0;
+    let failed = 0;
+    let unattempted = 0;
+    let hadUnconfirmed = false;
+    let stopReason = '';
+
+    for (let i = 0; i < targets.length; i++) {
+      if (cancel.current || useLibraryStore.getState().providerEpochs[list.provider] !== epoch) {
+        if (useLibraryStore.getState().providerEpochs[list.provider] === epoch) {
+          for (let j = i; j < targets.length; j++) retryable.add(targets[j].uid);
+        }
+        unattempted += targets.length - i;
+        stopReason = cancel.current ? '已取消' : '账号已切换';
+        break;
       }
-    } catch { /* 保留未完成项 */ }
-    if (useLibraryStore.getState().accountEpoch === epoch) {
+      const track = targets[i];
+      try {
+        const res = await window.qianliAPI.addTrackToPlaylist(list.provider, list.id, track.id);
+        if (useLibraryStore.getState().providerEpochs[list.provider] !== epoch) {
+          unattempted += targets.length - i - 1;
+          stopReason = '账号已切换';
+          break;
+        }
+        if (res.ok && res.data) {
+          added++;
+          continue;
+        }
+        const errCode = res.error?.code;
+        if (errCode === 'ALREADY_EXISTS') {
+          existed++;
+          continue;
+        }
+        if (
+          errCode === 'AUTH_REQUIRED' ||
+          errCode === 'AUTH_EXPIRED' ||
+          errCode === 'RATE_LIMITED' ||
+          errCode === 'NETWORK_ERROR'
+        ) {
+          failed++;
+          retryable.add(track.uid);
+          for (let j = i + 1; j < targets.length; j++) retryable.add(targets[j].uid);
+          unattempted += targets.length - i - 1;
+          stopReason = res.error?.message ?? '网络或登录异常';
+          break;
+        }
+        if (errCode === 'WRITE_UNCONFIRMED') {
+          hadUnconfirmed = true;
+        }
+        failed++;
+        retryable.add(track.uid);
+      } catch {
+        if (useLibraryStore.getState().providerEpochs[list.provider] === epoch) {
+          failed++;
+          retryable.add(track.uid);
+          for (let j = i + 1; j < targets.length; j++) retryable.add(targets[j].uid);
+          unattempted += targets.length - i - 1;
+          stopReason = '请求异常';
+        }
+        break;
+      }
+    }
+
+    if (useLibraryStore.getState().providerEpochs[list.provider] === epoch) {
       const lib = useLibraryStore.getState();
-      if (remaining.size !== selected.length) {
-        void lib.fetchPlaylists('netease');
-        if (lib.activePlaylist?.uid === list.uid) void lib.loadPlaylistTracks(list);
+      if (added > 0 || hadUnconfirmed) {
+        void lib.fetchPlaylists(list.provider);
+        if (lib.activePlaylist?.uid === list.uid) void lib.loadPlaylistTracks(lib.activePlaylist);
       }
-      useUiStore.getState().showToast('已收藏 ' + (selected.length - remaining.size) + ' 首，未完成 ' + remaining.size + ' 首');
-      choose(remaining.size ? remaining : null);
+      const parts = [`已添加 ${added} 首`];
+      if (selected.length > targets.length) parts.push(`已跳过其他平台的 ${selected.length - targets.length} 首`);
+      if (existed > 0) parts.push(`已存在 ${existed} 首`);
+      if (failed > 0) parts.push(`失败 ${failed} 首`);
+      if (unattempted > 0) parts.push(`未尝试 ${unattempted} 首`);
+      if (stopReason) parts.push(stopReason);
+      useUiStore.getState().showToast(parts.join('，'));
+      choose(retryable.size ? retryable : null);
     }
     setBusy(false);
   }
@@ -194,16 +263,30 @@ export function VirtualTrackList({
       {!busy && <>
         <button onClick={() => choose(new Set(selected.length === tracks.length ? [] : tracks.map(t => t.uid)))}>
           {selected.length === tracks.length ? '取消全选' : '全选'}</button>
-        <button disabled={!selected.length} onClick={() => { void usePlayerStore.getState().playTrack(selected[0], selected); choose(null); }}>播放所选</button>
+        <button
+          disabled={!selected.length}
+          onClick={() => {
+            const sourceId =
+              useUiStore.getState().activeView === 'playlist'
+                ? useLibraryStore.getState().activePlaylist?.id
+                : undefined;
+            void usePlayerStore
+              .getState()
+              .playTrack(selected[0], selected, sourceId ? { sourceId } : undefined);
+            choose(null);
+          }}
+        >
+          播放所选
+        </button>
         <button disabled={!selected.length} onClick={() => {
           const count = usePlayerStore.getState().appendQueuePage(selected);
           useUiStore.getState().showToast('已加入队列 ' + count + ' 首');
           choose(null);
         }}>加入队列</button>
-        {selected.some(t => t.provider === 'netease') && lists.some(p => p.isMine && !p.isLiked) && (
+        {lists.length > 0 && (
           <select aria-label="收藏到歌单" className="max-w-36 bg-transparent" value="" onChange={e => void collect(e.target.value)}>
             <option value="" disabled>收藏到歌单</option>
-            {lists.filter(p => p.isMine && !p.isLiked).map(p => <option key={p.uid} value={p.id}>{p.name}</option>)}
+            {lists.map(p => <option key={p.uid} value={p.uid}>{PROVIDER_META[p.provider].shortName} · {p.name}</option>)}
           </select>
         )}
       </>}
@@ -239,7 +322,7 @@ export function VirtualTrackList({
               index={idx} selected={chosen ? chosen.has(track.uid) : undefined} onSelectRow={selectRow}
               isCurrent={currentTrackUid === track.uid}
               isPlaying={isPlaying}
-              isLiked={likedIdSet?.has(track.id) ?? false}
+              isLiked={isLiked(track)}
               metaLabel={getTrackMetaLabel?.(track)}
               hideAlbumColumn={hideAlbumColumn}
               onOpenAlbum={onOpenAlbum}
@@ -280,7 +363,7 @@ export function VirtualTrackList({
                 index={idx} selected={chosen ? chosen.has(track.uid) : undefined} onSelectRow={selectRow}
                 isCurrent={currentTrackUid === track.uid}
                 isPlaying={isPlaying}
-                isLiked={likedIdSet?.has(track.id) ?? false}
+                isLiked={isLiked(track)}
                 metaLabel={getTrackMetaLabel?.(track)}
                 hideAlbumColumn={hideAlbumColumn}
                 onOpenAlbum={onOpenAlbum}

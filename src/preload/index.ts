@@ -17,6 +17,7 @@ import type {
   DesktopLyricsSettingsPatch,
   InitialWindowAppearance,
   OnlineProviderId,
+  PersistedPlayerMetaState,
   PersistedPlayerState,
   ProviderId,
   SearchType,
@@ -43,35 +44,47 @@ function readInitialAppearance(): InitialWindowAppearance {
 }
 
 const initialAppearance = readInitialAppearance();
+const windowRole =
+  (Array.isArray(process.argv)
+    ? process.argv.find((arg) => arg.startsWith('--qianli-window='))?.slice('--qianli-window='.length)
+    : undefined) ?? 'main';
 const coverPort = Number(process.argv.find(arg => arg.startsWith('--qianli-cover-port='))?.split('=')[1]);
 
 // 预加载阶段常驻缓冲最新桌面歌词状态，避免 did-finish-load 早于动态 import() 与 React 订阅导致首帧丢失
 let latestDesktopLyricsState: DesktopLyricsPayload | null = null;
 const desktopLyricsStateListeners = new Set<(payload: DesktopLyricsPayload) => void>();
 
-ipcRenderer.on(
-  IPC_CHANNELS.EVENT_DESKTOP_LYRICS_STATE,
-  (_e: Electron.IpcRendererEvent, payload: DesktopLyricsPayload) => {
-    latestDesktopLyricsState = payload;
-    for (const listener of desktopLyricsStateListeners) {
-      listener(payload);
+if (windowRole === 'main' || windowRole === 'desktop-lyrics') {
+  ipcRenderer.on(
+    IPC_CHANNELS.EVENT_DESKTOP_LYRICS_STATE,
+    (_e: Electron.IpcRendererEvent, payload: DesktopLyricsPayload) => {
+      latestDesktopLyricsState = payload;
+      for (const listener of desktopLyricsStateListeners) {
+        listener(payload);
+      }
     }
-  }
-);
+  );
+}
 
 // 预加载阶段缓冲最新托盘弹窗状态，避免 did-finish-load 早于 React 挂载导致首帧空白
 let latestTrayMenuState: TrayMenuState | null = null;
 const trayMenuStateListeners = new Set<(state: TrayMenuState) => void>();
 
-ipcRenderer.on(
-  IPC_CHANNELS.EVENT_TRAY_MENU_STATE,
-  (_e: Electron.IpcRendererEvent, state: TrayMenuState) => {
-    latestTrayMenuState = state;
-    for (const listener of trayMenuStateListeners) {
-      listener(state);
+if (windowRole === 'main' || windowRole === 'tray-menu') {
+  ipcRenderer.on(
+    IPC_CHANNELS.EVENT_TRAY_MENU_STATE,
+    (_e: Electron.IpcRendererEvent, state: TrayMenuState) => {
+      latestTrayMenuState = state;
+      for (const listener of trayMenuStateListeners) {
+        listener(state);
+      }
     }
-  }
-);
+  );
+}
+
+function providerArgs(provider?: OnlineProviderId): [] | [OnlineProviderId] {
+  return provider === undefined ? [] : [provider];
+}
 
 const api: QianliAPI = {
   localCoverPort: Number.isInteger(coverPort) && coverPort > 0 && coverPort <= 65535 ? coverPort : undefined,
@@ -86,8 +99,18 @@ const api: QianliAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_APPLY_SYSTEM, payload),
 
   getAllAuthStatus: () => ipcRenderer.invoke(IPC_CHANNELS.AUTH_GET_ALL),
+  startQrLogin: (provider, variant) =>
+    variant === undefined
+      ? ipcRenderer.invoke(IPC_CHANNELS.AUTH_QR_START, provider)
+      : ipcRenderer.invoke(IPC_CHANNELS.AUTH_QR_START, provider, variant),
+  pollQrLogin: (provider, key) => ipcRenderer.invoke(IPC_CHANNELS.AUTH_QR_POLL, provider, key),
+  cancelQrLogin: (provider, key) =>
+    key === undefined
+      ? ipcRenderer.invoke(IPC_CHANNELS.AUTH_QR_CANCEL, provider)
+      : ipcRenderer.invoke(IPC_CHANNELS.AUTH_QR_CANCEL, provider, key),
   startNeteaseQrLogin: () => ipcRenderer.invoke(IPC_CHANNELS.AUTH_NETEASE_QR_START),
   pollNeteaseQrLogin: (key: string) => ipcRenderer.invoke(IPC_CHANNELS.AUTH_NETEASE_QR_POLL, key),
+  cancelNeteaseQrLogin: (key?: string) => ipcRenderer.invoke(IPC_CHANNELS.AUTH_NETEASE_QR_CANCEL, key),
   setManualCookie: (provider: OnlineProviderId, cookie: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.AUTH_SET_COOKIE, provider, cookie),
   logout: (provider: OnlineProviderId) => ipcRenderer.invoke(IPC_CHANNELS.AUTH_LOGOUT, provider),
@@ -101,49 +124,71 @@ const api: QianliAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_TOGGLE_LIKE, provider, trackId, liked),
   addTrackToPlaylist: (provider: OnlineProviderId, playlistId: string, trackId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_ADD_TO_PLAYLIST, provider, playlistId, trackId),
-  createPlaylist: (name: string, privacy = false) =>
-    ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_CREATE_PLAYLIST, name, privacy),
-  renamePlaylist: (playlistId: string, name: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_RENAME_PLAYLIST, playlistId, name),
-  deletePlaylist: (playlistId: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_DELETE_PLAYLIST, playlistId),
-  removeTrackFromPlaylist: (playlistId: string, trackId: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_REMOVE_FROM_PLAYLIST, playlistId, trackId),
-  toggleSubscribePlaylist: (playlistId: string, subscribe: boolean) =>
-    ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_SUBSCRIBE_PLAYLIST, playlistId, subscribe),
-  getHomeDiscover: () => ipcRenderer.invoke(IPC_CHANNELS.DISCOVER_GET_HOME),
+  createPlaylist: (name: string, privacy = false, provider?: OnlineProviderId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_CREATE_PLAYLIST, name, privacy, ...providerArgs(provider)),
+  renamePlaylist: (playlistId: string, name: string, provider?: OnlineProviderId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_RENAME_PLAYLIST, playlistId, name, ...providerArgs(provider)),
+  deletePlaylist: (playlistId: string, provider?: OnlineProviderId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_DELETE_PLAYLIST, playlistId, ...providerArgs(provider)),
+  removeTrackFromPlaylist: (playlistId: string, trackId: string, provider?: OnlineProviderId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_REMOVE_FROM_PLAYLIST, playlistId, trackId, ...providerArgs(provider)),
+  toggleSubscribePlaylist: (playlistId: string, subscribe: boolean, provider?: OnlineProviderId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_SUBSCRIBE_PLAYLIST, playlistId, subscribe, ...providerArgs(provider)),
+  getHomeDiscover: (provider?: OnlineProviderId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DISCOVER_GET_HOME, ...providerArgs(provider)),
   searchTracks: (keyword: string, provider: OnlineProviderId | 'all', limit?: number) =>
     ipcRenderer.invoke(IPC_CHANNELS.SEARCH_TRACKS, keyword, provider, limit),
-  searchComposite: (keyword: string, type: SearchType, limit?: number, offset?: number) =>
-    ipcRenderer.invoke(IPC_CHANNELS.SEARCH_COMPOSITE, keyword, type, limit, offset),
-  getSearchSuggestions: (keyword: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.SEARCH_SUGGEST, keyword),
-  getHotSearches: () => ipcRenderer.invoke(IPC_CHANNELS.SEARCH_HOT),
+  searchComposite: (keyword: string, type: SearchType, limit?: number, offset?: number, provider?: OnlineProviderId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SEARCH_COMPOSITE, keyword, type, limit, offset, ...providerArgs(provider)),
+  getSearchSuggestions: (keyword: string, provider?: OnlineProviderId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SEARCH_SUGGEST, keyword, ...providerArgs(provider)),
+  getHotSearches: (provider?: OnlineProviderId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SEARCH_HOT, ...providerArgs(provider)),
   resolveShareUrl: (url: string) => ipcRenderer.invoke(IPC_CHANNELS.SHARE_RESOLVE, url),
 
-  getArtistDetail: (artistId: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.ARTIST_GET_DETAIL, artistId),
-  getAlbumDetail: (albumId: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.ALBUM_GET_DETAIL, albumId),
-  getToplists: () => ipcRenderer.invoke(IPC_CHANNELS.DISCOVER_GET_TOPLISTS),
-  getPersonalFm: () => ipcRenderer.invoke(IPC_CHANNELS.FM_GET_NEXT),
-  trashPersonalFm: (trackId: string) => ipcRenderer.invoke(IPC_CHANNELS.FM_TRASH, trackId),
-  getUserCloud: (limit?: number, offset?: number) =>
-    ipcRenderer.invoke(IPC_CHANNELS.CLOUD_GET_TRACKS, limit, offset),
-  getRecentPlayed: (limit?: number) =>
-    ipcRenderer.invoke(IPC_CHANNELS.RECENT_GET_SONGS, limit),
-  scrobbleTrack: (trackId: string, sourceId: string, timeSec: number) =>
-    ipcRenderer.invoke(IPC_CHANNELS.TRACK_SCROBBLE, trackId, sourceId, timeSec),
+  getArtistDetail: (artistId: string, provider?: OnlineProviderId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ARTIST_GET_DETAIL, artistId, ...providerArgs(provider)),
+  getAlbumDetail: (albumId: string, provider?: OnlineProviderId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ALBUM_GET_DETAIL, albumId, ...providerArgs(provider)),
+  getToplists: (provider?: OnlineProviderId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DISCOVER_GET_TOPLISTS, ...providerArgs(provider)),
+  getPersonalFm: (provider?: OnlineProviderId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FM_GET_NEXT, ...providerArgs(provider)),
+  trashPersonalFm: (trackId: string, provider?: OnlineProviderId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FM_TRASH, trackId, ...providerArgs(provider)),
+  getUserCloud: (limit?: number, offset?: number, provider?: OnlineProviderId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CLOUD_GET_TRACKS, limit, offset, ...providerArgs(provider)),
+  getRecentPlayed: (limit?: number, provider?: OnlineProviderId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.RECENT_GET_SONGS, limit, ...providerArgs(provider)),
+  scrobbleTrack: (trackId: string, sourceId: string, timeSec: number, provider?: OnlineProviderId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.TRACK_SCROBBLE, trackId, sourceId, timeSec, ...providerArgs(provider)),
 
-  getTrackStream: (provider: ProviderId, trackId: string, quality?: AudioQuality) =>
-    ipcRenderer.invoke(IPC_CHANNELS.TRACK_GET_STREAM, provider, trackId, quality),
+  getTrackStream: (
+    provider: ProviderId,
+    trackId: string,
+    quality?: AudioQuality,
+    options?: { bypassCache?: boolean }
+  ) =>
+    options !== undefined
+      ? ipcRenderer.invoke(IPC_CHANNELS.TRACK_GET_STREAM, provider, trackId, quality, options)
+      : ipcRenderer.invoke(IPC_CHANNELS.TRACK_GET_STREAM, provider, trackId, quality),
   getTrackLyrics: (provider: ProviderId, trackId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.TRACK_GET_LYRICS, provider, trackId),
 
   loadState: () => ipcRenderer.invoke(IPC_CHANNELS.STATE_LOAD),
-  saveState: (state: PersistedPlayerState) => ipcRenderer.invoke(IPC_CHANNELS.STATE_SAVE, state),
-  saveStateSync: (state: PersistedPlayerState) => {
-    return ipcRenderer.sendSync(IPC_CHANNELS.STATE_SAVE_SYNC, state);
+  saveState: (state: PersistedPlayerState, queueVersion?: number) =>
+    queueVersion !== undefined
+      ? ipcRenderer.invoke(IPC_CHANNELS.STATE_SAVE, state, queueVersion)
+      : ipcRenderer.invoke(IPC_CHANNELS.STATE_SAVE, state),
+  saveStateSync: (state: PersistedPlayerState, queueVersion?: number) => {
+    return queueVersion !== undefined
+      ? ipcRenderer.sendSync(IPC_CHANNELS.STATE_SAVE_SYNC, state, queueVersion)
+      : ipcRenderer.sendSync(IPC_CHANNELS.STATE_SAVE_SYNC, state);
+  },
+  saveStateMeta: (meta: PersistedPlayerMetaState) =>
+    ipcRenderer.invoke(IPC_CHANNELS.STATE_SAVE_META, meta),
+  saveStateMetaSync: (meta: PersistedPlayerMetaState) => {
+    return ipcRenderer.sendSync(IPC_CHANNELS.STATE_SAVE_META_SYNC, meta);
   },
   updateTrayPlaybackState: (payload: TrayPlaybackState) => {
     ipcRenderer.send(IPC_CHANNELS.TRAY_UPDATE_STATE, payload);
@@ -245,4 +290,21 @@ const api: QianliAPI = {
   }
 };
 
-contextBridge.exposeInMainWorld('qianliAPI', api);
+if ((process as NodeJS.Process & { isMainFrame?: boolean }).isMainFrame !== false) {
+  if (windowRole === 'desktop-lyrics') {
+    contextBridge.exposeInMainWorld('qianliAPI', {
+      onDesktopLyricsState: api.onDesktopLyricsState,
+      sendDesktopLyricsCommand: api.sendDesktopLyricsCommand,
+      moveDesktopLyricsBy: api.moveDesktopLyricsBy,
+      resizeDesktopLyricsBy: api.resizeDesktopLyricsBy
+    });
+  } else if (windowRole === 'tray-menu') {
+    contextBridge.exposeInMainWorld('qianliAPI', {
+      initialAppearance: api.initialAppearance,
+      onTrayMenuState: api.onTrayMenuState,
+      sendTrayMenuCommand: api.sendTrayMenuCommand
+    });
+  } else {
+    contextBridge.exposeInMainWorld('qianliAPI', api);
+  }
+}

@@ -1,3 +1,4 @@
+import { isOnlineProviderId, hasProviderCapability, PROVIDER_META } from '@shared/providers';
 import { memo, useEffect, useRef, useState } from 'react';
 import { ChevronUp, Loader2, Music2 } from 'lucide-react';
 import { useLibraryStore } from '@renderer/stores/library-store';
@@ -355,8 +356,8 @@ export function FloatingDock() {
   const [brokenCoverUid, setBrokenCoverUid] = useState<string | null>(null);
 
   const queueButtonTitle =
-    activeProvider === 'netease'
-      ? '网易云音乐播放列表'
+    activeProvider && isOnlineProviderId(activeProvider)
+      ? PROVIDER_META[activeProvider].name + '播放列表'
       : activeProvider === 'local'
         ? '本地音乐播放列表'
         : '播放列表';
@@ -372,7 +373,7 @@ export function FloatingDock() {
   const isLocalTrack = currentTrack?.provider === 'local';
   const showCover = Boolean(currentTrack?.coverUrl) && brokenCoverUid !== currentTrack?.uid;
   const isLiked =
-    currentTrack && currentTrack.provider === 'netease'
+    currentTrack && isOnlineProviderId(currentTrack.provider)
       ? (likedIds[currentTrack.provider] ?? []).includes(currentTrack.id)
       : false;
   const isLiking = Boolean(currentTrack && likingTrackUid === currentTrack.uid);
@@ -519,29 +520,33 @@ export function FloatingDock() {
                   </div>
                 </div>
 
-                {/* 紧贴曲目信息右侧的红心与收藏按钮（仅在线曲目展示） */}
-                {!isLocalTrack && (
+                {/* 紧贴曲目信息右侧的红心与收藏按钮（按平台能力独立展示） */}
+                {currentTrack && (hasProviderCapability(currentTrack.provider, 'library.toggleLike') || hasProviderCapability(currentTrack.provider, 'library.addToPlaylist')) && (
                   <div
                     data-dock-control="true"
                     className="flex items-center gap-0.5 pl-0.5 shrink-0 cursor-default"
                   >
-                    <button
-                      type="button"
-                      disabled={isLiking}
-                      onClick={() => void toggleLikeTrack(currentTrack)}
-                      title={isLiked ? '取消喜欢' : '添加到我喜欢的音乐'}
-                      aria-label={isLiked ? '取消喜欢' : '添加到我喜欢的音乐'}
-                      aria-pressed={isLiked}
-                      className="qianli-press-icon qianli-ripple w-8 h-8 rounded-full flex items-center justify-center acrylic-hover disabled:opacity-50 cursor-pointer"
-                      style={{
-                        color: isLiked ? 'var(--heart-red)' : 'var(--text-secondary)'
-                      }}
-                    >
-                      <span className={isLiked ? 'inline-flex qianli-heart-pop' : 'inline-flex'}>
-                        <DockHeartIcon filled={isLiked} />
-                      </span>
-                    </button>
-                    <CollectPlaylistButton track={currentTrack} align="left" />
+                    {hasProviderCapability(currentTrack.provider, 'library.toggleLike') && (
+                      <button
+                        type="button"
+                        disabled={isLiking}
+                        onClick={() => void toggleLikeTrack(currentTrack)}
+                        title={isLiked ? '取消喜欢' : '添加到我喜欢的音乐'}
+                        aria-label={isLiked ? '取消喜欢' : '添加到我喜欢的音乐'}
+                        aria-pressed={isLiked}
+                        className="qianli-press-icon qianli-ripple w-8 h-8 rounded-full flex items-center justify-center acrylic-hover disabled:opacity-50 cursor-pointer"
+                        style={{
+                          color: isLiked ? 'var(--heart-red)' : 'var(--text-secondary)'
+                        }}
+                      >
+                        <span className={isLiked ? 'inline-flex qianli-heart-pop' : 'inline-flex'}>
+                          <DockHeartIcon filled={isLiked} />
+                        </span>
+                      </button>
+                    )}
+                    {hasProviderCapability(currentTrack.provider, 'library.addToPlaylist') && (
+                      <CollectPlaylistButton track={currentTrack} align="left" />
+                    )}
                   </div>
                 )}
               </>

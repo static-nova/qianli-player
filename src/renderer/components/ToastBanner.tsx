@@ -1,3 +1,4 @@
+import { ONLINE_PROVIDERS, getProviderDescriptor } from '@shared/providers';
 import { useEffect, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import type { OnlineProviderId } from '@shared/types';
@@ -15,17 +16,16 @@ export function ExpiredAuthBanner() {
   // 当过期态恢复正常后重置忽略标记，确保后续再次过期可重新提示
   useEffect(() => {
     setDismissed((prev) => {
-      if (!statuses.netease.expired && prev.netease) {
-        const next = { ...prev };
-        delete next.netease;
-        return next;
+      const next = { ...prev };
+      for (const provider of ONLINE_PROVIDERS) {
+        if (!statuses[provider]?.expired) delete next[provider];
       }
-      return prev;
+      return next;
     });
-  }, [statuses.netease.expired]);
+  }, [statuses]);
 
-  const expiredProviders = (['netease'] as OnlineProviderId[]).filter(
-    (p) => statuses[p].expired && !dismissed[p]
+  const expiredProviders = ONLINE_PROVIDERS.filter(
+    (p) => statuses[p]?.expired && !dismissed[p]
   );
 
   if (expiredProviders.length === 0) return null;
@@ -47,7 +47,7 @@ export function ExpiredAuthBanner() {
               style={{ color: 'var(--status-warning)' }}
             />
             <span className="truncate" style={{ color: 'var(--text-primary)' }}>
-              网易云音乐登录已过期，请重新扫码登录以同步歌单与会员音质
+              {getProviderDescriptor(provider).name}登录已过期，请重新扫码登录以同步歌单与会员音质
             </span>
           </div>
 

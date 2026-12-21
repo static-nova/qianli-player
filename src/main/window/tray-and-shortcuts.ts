@@ -94,7 +94,10 @@ function buildNativeMenuTemplate(
         { label: '下一首', click: () => callbacks.sendAction('next') },
         {
           label: payload!.isLiked ? '取消喜欢当前歌曲' : '喜欢当前歌曲',
-          click: () => callbacks.sendAction('toggle-like')
+          enabled: payload!.canLike !== false,
+          click: () => {
+            if (payload!.canLike !== false) callbacks.sendAction('toggle-like');
+          }
         },
         ...desktopLyricsItems,
         { type: 'separator' },

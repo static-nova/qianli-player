@@ -35,10 +35,11 @@ export function RecentView() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const neteaseStatus = useAuthStore((s) => s.statuses.netease);
   const neteaseHealthy = neteaseStatus.loggedIn && !neteaseStatus.expired;
+  const neteaseAccountId = neteaseStatus.accountId ?? '';
+  const accountEpoch = useLibraryStore((s) => s.providerEpochs.netease);
 
   const recentTracks = useLibraryStore((s) => s.recentTracks);
   const loadingRecent = useLibraryStore((s) => s.loadingRecent);
-  const likedIds = useLibraryStore((s) => s.likedIds.netease);
   const fetchRecentPlayed = useLibraryStore((s) => s.fetchRecentPlayed);
   const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
 
@@ -54,7 +55,7 @@ export function RecentView() {
 
   useEffect(() => {
     void fetchRecentPlayed();
-  }, [fetchRecentPlayed, neteaseHealthy]);
+  }, [fetchRecentPlayed, neteaseHealthy, neteaseAccountId, accountEpoch]);
 
   const tracks = useMemo(() => recentTracks.map((item) => item.track), [recentTracks]);
   const timeLabelMap = useMemo(() => {
@@ -67,7 +68,6 @@ export function RecentView() {
   }, [recentTracks]);
 
   const playableTracks = useMemo(() => tracks.filter((t) => t.playable), [tracks]);
-  const likedIdSet = useMemo(() => new Set(likedIds), [likedIds]);
 
   const handlePlayRow = useCallback(
     (track: UnifiedTrack) => {
@@ -229,7 +229,6 @@ export function RecentView() {
               scrollContainerRef={scrollRef}
               currentTrackUid={currentTrackUid}
               isPlaying={isPlaying}
-              likedIdSet={likedIdSet}
               onPlayTrack={handlePlayRow}
               onEnqueueTrack={handleEnqueueRow}
               onToggleLike={handleToggleLike}

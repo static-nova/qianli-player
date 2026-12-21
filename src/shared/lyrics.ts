@@ -7,7 +7,11 @@ const KRC_LINE_RE = /^\[(\d+),\s*(\d+)\](.*)$/;
 const YRC_WORD_TAG_RE = /\((\d+),\s*(\d+),\s*-?\d+\)/g;
 const MAX_TRANS_DELTA_MS = 250;
 
-function parseRawLines(raw: string, allowPlainFallback = false): Array<{ timeMs: number; text: string }> {
+function parseRawLines(
+  raw: string,
+  allowPlainFallback = false,
+  skipPlaceholderSlash = false
+): Array<{ timeMs: number; text: string }> {
   const lines = raw.split(/\r?\n/);
   let offsetMs = 0;
 
@@ -33,8 +37,8 @@ function parseRawLines(raw: string, allowPlainFallback = false): Array<{ timeMs:
       times.push(Math.max(0, rawTimeMs - offsetMs));
     }
     if (times.length > 0) {
-      const text = rawLine.replace(TIME_TAG_RE, '').trim();
-      if (!text) continue;
+      const text = decodeEntities(rawLine.replace(TIME_TAG_RE, '').trim());
+      if (!text || (skipPlaceholderSlash && text === '//')) continue;
       for (const timeMs of times) {
         result.push({ timeMs, text });
       }
@@ -45,8 +49,8 @@ function parseRawLines(raw: string, allowPlainFallback = false): Array<{ timeMs:
     const krcMatch = KRC_LINE_RE.exec(rawLine.trim());
     if (krcMatch) {
       const startMs = Number(krcMatch[1]);
-      const cleanText = krcMatch[3].replace(/<[^>]*>/g, '').trim();
-      if (Number.isFinite(startMs) && cleanText) {
+      const cleanText = decodeEntities(krcMatch[3].replace(/<[^>]*>/g, '').trim());
+      if (Number.isFinite(startMs) && cleanText && !(skipPlaceholderSlash && cleanText === '//')) {
         result.push({ timeMs: Math.max(0, startMs - offsetMs), text: cleanText });
       }
     }
@@ -58,7 +62,9 @@ function parseRawLines(raw: string, allowPlainFallback = false): Array<{ timeMs:
       if (!trimmed) continue;
       if (META_TAG_RE.test(trimmed)) continue;
       if (trimmed.startsWith('{') && trimmed.endsWith('}')) continue;
-      result.push({ timeMs: 0, text: trimmed });
+      const text = decodeEntities(trimmed);
+      if (!text || (skipPlaceholderSlash && text === '//')) continue;
+      result.push({ timeMs: 0, text });
     }
     return result;
   }
@@ -111,8 +117,8 @@ export function parseLrc(lrc: string, translationLrc?: string, romanizationLrc?:
   if (!lrc?.trim()) return [];
   const mainLines = parseRawLines(lrc, true);
   if (mainLines.length === 0) return [];
-  const transLines = translationLrc?.trim() ? parseRawLines(translationLrc, false) : [];
-  const romaLines = romanizationLrc?.trim() ? parseRawLines(romanizationLrc, false) : [];
+  const transLines = translationLrc?.trim() ? parseRawLines(translationLrc, false, true) : [];
+  const romaLines = romanizationLrc?.trim() ? parseRawLines(romanizationLrc, false, true) : [];
   if (transLines.length === 0 && romaLines.length === 0) return mainLines;
 
   const transMap = alignAuxLines(mainLines, transLines);
@@ -210,14 +216,59 @@ export function parseYrc(raw: string): LyricLine[] {
   return result;
 }
 
+const XML_ENTITIES: Record<string, string> = {amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '};
+
+function decodeEntities(text: string) {
+  return text.replace(/&(amp|lt|gt|quot|apos|nbsp|#\d{1,7}|#x[\da-fA-F]{1,6});/g, (entity, key: string) => {
+    if (!key.startsWith('#')) return XML_ENTITIES[key];
+    const point = key[1] === 'x' ? parseInt(key.slice(2), 16) : Number(key.slice(1));
+    return point <= 0x10ffff && (point < 0xd800 || point > 0xdfff) ? String.fromCodePoint(point) : entity;
+  });
+}
+
+function unwrapQrcXml(raw: string): { content: string; decoded: boolean } {
+  const match = /<[^>]*\bLyricContent=(["'])([\s\S]*?)\1/i.exec(raw);
+  if (!match) return { content: raw, decoded: false };
+  return { content: decodeEntities(match[2]), decoded: true };
+}
+
+/** QRC 的时间标记跟在词后。整行采用同一个基准，避免较长的相对时间越过行起点后倒退。 */
+export function parseQrc(raw: string): LyricLine[] {
+  const result: LyricLine[] = [];
+  const { content, decoded } = unwrapQrcXml(raw);
+  for (const line of content.split(/\r?\n/)) {
+    const match = KRC_LINE_RE.exec(line.trim());
+    if (!match) continue;
+    const timeMs = Number(match[1]);
+    const endMs = timeMs + Number(match[2]);
+    if (!Number.isSafeInteger(endMs)) continue;
+    const words: LyricWord[] = [];
+    let from = 0;
+    let offset = 0;
+    for (const tag of match[3].matchAll(/\((\d{1,10}),\s*(\d{1,10})\)/g)) {
+      const rawWord = match[3].slice(from, tag.index);
+      const text = decoded ? rawWord : decodeEntities(rawWord);
+      from = tag.index + tag[0].length;
+      if (!text) continue;
+      const start = Number(tag[1]);
+      if (!words.length && start < timeMs) offset = timeMs;
+      words.push({ text, startMs: start + offset, durationMs: Number(tag[2]) });
+    }
+    const text = words.map(w => w.text).join('').trim();
+    if (text) result.push({ timeMs, endMs, text, words });
+  }
+  return result.sort((a, b) => a.timeMs - b.timeMs);
+}
+
 function parseAuxLines(raw?: string): Array<{ timeMs: number; text: string }> {
   if (!raw?.trim()) return [];
-  const yrcLines = parseYrc(raw);
+  const yrcLines = parseYrc(raw).filter((line) => line.text.trim() !== '//');
   if (yrcLines.length > 0) return yrcLines;
-  return parseRawLines(raw, false);
+  return parseRawLines(raw, false, true);
 }
 
 export interface LyricsBundlePayload {
+  qrc?: string;
   yrc?: string;
   lrc?: string;
   tlyric?: string;
@@ -227,11 +278,12 @@ export interface LyricsBundlePayload {
 }
 
 /**
- * 综合解析歌词包：优先解析 YRC 逐字歌词并对齐译文/罗马音（ytlrc/yromalrc 优先，缺失回退 tlyric/romalrc），
+ * 综合解析歌词包：优先解析 QRC / YRC 逐字歌词并对齐译文/罗马音（ytlrc/yromalrc 优先，缺失回退 tlyric/romalrc），
  * 若无有效 YRC 则无缝回退至标准 LRC。
  */
 export function parseLyricsBundle(payload: LyricsBundlePayload): LyricLine[] {
-  const yrcLines = payload.yrc?.trim() ? parseYrc(payload.yrc) : [];
+  const qrc = payload.qrc ? parseQrc(payload.qrc) : [];
+  const yrcLines = qrc.length ? qrc : payload.yrc ? parseYrc(payload.yrc) : [];
   if (yrcLines.length === 0) {
     return parseLrc(
       payload.lrc ?? '',

@@ -1,3 +1,5 @@
+import { hasProviderCapability, isOnlineProviderId, PROVIDER_META } from '@shared/providers';
+import { getTrackShareUrl } from '@shared/share-url';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
 import {
@@ -16,7 +18,7 @@ import {
 } from 'lucide-react';
 import type { UnifiedPlaylist, UnifiedTrack } from '@shared/types';
 import { useAuthStore } from '@renderer/stores/auth-store';
-import { useLibraryStore } from '@renderer/stores/library-store';
+import { canOpenDetail, useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { copyTextToClipboard } from '@renderer/utils/clipboard';
@@ -80,8 +82,6 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
   const likedIds = useLibraryStore((s) => s.likedIds);
   const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
   const addTrackToPlaylist = useLibraryStore((s) => s.addTrackToPlaylist);
-  const setSearchKeyword = useLibraryStore((s) => s.setSearchKeyword);
-  const executeSearch = useLibraryStore((s) => s.executeSearch);
   const openArtist = useLibraryStore((s) => s.openArtist);
   const openAlbum = useLibraryStore((s) => s.openAlbum);
 
@@ -89,7 +89,6 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
   const playNextInQueue = usePlayerStore((s) => s.playNextInQueue);
   const addToQueue = usePlayerStore((s) => s.addToQueue);
 
-  const setActiveView = useUiStore((s) => s.setActiveView);
   const setQueueOpen = useUiStore((s) => s.setQueueOpen);
   const openAuthModal = useUiStore((s) => s.openAuthModal);
   const showToast = useUiStore((s) => s.showToast);
@@ -178,12 +177,17 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
 
   const { track } = activeMenu;
   const isLocal = track.provider === 'local';
-  const onlineProvider = track.provider === 'netease' ? track.provider : null;
+  const onlineProvider = isOnlineProviderId(track.provider) ? track.provider : null;
+  const canLike = hasProviderCapability(track.provider, 'library.toggleLike');
+  const canCollect = hasProviderCapability(track.provider, 'library.addToPlaylist');
+  const canRemove = activeMenu.onRemoveFromPlaylist && hasProviderCapability(track.provider, 'library.removeFromPlaylist');
+  const shareUrl = getTrackShareUrl(track.provider, track.id);
+  const meta = PROVIDER_META[track.provider];
   const isLiked = onlineProvider ? (likedIds[onlineProvider] ?? []).includes(track.id) : false;
   const providerStatus = onlineProvider ? authStatuses[onlineProvider] : null;
   const providerLoggedIn = Boolean(providerStatus?.loggedIn && !providerStatus?.expired);
   const writablePlaylists: UnifiedPlaylist[] = onlineProvider
-    ? (playlists[onlineProvider] ?? []).filter((pl) => pl.isMine !== false && !pl.isLiked)
+    ? (playlists[onlineProvider] ?? []).filter((pl) => pl.provider === onlineProvider && pl.isMine && !pl.isLiked)
     : [];
   const primaryArtist = track.artists.find((a) => a.trim().length > 0)?.trim() ?? '';
   const albumName = track.album?.trim() ?? '';
@@ -201,13 +205,6 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
     submenuCloseTimerRef.current = setTimeout(() => {
       setSubmenuOpen(false);
     }, 120);
-  };
-
-  const jumpToSearch = (keyword: string) => {
-    setQueueOpen(false);
-    setSearchKeyword(keyword);
-    setActiveView('search');
-    void executeSearch(keyword);
   };
 
   const handlePlay = () => {
@@ -238,29 +235,25 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
 
   const handleViewArtist = () => {
     const artistId = track.artistIds?.[0];
-    if (!primaryArtist && !artistId) return;
+    if (!canOpenDetail(track.provider, 'artist', artistId)) return;
     handleClose();
     if (activeMenu.onViewArtist) {
       activeMenu.onViewArtist(primaryArtist, track);
     } else if (artistId) {
       setQueueOpen(false);
-      void openArtist(artistId);
-    } else {
-      jumpToSearch(primaryArtist);
+      void openArtist(artistId, track.provider);
     }
   };
 
   const handleViewAlbum = () => {
     const albumId = track.albumId;
-    if (!albumName && !albumId) return;
+    if (!canOpenDetail(track.provider, 'album', albumId)) return;
     handleClose();
     if (activeMenu.onViewAlbum) {
       activeMenu.onViewAlbum(albumName, track);
     } else if (albumId) {
       setQueueOpen(false);
-      void openAlbum(albumId);
-    } else {
-      jumpToSearch(albumName);
+      void openAlbum(albumId, track.provider);
     }
   };
 
@@ -270,11 +263,10 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
     showToast(ok ? `已复制歌名 · ${track.title}` : '复制失败，请稍后重试');
   };
 
-  const handleCopyNeteaseLink = async () => {
+  const handleCopyLink = async () => {
     handleClose();
-    const url = `https://music.163.com/#/song?id=${track.id}`;
-    const ok = await copyTextToClipboard(url);
-    showToast(ok ? '已复制网易云歌曲链接' : '复制失败，请稍后重试');
+    const ok = await copyTextToClipboard(shareUrl);
+    showToast(ok ? `已复制${meta.shortName}歌曲链接` : '复制失败，请稍后重试');
   };
 
   const renderPlaylistList = () => {
@@ -282,7 +274,7 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
       return (
         <div className="p-3.5 text-center space-y-2.5">
           <p className="text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-            请先登录网易云账号后再收藏到歌单
+            请先登录{meta.shortName}账号后再收藏到歌单
           </p>
           <button
             type="button"
@@ -353,7 +345,7 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
   };
 
   if (activeMenu.mode === 'collect') {
-    if (isLocal) return null;
+    if (!canCollect) return null;
     return (
       <div
         ref={menuRef}
@@ -456,14 +448,13 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
         </button>
       </div>
 
-      {(!isLocal || activeMenu.onRemoveFromPlaylist || activeMenu.onRemoveFromQueue) && (
+      {(canLike || canCollect || canRemove || activeMenu.onRemoveFromQueue) && (
         <>
           <div className="my-1" style={{ borderTop: '1px solid var(--divider)' }} />
 
           {/* 喜欢与歌单收藏分组（本地曲目隐藏在线专属能力） */}
           <div className="space-y-0.5">
-            {!isLocal && (
-              <>
+            {canLike && (
                 <button
                   type="button"
                   role="menuitem"
@@ -477,7 +468,8 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
                   />
                   <span>{isLiked ? '取消喜欢' : '喜欢'}</span>
                 </button>
-
+            )}
+            {canCollect && (
                 <div
                   className="relative"
                   onMouseEnter={openSubmenu}
@@ -518,10 +510,9 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
                     </div>
                   )}
                 </div>
-              </>
             )}
 
-            {activeMenu.onRemoveFromPlaylist && (
+            {canRemove && (
               <button
                 type="button"
                 role="menuitem"
@@ -531,7 +522,7 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
                   fn?.(track);
                 }}
                 className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12px] cursor-pointer"
-                style={{ color: 'var(--badge-netease-text)' }}
+                style={{ color: 'var(--heart-red)' }}
               >
                 <Trash2 className="w-3.5 h-3.5 shrink-0" />
                 <span>从歌单移除</span>
@@ -548,7 +539,7 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
                   fn?.(track);
                 }}
                 className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12px] cursor-pointer"
-                style={{ color: 'var(--badge-netease-text)' }}
+                style={{ color: 'var(--heart-red)' }}
               >
                 <X className="w-3.5 h-3.5 shrink-0" />
                 <span>从播放列表移除</span>
@@ -567,7 +558,7 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
             <button
               type="button"
               role="menuitem"
-              disabled={!primaryArtist && !track.artistIds?.[0]}
+              disabled={!canOpenDetail(track.provider, 'artist', track.artistIds?.[0])}
               onClick={handleViewArtist}
               className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12px] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
               style={{ color: 'var(--text-primary)' }}
@@ -579,7 +570,7 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
             <button
               type="button"
               role="menuitem"
-              disabled={!albumName && !track.albumId}
+              disabled={!canOpenDetail(track.provider, 'album', track.albumId)}
               onClick={handleViewAlbum}
               className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12px] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
               style={{ color: 'var(--text-primary)' }}
@@ -606,16 +597,16 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
           <span>复制歌名</span>
         </button>
 
-        {!isLocal && (
+        {shareUrl && (
           <button
             type="button"
             role="menuitem"
-            onClick={() => void handleCopyNeteaseLink()}
+            onClick={() => void handleCopyLink()}
             className="qianli-press-row qianli-ripple w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12px] cursor-pointer"
             style={{ color: 'var(--text-primary)' }}
           >
             <Link2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
-            <span>复制网易云链接</span>
+            <span>复制{meta.shortName}链接</span>
           </button>
         )}
       </div>

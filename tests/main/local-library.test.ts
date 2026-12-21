@@ -377,4 +377,47 @@ describe('LocalLibrary scanning & path traversal / symlink escape protection', (
     expect(lib.resolveAuthorizedTrackFile(outsideFile)).toBeNull();
     expect(lib.resolveAuthorizedTrackFile('')).toBeNull();
   });
+
+  it('Item 06: revokes old local proxy URLs on removeFolder across HEAD/GET/Range, overlapping dirs, and re-add', async () => {
+    const { AudioProxyServer } = await import('@main/proxy/audio-proxy');
+    const subDir = path.join(authorizedDir, 'sub');
+    fs.mkdirSync(subDir, { recursive: true });
+    const rootMp3 = path.join(authorizedDir, 'root.mp3');
+    const subMp3 = path.join(subDir, 'sub.mp3');
+    const mp3Bytes = buildMinimalId3v23Mp3([makeId3v23TextFrame('TIT2', 'Root', 3)]);
+    fs.writeFileSync(rootMp3, mp3Bytes);
+    fs.writeFileSync(subMp3, mp3Bytes);
+
+    const lib = new LocalLibrary(dataDir);
+    await lib.addFolder(authorizedDir);
+    await lib.addFolder(subDir);
+
+    const proxy = new AudioProxyServer();
+    proxy.setLocalFileAuthorizer(({ filePath, trackId }) =>
+      trackId ? lib.resolveAuthorizedTrackFile(trackId) : lib.isFilePathAuthorized(filePath)
+    );
+    await proxy.start();
+    try {
+      const rootUrl = proxy.registerLocalFile(rootMp3, 'audio/mpeg').streamUrl;
+      const subUrl = proxy.registerLocalFile(subMp3, 'audio/mpeg').streamUrl;
+      expect((await fetch(rootUrl, { method: 'HEAD' })).status).toBe(200);
+      expect((await fetch(subUrl, { method: 'HEAD' })).status).toBe(200);
+
+      // 移除父目录后：父目录旧链接 HEAD/GET/Range 全部失效，仍在子目录授权内的曲目继续可播
+      await lib.removeFolder(authorizedDir);
+      proxy.revokeUnauthorizedLocalFiles();
+      expect((await fetch(rootUrl, { method: 'HEAD' })).status).toBe(404);
+      expect((await fetch(rootUrl)).status).toBe(404);
+      expect((await fetch(rootUrl, { headers: { Range: 'bytes=0-3' } })).status).toBe(404);
+      expect((await fetch(subUrl, { method: 'HEAD' })).status).toBe(200);
+
+      // 重新添加父目录后：被吊销的旧令牌仍不可复活，新签发令牌正常播放
+      await lib.addFolder(authorizedDir);
+      expect((await fetch(rootUrl, { method: 'HEAD' })).status).toBe(404);
+      const freshRootUrl = proxy.registerLocalFile(rootMp3, 'audio/mpeg').streamUrl;
+      expect((await fetch(freshRootUrl, { method: 'HEAD' })).status).toBe(200);
+    } finally {
+      await proxy.stop();
+    }
+  });
 });

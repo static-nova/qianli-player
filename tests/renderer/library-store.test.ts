@@ -55,10 +55,11 @@ function createMockApi(overrides: Partial<QianliAPI> = {}): QianliAPI {
     setTheme: vi.fn(async () => {}),
     getAllAuthStatus: vi.fn(async () => ({
       ok: true,
-      data: { netease: { provider: 'netease' as const, loggedIn: false } }
+      data: { ...useAuthStore.getInitialState().statuses, netease: { provider: 'netease' as const, loggedIn: false } }
     })),
-    startNeteaseQrLogin: vi.fn(async () => ({ ok: false })),
-    pollNeteaseQrLogin: vi.fn(async () => ({ ok: false })),
+    startQrLogin: vi.fn(async () => ({ ok: false })),
+    cancelQrLogin: vi.fn(async () => ({ ok: true, data: true })),
+    pollQrLogin: vi.fn(async () => ({ ok: false })),
     setManualCookie: vi.fn(async () => ({ ok: false })),
     logout: vi.fn(async () => ({ ok: false })),
     getPlaylists: vi.fn(async () => ({ ok: true, data: [] })),
@@ -114,54 +115,8 @@ describe('library-store', () => {
     vi.restoreAllMocks();
     usePlayerStore.setState({ playTrack: usePlayerStore.getInitialState().playTrack });
     vi.unstubAllGlobals();
-    useLibraryStore.setState({
-      playlists: { netease: [] },
-      likedIds: { netease: [] },
-      likingTrackUid: null,
-      collectingTrackUid: null,
-      activePlaylist: null,
-      activeTracks: [],
-      activePlaylistHasMore: false,
-      loadingPlaylists: { netease: false },
-      loadingTracks: false,
-      loadingMoreTracks: false,
-      homeDiscover: null,
-      homePreview: null,
-      loadingHome: false,
-      activeArtist: null,
-      loadingArtist: false,
-      activeAlbum: null,
-      loadingAlbum: false,
-      toplists: [],
-      loadingToplists: false,
-      fmTracks: [],
-      loadingFm: false,
-      cloudTracks: [],
-      cloudMeta: { count: 0, sizeBytes: 0, maxSizeBytes: 0, hasMore: false },
-      loadingCloud: false,
-      loadingMoreCloud: false,
-      recentTracks: [],
-      loadingRecent: false,
-      searchKeyword: '',
-      searchType: 'song',
-      searchResults: [],
-      searchPlaylists: [],
-      searchAlbums: [],
-      searchArtists: [],
-      searchTotal: 0,
-      searchHasMore: false,
-      loadingMoreSearch: false,
-      searchHistory: [],
-      hotSearches: [],
-      loadingHotSearches: false,
-      searchSuggest: null,
-      searching: false,
-      resolvedShare: null
-    });
-    useAuthStore.setState({
-      statuses: { netease: { provider: 'netease', loggedIn: false } },
-      loading: false
-    });
+    useLibraryStore.setState(useLibraryStore.getInitialState());
+    useAuthStore.setState(useAuthStore.getInitialState());
     useUiStore.setState({
       activeView: 'home',
       navHistory: [{ view: 'home' }],
@@ -180,12 +135,171 @@ describe('library-store', () => {
   });
 
 
+  it('两平台并发刷新不互相覆盖，退出单个平台保留另一平台的列表和导航', async () => {
+    const a = makePlaylist('7', { isLiked: true });
+    const b = makePlaylist('7', { provider: 'qq', uid: 'qq:7', isLiked: true });
+    const api = createMockApi({
+      getPlaylists: async provider => ({ ok: true, data: [provider === 'qq' ? b : a] }),
+      getLikedTrackIds: async provider => ({ ok: true, data: [provider === 'qq' ? '9' : '8'] })
+    });
+    vi.stubGlobal('window', { qianliAPI: api });
+    const lib = useLibraryStore.getState();
+    await Promise.all([lib.fetchPlaylists('netease'), lib.fetchPlaylists('qq'),
+      lib.fetchLikedIds('netease'), lib.fetchLikedIds('qq')]);
+    expect(useLibraryStore.getState()).toMatchObject({
+      playlists: { netease: [a], qq: [b] }, likedIds: { netease: ['8'], qq: ['9'] },
+      loadingPlaylists: { netease: false, qq: false }
+    });
+    await lib.selectPlaylist(b);
+    await lib.selectPlaylist(a);
+    lib.clearPrivateLibrary('qq');
+    expect(useLibraryStore.getState()).toMatchObject({
+      playlists: { netease: [a], qq: [] }, likedIds: { netease: ['8'], qq: [] }, activePlaylist: a
+    });
+    expect(useUiStore.getState().navHistory.filter(e => e.view === 'playlist').map(e => e.key)).toEqual([a.uid]);
+  });
+
+  it('QQ 退出不会取消网易云在途红心写入，也不影响已缓存的网易云歌单后退', async () => {
+    const api = createMockApi();
+    vi.stubGlobal('window', { qianliAPI: api });
+    const lib = useLibraryStore.getState();
+    const ui = useUiStore.getState();
+    const pending = lib.toggleLikeTrack(makeTrack('123'));
+    lib.clearPrivateLibrary('qq');
+    expect(await pending).toBe(true);
+    expect(useLibraryStore.getState().likingTrackUid).toBeNull();
+    await lib.selectPlaylist(makePlaylist('53'));
+    ui.setActiveView('home');
+    lib.clearPrivateLibrary('qq');
+    ui.goBack();
+    expect(useLibraryStore.getState().activePlaylist?.uid).toBe('netease:53');
+    expect(api.getPlaylistTracks).toHaveBeenCalledTimes(1);
+  });
+
+  it('不向 QQ 只读曲库写入，不把 QQ 曲目加入同 ID 的网易云歌单', async () => {
+    const write = vi.fn();
+    const api = createMockApi({
+      createPlaylist: write, deletePlaylist: write, renamePlaylist: write,
+      removeTrackFromPlaylist: write, toggleSubscribePlaylist: write,
+      toggleLikeTrack: write, addTrackToPlaylist: write
+    });
+    vi.stubGlobal('window', { qianliAPI: api });
+    const lib = useLibraryStore.getState();
+    const track: UnifiedTrack = { ...makeTrack('9'), provider: 'qq', uid: 'qq:9' };
+    const list = makePlaylist('5', { provider: 'qq', uid: 'qq:5', isMine: true });
+    const target = makePlaylist('5', { isMine: true });
+    expect(await lib.addTrackToPlaylist(target, track)).toBe(false);
+    expect(await lib.removeTrackFromPlaylist(target, track)).toBe(false);
+    expect(await lib.addTrackToPlaylist(list, track)).toBe(false);
+    expect(await lib.toggleLikeTrack(track)).toBe(false);
+    expect(await lib.createPlaylist('test', false, 'qq')).toBeNull();
+    expect(await lib.renamePlaylist('5', 'test', 'qq')).toBe(false);
+    expect(await lib.deletePlaylist('5', 'qq')).toBe(false);
+    expect(await lib.toggleSubscribePlaylist(list, true)).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('同 ID 歌手和专辑支持跨平台后退和前进，复用对应平台的详情', async () => {
+    const api = createMockApi({
+      getAlbumDetail: async (id, provider = 'netease') => ({ ok: true, data: {
+        album: { id, uid: provider + ':' + id, provider, name: provider, artist: 'A', coverUrl: '' },
+        tracks: [], description: ''
+      } }),
+      getArtistDetail: async (id, provider = 'netease') => ({ ok: true, data: {
+        artist: { id, uid: provider + ':' + id, provider, name: provider, avatarUrl: '' },
+        hotTracks: [], albums: [], briefDesc: ''
+      } })
+    });
+    vi.stubGlobal('window', { qianliAPI: api });
+    const lib = useLibraryStore.getState();
+    const ui = useUiStore.getState();
+    await lib.openArtist('555', 'netease');
+    await lib.openArtist('555', 'qq');
+    await lib.openAlbum('555', 'netease');
+    await lib.openAlbum('555', 'qq');
+    expect(useUiStore.getState().navHistory.slice(-4).map(entry => entry.key))
+      .toEqual(['netease:555', 'qq:555', 'netease:555', 'qq:555']);
+    ui.goBack();
+    expect(useLibraryStore.getState().activeAlbum?.album.name).toBe('netease');
+    ui.goBack();
+    expect(useLibraryStore.getState().activeArtist?.artist.name).toBe('qq');
+    ui.goBack();
+    expect(useLibraryStore.getState().activeArtist?.artist.name).toBe('netease');
+    ui.goForward();
+    expect(useLibraryStore.getState().activeArtist?.artist.name).toBe('qq');
+  });
+
+  it('聚合搜索保留成功平台和失败提示，切换单平台恢复分页、热搜与联想来源', async () => {
+    const song = makeTrack('7');
+    const api = createMockApi({
+      searchTracks: vi.fn(async () => ({ ok: true, data: [song], failedProviders: ['qq' as const] }))
+    });
+    vi.stubGlobal('window', { qianliAPI: api });
+    const lib = useLibraryStore.getState();
+    await lib.setSearchFilter('all');
+    await lib.executeSearch('song');
+    expect(api.searchTracks).toHaveBeenCalledWith('song', 'all', 30);
+    expect(useLibraryStore.getState()).toMatchObject({
+      searchFilter: 'all', searchResults: [song], searchFailedProviders: ['qq'], searchHasMore: false
+    });
+    await lib.setSearchFilter('qq');
+    expect(useLibraryStore.getState().searchFailedProviders).toEqual([]);
+    expect(api.searchComposite).toHaveBeenCalledWith('song', 'song', 30, 0, 'qq');
+    await lib.fetchHotSearches();
+    await lib.fetchSearchSuggestions('song');
+    expect(api.getHotSearches).toHaveBeenCalledWith('qq');
+    expect(api.getSearchSuggestions).toHaveBeenCalledWith('song', 'qq');
+  });
+
+  it('切换榜单时清空旧数据，迟到响应不能覆盖后选来源', async () => {
+    const charts = [makePlaylist('1'), makePlaylist('1', { provider: 'qq', uid: 'qq:1' })];
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const api = createMockApi({
+      getToplists: async provider => {
+        if (provider === 'qq') await pending;
+        return { ok: true, data: [{ playlist: charts[provider === 'qq' ? 1 : 0], previewTracks: [] }] };
+      }
+    });
+    vi.stubGlobal('window', { qianliAPI: api });
+    const lib = useLibraryStore.getState();
+    await lib.fetchToplists(true, 'netease');
+    const slow = lib.fetchToplists(false, 'qq');
+    expect(useLibraryStore.getState().toplists).toEqual([]);
+    await lib.fetchToplists(false, 'netease');
+    finish();
+    await slow;
+    expect(useLibraryStore.getState().toplists[0].playlist.uid).toBe('netease:1');
+  });
+
+  it('详情使用带来源的导航键，避免覆盖同 ID 的歌单、专辑和歌手', async () => {
+    vi.stubGlobal('window', { qianliAPI: createMockApi() });
+    const lib = useLibraryStore.getState();
+    await lib.selectPlaylist(makePlaylist('5'));
+    await lib.openArtist('5');
+    await lib.openAlbum('5');
+    expect(useUiStore.getState().navHistory.slice(-3).map(entry => entry.key))
+      .toEqual(['netease:5', 'netease:5', 'netease:5']);
+  });
+
+  it('拒绝向他人歌单写入或删除曲目', async () => {
+    const api = createMockApi({ removeTrackFromPlaylist: vi.fn(async () => ({ ok: true, data: true })) });
+    vi.stubGlobal('window', { qianliAPI: api });
+    const list = makePlaylist('5', { isMine: false });
+    const lib = useLibraryStore.getState();
+    expect(await lib.addTrackToPlaylist(list, makeTrack('5'))).toBe(false);
+    expect(await lib.removeTrackFromPlaylist(list, makeTrack('5'))).toBe(false);
+    expect(api.addTrackToPlaylist).not.toHaveBeenCalled();
+    expect(api.removeTrackFromPlaylist).not.toHaveBeenCalled();
+  });
+
   it('联网刷新与 IPC 过期事件只清理一次私有曲库，离线时予以保留', async () => {
     const auth = useAuthStore.getState();
     const expired = { provider: 'netease' as const, loggedIn: false, expired: true };
     let offline = true;
     vi.stubGlobal('window', { qianliAPI: createMockApi({
       getAllAuthStatus: async () => ({ ok: true, data: {
+        ...useAuthStore.getInitialState().statuses,
         netease: offline ? { provider: 'netease', loggedIn: false, offline: true } : expired
       } })
     }) });
@@ -232,6 +346,22 @@ describe('library-store', () => {
     await useLibraryStore.getState().loadAllCloudTracks();
     expect(useLibraryStore.getState().cloudMeta.hasMore).toBe(true);
     expect(useUiStore.getState().toast?.message).toContain('重试');
+  });
+
+  it('按来源读取发现页和榜单，并复用同一来源的缓存', async () => {
+    const api = createMockApi({ getToplists: vi.fn(async () => ({
+      ok: true, data: [{ playlist: makePlaylist('55'), previewTracks: [] }]
+    })) });
+    vi.stubGlobal('window', { qianliAPI: api });
+    const lib = useLibraryStore.getState();
+    await lib.fetchHomeDiscover();
+    await lib.fetchHomeDiscover();
+    await lib.fetchToplists();
+    await lib.fetchToplists();
+    expect(api.getHomeDiscover).toHaveBeenCalledWith('netease');
+    expect(api.getHomeDiscover).toHaveBeenCalledTimes(1);
+    expect(api.getToplists).toHaveBeenCalledWith('netease');
+    expect(api.getToplists).toHaveBeenCalledTimes(1);
   });
 
   it('首页换一批在接口连续返回相同内容时轮换首屏，保留完整列表', async () => {
@@ -297,7 +427,7 @@ describe('library-store', () => {
   it('账号清理后旧的取消喜欢请求不能回滚', async () => {
     const api = createMockApi({ toggleLikeTrack: async () => ({ ok: false }) });
     vi.stubGlobal('window', { qianliAPI: api });
-    useLibraryStore.setState({ likedIds: { netease: ['1'] } });
+    useLibraryStore.setState({ likedIds: { ...useLibraryStore.getInitialState().likedIds, netease: ['1'] } });
     const lib = useLibraryStore.getState();
     const pending = lib.toggleLikeTrack(makeTrack('1'));
     lib.clearPrivateLibrary();
@@ -338,8 +468,8 @@ describe('library-store', () => {
 
     const pl = makePlaylist('99', { isLiked: true });
     useLibraryStore.setState({
-      playlists: { netease: [pl] },
-      likedIds: { netease: ['101'] },
+      playlists: { ...useLibraryStore.getInitialState().playlists, netease: [pl] },
+      likedIds: { ...useLibraryStore.getInitialState().likedIds, netease: ['101'] },
       activePlaylist: pl,
       activeTracks: [makeTrack('101')],
       activePlaylistHasMore: true
@@ -469,7 +599,7 @@ describe('library-store', () => {
     await fastTask;
 
     expect(playTrackSpy).toHaveBeenCalledTimes(1);
-    expect(playTrackSpy).toHaveBeenCalledWith(fastTracks[0], fastTracks);
+    expect(playTrackSpy).toHaveBeenCalledWith(fastTracks[0], fastTracks, { sourceId: '2' });
 
     resolveSlow({ ok: true, data: slowTracks });
     await slowTask;
@@ -595,9 +725,9 @@ describe('library-store', () => {
 
   it('openLikedPlaylist 在未登录时拦截并弹出登录框，不直接打开残留缓存歌单', async () => {
     const staleLiked = makePlaylist('777', { isLiked: true });
-    useLibraryStore.setState({ playlists: { netease: [staleLiked] } });
+    useLibraryStore.setState({ playlists: { ...useLibraryStore.getInitialState().playlists, netease: [staleLiked] } });
     useAuthStore.setState({
-      statuses: { netease: { provider: 'netease', loggedIn: false } }
+      statuses: { ...useAuthStore.getInitialState().statuses, netease: { provider: 'netease', loggedIn: false } }
     });
 
     await useLibraryStore.getState().openLikedPlaylist();
@@ -676,6 +806,22 @@ describe('library-store', () => {
     expect(useLibraryStore.getState().searchHistory).not.toContain('关键词5');
     useLibraryStore.getState().clearSearchHistory();
     expect(useLibraryStore.getState().searchHistory).toEqual([]);
+  });
+
+  it('全部来源聚合单曲，返回搜索页时恢复原来的来源和结果', async () => {
+    const api = createMockApi({ searchTracks: vi.fn(async () => ({ ok: true, data: [makeTrack('4')] })) });
+    vi.stubGlobal('window', { qianliAPI: api });
+    const lib = useLibraryStore.getState();
+    const ui = useUiStore.getState();
+    ui.setActiveView('search');
+    useLibraryStore.setState({ searchFilter: 'all' });
+    await lib.executeSearch('A');
+    expect(api.searchTracks).toHaveBeenCalledWith('A', 'all', 30);
+    expect(useLibraryStore.getState().searchResults.map(track => track.id)).toEqual(['4']);
+    ui.setActiveView('home');
+    useLibraryStore.setState({ searchFilter: 'netease' });
+    ui.goBack();
+    expect(useLibraryStore.getState().searchFilter).toBe('all');
   });
 
   it('支持多分类搜索、loadMoreSearchResults 去重分页及 seq 竞态防护', async () => {
@@ -766,7 +912,7 @@ describe('library-store', () => {
     expect(useLibraryStore.getState().searchHasMore).toBe(true);
 
     await useLibraryStore.getState().loadMoreSearchResults();
-    expect(searchComposite).toHaveBeenNthCalledWith(2, '周杰伦', 'song', 30, 2);
+    expect(searchComposite).toHaveBeenNthCalledWith(2, '周杰伦', 'song', 30, 2, 'netease');
     expect(useLibraryStore.getState().searchResults.map((t) => t.id)).toEqual(['1', '2', '3', '4']);
     expect(useLibraryStore.getState().searchHasMore).toBe(false);
 
@@ -835,6 +981,7 @@ describe('library-store', () => {
     });
 
     await useLibraryStore.getState().fetchHotSearches();
+    expect(getHotSearches).toHaveBeenCalledWith('netease');
     expect(useLibraryStore.getState().hotSearches).toEqual(hotItems);
 
     const slowTask = useLibraryStore.getState().fetchSearchSuggestions('周');
@@ -842,6 +989,7 @@ describe('library-store', () => {
     await fastTask;
     expect(useLibraryStore.getState().searchSuggest).toEqual(fastSuggest);
 
+    expect(getSearchSuggestions).toHaveBeenLastCalledWith('周杰伦', 'netease');
     resolveSlowSuggest({ ok: true, data: slowSuggest });
     await slowTask;
     expect(useLibraryStore.getState().searchSuggest).toEqual(fastSuggest);
@@ -955,7 +1103,7 @@ describe('library-store', () => {
     expect(useLibraryStore.getState().recentTracks[0].track.id).toBe('50');
 
     // 已登录时合并云端记录，相同 uid 保留较新时间戳并按倒序
-    useAuthStore.setState({ statuses: { netease: { provider: 'netease', loggedIn: true } } });
+    useAuthStore.setState({ statuses: { ...useAuthStore.getInitialState().statuses, netease: { provider: 'netease', loggedIn: true } } });
     const futureTs = Date.now() + 50_000;
     const cloudEntries: RecentTrackEntry[] = [
       { track: makeTrack('999'), playedAt: futureTs },
@@ -968,6 +1116,7 @@ describe('library-store', () => {
     });
 
     await useLibraryStore.getState().fetchRecentPlayed();
+    expect(window.qianliAPI.getRecentPlayed).toHaveBeenCalledWith(100, 'netease');
     const recent = useLibraryStore.getState().recentTracks;
     expect(recent).toHaveLength(100);
     expect(recent[0]).toMatchObject({ track: expect.objectContaining({ id: '50' }), playedAt: futureTs + 1000 });
@@ -1032,7 +1181,7 @@ describe('library-store', () => {
     });
 
     useLibraryStore.setState({
-      playlists: { netease: [likedPl, myPl] },
+      playlists: { ...useLibraryStore.getInitialState().playlists, netease: [likedPl, myPl] },
       activePlaylist: myPl,
       activeTracks: [makeTrack('101')]
     });
@@ -1041,7 +1190,7 @@ describe('library-store', () => {
     // 新建歌单并刷新列表
     const created = await useLibraryStore.getState().createPlaylist('新建歌单', true);
     expect(created).toEqual(createdPl);
-    expect(createPlaylistApi).toHaveBeenCalledWith('新建歌单', true);
+    expect(createPlaylistApi).toHaveBeenCalledWith('新建歌单', true, 'netease');
     expect(getPlaylists).toHaveBeenCalledWith('netease');
     expect(useLibraryStore.getState().playlists.netease.map((p) => p.id)).toEqual(['1', '2', '3']);
 
@@ -1053,13 +1202,13 @@ describe('library-store', () => {
 
     // 重命名当前歌单，同步更新 playlists 与 activePlaylist.name
     expect(await useLibraryStore.getState().renamePlaylist('2', '全新歌单名')).toBe(true);
-    expect(renamePlaylistApi).toHaveBeenCalledWith('2', '全新歌单名');
+    expect(renamePlaylistApi).toHaveBeenCalledWith('2', '全新歌单名', 'netease');
     expect(useLibraryStore.getState().activePlaylist?.name).toBe('全新歌单名');
     expect(useLibraryStore.getState().playlists.netease.find((p) => p.id === '2')?.name).toBe('全新歌单名');
 
     // 删除当前正在查看的歌单，从 playlists 移除并清空 activePlaylist/activeTracks，跳回 home
     expect(await useLibraryStore.getState().deletePlaylist('2')).toBe(true);
-    expect(deletePlaylistApi).toHaveBeenCalledWith('2');
+    expect(deletePlaylistApi).toHaveBeenCalledWith('2', 'netease');
     expect(useLibraryStore.getState().playlists.netease.some((p) => p.id === '2')).toBe(false);
     expect(useLibraryStore.getState().activePlaylist).toBeNull();
     expect(useLibraryStore.getState().activeTracks).toEqual([]);
@@ -1163,7 +1312,7 @@ describe('library-store', () => {
     });
 
     useLibraryStore.setState({
-      playlists: { netease: [myPl] },
+      playlists: { ...useLibraryStore.getInitialState().playlists, netease: [myPl] },
       activePlaylist: myPl,
       activeTracks: [t1, t2, t3]
     });
@@ -1185,7 +1334,7 @@ describe('library-store', () => {
     // 收藏他人歌单成功后刷新 playlists
     getPlaylists.mockClear();
     expect(await useLibraryStore.getState().toggleSubscribePlaylist(otherPl, true)).toBe(true);
-    expect(subscribeApi).toHaveBeenCalledWith('99', true);
+    expect(subscribeApi).toHaveBeenCalledWith('99', true, 'netease');
     expect(getPlaylists).toHaveBeenCalledWith('netease');
     expect(useLibraryStore.getState().playlists.netease.some((p) => p.id === '99')).toBe(true);
   });
@@ -1334,5 +1483,206 @@ describe('extractAmbientColors', () => {
     expect(lastImage?.onload).toBeNull();
     expect(lastImage?.onerror).toBeNull();
     expect(lastImage?.src).toBe('');
+  });
+
+  it('Item 07: WRITE_UNCONFIRMED 不确认本地变更且触发读取核对而不自动重发写请求', async () => {
+    const pl = makePlaylist('55', { name: '待删除', isMine: true, isLiked: false });
+    const deletePlaylist = vi.fn(async () => ({
+      ok: false as const,
+      error: { code: 'WRITE_UNCONFIRMED' as const, message: '操作结果待确认，请刷新后查看' }
+    }));
+    const getPlaylists = vi.fn(async () => ({ ok: true as const, data: [pl] }));
+    const toggleLikeTrack = vi.fn(async () => ({
+      ok: false as const,
+      error: { code: 'WRITE_UNCONFIRMED' as const, message: '操作结果待确认，请刷新后查看' }
+    }));
+    const getLikedTrackIds = vi.fn(async () => ({ ok: true as const, data: [] }));
+    vi.stubGlobal('window', {
+      qianliAPI: createMockApi({ deletePlaylist, getPlaylists, toggleLikeTrack, getLikedTrackIds })
+    });
+    useLibraryStore.setState({ playlists: { ...useLibraryStore.getInitialState().playlists, netease: [pl] }, activePlaylist: pl, likedIds: { ...useLibraryStore.getInitialState().likedIds, netease: [] } });
+
+    expect(await useLibraryStore.getState().deletePlaylist('55')).toBe(false);
+    expect(deletePlaylist).toHaveBeenCalledTimes(1);
+    expect(useLibraryStore.getState().playlists.netease.map((p) => p.id)).toEqual(['55']);
+    expect(getPlaylists).toHaveBeenCalledTimes(1);
+
+    expect(await useLibraryStore.getState().toggleLikeTrack(makeTrack('99'))).toBe(false);
+    expect(toggleLikeTrack).toHaveBeenCalledTimes(1);
+    expect(useLibraryStore.getState().likedIds.netease).toEqual([]);
+    expect(getLikedTrackIds).toHaveBeenCalledTimes(1);
+  });
+
+  it('Item 08: 旧查询晚到不得撤销已确认的喜欢、删除与重命名', async () => {
+    const pl = makePlaylist('77', { name: '旧名称', isMine: true, isLiked: false, trackCount: 1 });
+    let resolveLiked!: (v: AppResult<string[]>) => void;
+    let resolvePlaylists!: (v: AppResult<UnifiedPlaylist[]>) => void;
+    let resolveTracks!: (v: AppResult<UnifiedTrack[]> & { total?: number }) => void;
+
+    vi.stubGlobal('window', {
+      qianliAPI: createMockApi({
+        getLikedTrackIds: vi.fn(() => new Promise<AppResult<string[]>>((r) => { resolveLiked = r; })),
+        getPlaylists: vi.fn(() => new Promise<AppResult<UnifiedPlaylist[]>>((r) => { resolvePlaylists = r; })),
+        getPlaylistTracks: vi.fn(() => new Promise<AppResult<UnifiedTrack[]> & { total?: number }>((r) => { resolveTracks = r; })),
+        toggleLikeTrack: vi.fn(async () => ({ ok: true as const, data: true })),
+        deletePlaylist: vi.fn(async () => ({ ok: true as const, data: true })),
+        renamePlaylist: vi.fn(async () => ({ ok: true as const, data: true }))
+      })
+    });
+
+    // C1: 旧 fetchLikedIds 不得抹掉已确认喜欢
+    useLibraryStore.setState({ likedIds: { ...useLibraryStore.getInitialState().likedIds, netease: [] } });
+    const likedP = useLibraryStore.getState().fetchLikedIds('netease');
+    expect(await useLibraryStore.getState().toggleLikeTrack(makeTrack('1'))).toBe(true);
+    resolveLiked({ ok: true, data: [] });
+    await likedP;
+    expect(useLibraryStore.getState().likedIds.netease).toEqual(['1']);
+
+    // C2: 旧 fetchPlaylists 不得让已删歌单重新出现在侧栏，且 loadingPlaylists 归位 false
+    useLibraryStore.setState({ playlists: { ...useLibraryStore.getInitialState().playlists, netease: [pl] }, activePlaylist: null });
+    const plP = useLibraryStore.getState().fetchPlaylists('netease');
+    expect(await useLibraryStore.getState().deletePlaylist('77')).toBe(true);
+    resolvePlaylists({ ok: true, data: [pl] });
+    await plP;
+    expect(useLibraryStore.getState().playlists.netease).toEqual([]);
+    expect(useLibraryStore.getState().loadingPlaylists.netease).toBe(false);
+
+    // C4: 旧 loadPlaylistTracks 不得让 activePlaylist 名称回退到旧名
+    const pl2 = makePlaylist('88', { name: 'old', isMine: true, isLiked: false, trackCount: 1 });
+    useLibraryStore.setState({ playlists: { ...useLibraryStore.getInitialState().playlists, netease: [pl2] }, activePlaylist: pl2 });
+    const tracksP = useLibraryStore.getState().loadPlaylistTracks(pl2);
+    expect(await useLibraryStore.getState().renamePlaylist('88', 'new')).toBe(true);
+    resolveTracks({ ok: true, data: [makeTrack('1')], total: 1 });
+    await tracksP;
+    expect(useLibraryStore.getState().activePlaylist?.name).toBe('new');
+    expect(useLibraryStore.getState().playlists.netease[0]?.name).toBe('new');
+    expect(useLibraryStore.getState().loadingTracks).toBe(false);
+  });
+
+  it('Item 19: 搜索分页按原始偏移推进，整页重复后仍可拉取后续新结果且支持历史快照恢复偏移', async () => {
+    const page1Tracks = Array.from({ length: 30 }, (_, i) => makeTrack(String(i)));
+    const page3Tracks = [makeTrack('60')];
+    const searchComposite = vi.fn(async (_kw: string, type: SearchPageResult['type'], _limit: number, offset: number) => {
+      if (type === 'song') {
+        if (offset === 0) return { ok: true as const, data: { type, tracks: page1Tracks, playlists: [], albums: [], artists: [], total: 61, hasMore: true, nextOffset: 30 } };
+        if (offset === 30) return { ok: true as const, data: { type, tracks: page1Tracks, playlists: [], albums: [], artists: [], total: 61, hasMore: true, nextOffset: 60 } };
+        return { ok: true as const, data: { type, tracks: page3Tracks, playlists: [], albums: [], artists: [], total: 61, hasMore: false, nextOffset: 61 } };
+      }
+      const makeItems = (n: number, start: number) =>
+        Array.from({ length: n }, (_, i) => {
+          const id = String(start + i);
+          if (type === 'playlist') return makePlaylist(id);
+          if (type === 'album') return { uid: 'netease:' + id, id, provider: 'netease' as const, name: 'al' + id, artist: 'a', coverUrl: '' };
+          return { uid: 'netease:' + id, id, provider: 'netease' as const, name: 'ar' + id, avatarUrl: '' };
+        });
+      const items = offset === 0 ? makeItems(2, 0) : offset === 2 ? makeItems(2, 0) : makeItems(1, 4);
+      return {
+        ok: true as const,
+        data: {
+          type,
+          tracks: [],
+          playlists: type === 'playlist' ? (items as UnifiedPlaylist[]) : [],
+          albums: type === 'album' ? (items as UnifiedAlbum[]) : [],
+          artists: type === 'artist' ? (items as UnifiedArtist[]) : [],
+          total: 5,
+          hasMore: offset < 4,
+          nextOffset: offset + items.length
+        }
+      };
+    });
+    vi.stubGlobal('window', { qianliAPI: createMockApi({ searchComposite }) });
+
+    await useLibraryStore.getState().executeSearch('overlap', 'song');
+    await useLibraryStore.getState().loadMoreSearchResults();
+    expect(useLibraryStore.getState().searchHasMore).toBe(true);
+    await useLibraryStore.getState().loadMoreSearchResults();
+    expect(searchComposite.mock.calls.map((c) => c[3])).toEqual([0, 30, 60]);
+    expect(useLibraryStore.getState().searchResults.some((t) => t.id === '60')).toBe(true);
+
+    for (const type of ['playlist', 'album', 'artist'] as const) {
+      searchComposite.mockClear();
+      await useLibraryStore.getState().executeSearch('overlap-' + type, type);
+      await useLibraryStore.getState().loadMoreSearchResults();
+      await useLibraryStore.getState().loadMoreSearchResults();
+      expect(searchComposite.mock.calls.map((c) => c[3])).toEqual([0, 2, 4]);
+    }
+  });
+
+  it('Item 20: 切换账号后 fetchRecentPlayed 不混入旧账号云端记录，迟到响应不覆盖新账号', async () => {
+    let resolveA!: (v: AppResult<RecentTrackEntry[]>) => void;
+    let resolveB!: (v: AppResult<RecentTrackEntry[]>) => void;
+    const getRecentPlayed = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise((r) => { resolveA = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveB = r; }));
+    vi.stubGlobal('window', { qianliAPI: createMockApi({ getRecentPlayed }) });
+
+    useAuthStore.setState({ statuses: { ...useAuthStore.getInitialState().statuses, netease: { provider: 'netease', loggedIn: true, accountId: '1' } } });
+    const reqA = useLibraryStore.getState().fetchRecentPlayed();
+
+    useLibraryStore.getState().clearPrivateLibrary('netease');
+    useAuthStore.setState({ statuses: { ...useAuthStore.getInitialState().statuses, netease: { provider: 'netease', loggedIn: true, accountId: '2' } } });
+    const reqB = useLibraryStore.getState().fetchRecentPlayed();
+
+    resolveB({ ok: true, data: [{ track: makeTrack('200'), playedAt: 2 }] });
+    await reqB;
+    resolveA({ ok: true, data: [{ track: makeTrack('100'), playedAt: 1 }] });
+    await reqA;
+
+    expect(useLibraryStore.getState().recentTracks.map((e) => e.track.id)).toEqual(['200']);
+  });
+
+  it('extractAmbientColors 为 QQ 封面域名生成独立 CORS 变体 URL', async () => {
+    const captured: string[] = [];
+    class MockImage {
+      crossOrigin = '';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      private _src = '';
+      get src() { return this._src; }
+      set src(val: string) {
+        this._src = val;
+        if (val) {
+          captured.push(val);
+          queueMicrotask(() => this.onerror?.());
+        }
+      }
+    }
+    vi.stubGlobal('Image', MockImage);
+    vi.stubGlobal('document', { createElement: () => ({ width: 0, height: 0, getContext: () => null }) });
+    await extractAmbientColors('https://y.gtimg.cn/music/photo_new/T002R300x300M000abc.jpg');
+    await extractAmbientColors('https://p.qpic.cn/music_cover/abc/300');
+    expect(captured).toEqual([
+      'https://y.gtimg.cn/music/photo_new/T002R150x150M000abc.jpg',
+      'https://p.qpic.cn/music_cover/abc/300?cors=1'
+    ]);
+  });
+
+  it('QQ 歌单服务端每页限幅 100 条并返回 nextOffset 时不跳过中间曲目，nextOffset 不前进时安全结束', async () => {
+    const qqTracks = Array.from({ length: 250 }, (_, i) => ({
+      ...makeTrack('M' + i), provider: 'qq' as const, uid: 'qq:M' + i
+    }));
+    const getPlaylistTracks = vi.fn(async (_p, _id, _limit, offset = 0) => {
+      const slice = qqTracks.slice(offset, offset + 100);
+      return { ok: true as const, total: 250, nextOffset: offset + slice.length, data: slice };
+    });
+    vi.stubGlobal('window', { qianliAPI: createMockApi({ getPlaylistTracks }) });
+    const pl = makePlaylist('99', { provider: 'qq', uid: 'qq:99', trackCount: 250 });
+    await useLibraryStore.getState().selectPlaylist(pl);
+    await useLibraryStore.getState().loadAllActivePlaylistTracks();
+    expect(getPlaylistTracks.mock.calls.map(c => c[3])).toEqual([0, 100, 200]);
+    expect(useLibraryStore.getState().activeTracks).toHaveLength(250);
+
+    getPlaylistTracks.mockClear();
+    const playSpy = vi.spyOn(usePlayerStore.getState(), 'playTrack').mockResolvedValue(undefined);
+    await useLibraryStore.getState().playPlaylistDirect(pl);
+    expect(getPlaylistTracks.mock.calls.map(c => c[3])).toEqual([0, 100, 200]);
+    expect(playSpy.mock.calls[0][1]).toHaveLength(250);
+
+    const stalled = vi.fn(async () => ({ ok: true as const, total: 250, nextOffset: 0, data: [] }));
+    vi.stubGlobal('window', { qianliAPI: createMockApi({ getPlaylistTracks: stalled }) });
+    await useLibraryStore.getState().selectPlaylist(pl);
+    expect(stalled).toHaveBeenCalledTimes(1);
+    expect(useLibraryStore.getState().activePlaylistHasMore).toBe(false);
   });
 });

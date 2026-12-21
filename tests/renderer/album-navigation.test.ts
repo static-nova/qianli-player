@@ -124,12 +124,13 @@ beforeEach(() => {
     }
   }));
 
-  window.qianliAPI = {
+  expect((window as Partial<Window>).qianliAPI).toBeUndefined();
+  vi.stubGlobal('qianliAPI', {
     getAlbumDetail: getAlbumDetailMock,
     searchComposite: searchCompositeMock,
     getSearchSuggestions: getSearchSuggestionsMock,
     getHotSearches: vi.fn(async () => ({ ok: true, data: [] }))
-  } as unknown as typeof window.qianliAPI;
+  } as unknown as typeof window.qianliAPI);
 });
 
 afterEach(async () => {
@@ -140,6 +141,66 @@ afterEach(async () => {
 });
 
 describe('TrackRow / VirtualTrackList album navigation', () => {
+  it('QQ 自建歌单显示来源和只读状态，隐藏写入和编辑操作', async () => {
+    const { PlaylistView } = await import('@renderer/components/PlaylistView');
+    useLibraryStore.setState({
+      activePlaylist: {
+        uid: 'qq:99', id: '99', provider: 'qq', name: '晨间', coverUrl: '',
+        description: '', isMine: true, trackCount: 1
+      },
+      activeTracks: [{ ...onlineTrack, provider: 'qq', uid: 'qq:1001' }]
+    });
+    await act(async () => { root.render(createElement(PlaylistView)); });
+    expect(container.textContent).toContain('QQ 音乐');
+    expect(container.textContent).toContain('只读');
+    expect(container.textContent).not.toMatch(/重命名|删除|收藏歌单/);
+  });
+
+  it('QQ 曲目进入 QQ 专辑，混合多选只收藏同源曲目并提示跳过数量', async () => {
+    const qqTrack: UnifiedTrack = { ...onlineTrack, provider: 'qq', uid: 'qq:1001', albumId: '003RMaRI1iFoYd' };
+    const list = {
+      id: '55', uid: 'netease:55', provider: 'netease' as const, isMine: true, name: '歌单',
+      description: '', coverUrl: '', trackCount: 1
+    };
+    useLibraryStore.setState({ playlists: { netease: [list], qq: [] } });
+    const add = vi.fn(async () => ({ ok: true, data: true }));
+    window.qianliAPI.addTrackToPlaylist = add;
+    window.qianliAPI.getPlaylists = async () => ({ ok: true, data: [list] });
+    await act(async () => {
+      root.render(createElement(VirtualTrackList, {
+        tracks: [qqTrack, onlineTrack], scrollContainerRef: { current: container },
+        currentTrackUid: null, isPlaying: false, onPlayTrack: vi.fn(), onEnqueueTrack: vi.fn(), onToggleLike: vi.fn()
+      }));
+    });
+    const rows = container.querySelectorAll('[data-current]');
+    expect(rows[0].textContent).toContain('QQ');
+    expect(rows[0].querySelector('[title="收藏到歌单"],[title="喜欢"]')).toBeNull();
+    await act(async () => rows[0].querySelector<HTMLButtonElement>('[data-album-trigger]')!.click());
+    expect(getAlbumDetailMock).toHaveBeenCalledWith(qqTrack.albumId, 'qq');
+    for (const row of rows) {
+      await act(async () => { row.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true })); });
+    }
+    const select = container.querySelector<HTMLSelectElement>('select[aria-label="收藏到歌单"]')!;
+    await act(async () => {
+      select.value = list.uid;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(add.mock.calls).toEqual([['netease', '55', '1001']]);
+    expect(useUiStore.getState().toast?.message).toContain('跳过其他平台的 1 首');
+  });
+
+  it('无效的专辑 ID 不展示详情按钮，曲目明确标注来源', async () => {
+    await act(async () => {
+      root.render(createElement(VirtualTrackList, {
+        tracks: [{ ...onlineTrack, albumId: 'invalid-path/' }],
+        scrollContainerRef: { current: container }, currentTrackUid: null, isPlaying: false,
+        onPlayTrack: vi.fn(), onEnqueueTrack: vi.fn()
+      }));
+    });
+    expect(container.querySelector('[data-album-trigger]')).toBeNull();
+    expect(container.textContent).toContain('网易云');
+  });
+
   it('点击宽屏专辑列与窄屏行内专辑名直接进入专辑详情，不触发播放', async () => {
     const onPlayTrack = vi.fn();
     await act(async () => {
@@ -165,16 +226,18 @@ describe('TrackRow / VirtualTrackList album navigation', () => {
     });
     expect(onPlayTrack).not.toHaveBeenCalled();
     expect(getAlbumDetailMock).toHaveBeenCalledTimes(1);
-    expect(getAlbumDetailMock).toHaveBeenLastCalledWith('3001');
+    expect(getAlbumDetailMock).toHaveBeenLastCalledWith('3001', 'netease');
     expect(useUiStore.getState().activeView).toBe('album');
 
-    useUiStore.setState(useUiStore.getInitialState());
+    await act(async () => {
+      useUiStore.setState(useUiStore.getInitialState());
+    });
     await act(async () => {
       inlineBtn!.click();
     });
     expect(onPlayTrack).not.toHaveBeenCalled();
     expect(getAlbumDetailMock).toHaveBeenCalledTimes(2);
-    expect(getAlbumDetailMock).toHaveBeenLastCalledWith('3001');
+    expect(getAlbumDetailMock).toHaveBeenLastCalledWith('3001', 'netease');
     expect(useUiStore.getState().activeView).toBe('album');
   });
 
@@ -309,6 +372,41 @@ describe('TrackRow / VirtualTrackList album navigation', () => {
 });
 
 describe('SearchView album navigation', () => {
+  it('榜单可单独切换到 QQ 音乐，首页仅显示已支持的来源', async () => {
+    const { ToplistView } = await import('@renderer/components/ToplistView');
+    const { HomeView } = await import('@renderer/components/HomeView');
+    window.qianliAPI.getToplists = async (provider = 'netease') => ({
+      ok: true, data: [{ playlist: {
+        uid: provider + ':1', id: '1', name: provider + '排行', provider,
+        description: '', coverUrl: '', trackCount: 1
+      }, previewTracks: [] }]
+    });
+    await act(async () => { root.render(createElement(ToplistView)); });
+    const qq = Array.from(container.querySelectorAll('button')).find(b => b.textContent === 'QQ 音乐');
+    expect(qq).toBeTruthy();
+    await act(async () => qq!.click());
+    expect(container.textContent).toContain('qq排行');
+    expect(container.textContent).not.toContain('netease排行');
+    await act(async () => { root.render(createElement(HomeView)); });
+    expect(container.querySelector('[aria-label="推荐来源"]')).toBeNull();
+    expect(container.textContent).toContain('QQ 音乐');
+  });
+
+  it('来源筛选支持 QQ 分享直达，全部模式仅显示单曲并标注失败平台', async () => {
+    useLibraryStore.setState({ searchKeyword: 'https://y.qq.com/n/ryqq/songDetail/003RMaRI1iFoYd' });
+    await act(async () => { root.render(createElement(SearchView, { focusSeq: 0 })); });
+    expect(container.textContent).toContain('检测到QQ');
+    const all = Array.from(container.querySelectorAll('button')).find(b => b.textContent === '全部')!;
+    window.qianliAPI.searchTracks = async () => ({ ok: true, data: [onlineTrack], failedProviders: ['qq'] });
+    await act(async () => {
+      useLibraryStore.getState().setSearchKeyword('Moody');
+      all.click();
+    });
+    expect(container.textContent).toContain('Moody');
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('QQ');
+    expect(container.querySelectorAll('[role="tab"]')).toHaveLength(1);
+  });
+
   async function openSuggestDropdown() {
     vi.useFakeTimers();
     useLibraryStore.setState({ searchKeyword: 'hurry' });
@@ -339,7 +437,7 @@ describe('SearchView album navigation', () => {
     });
 
     expect(getAlbumDetailMock).toHaveBeenCalledTimes(1);
-    expect(getAlbumDetailMock).toHaveBeenCalledWith('501');
+    expect(getAlbumDetailMock).toHaveBeenCalledWith('501', 'netease');
     expect(searchCompositeMock).not.toHaveBeenCalled();
     expect(useUiStore.getState().activeView).toBe('album');
   });
@@ -355,7 +453,7 @@ describe('SearchView album navigation', () => {
     });
 
     expect(getAlbumDetailMock).toHaveBeenCalledTimes(1);
-    expect(getAlbumDetailMock).toHaveBeenCalledWith('501');
+    expect(getAlbumDetailMock).toHaveBeenCalledWith('501', 'netease');
     expect(searchCompositeMock).not.toHaveBeenCalled();
     expect(useUiStore.getState().activeView).toBe('album');
   });
@@ -403,15 +501,17 @@ describe('SearchView album navigation', () => {
       card!.click();
     });
     expect(getAlbumDetailMock).toHaveBeenCalledTimes(1);
-    expect(getAlbumDetailMock).toHaveBeenLastCalledWith('777');
+    expect(getAlbumDetailMock).toHaveBeenLastCalledWith('777', 'netease');
     expect(useUiStore.getState().activeView).toBe('album');
 
-    useUiStore.setState(useUiStore.getInitialState());
+    await act(async () => {
+      useUiStore.setState(useUiStore.getInitialState());
+    });
     await act(async () => {
       card!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     });
     expect(getAlbumDetailMock).toHaveBeenCalledTimes(2);
-    expect(getAlbumDetailMock).toHaveBeenLastCalledWith('777');
+    expect(getAlbumDetailMock).toHaveBeenLastCalledWith('777', 'netease');
     expect(useUiStore.getState().activeView).toBe('album');
   });
 });
@@ -458,21 +558,23 @@ describe('ArtistView & FmView album navigation', () => {
       card!.click();
     });
     expect(getAlbumDetailMock).toHaveBeenCalledTimes(1);
-    expect(getAlbumDetailMock).toHaveBeenLastCalledWith('888');
+    expect(getAlbumDetailMock).toHaveBeenLastCalledWith('888', 'netease');
     expect(useUiStore.getState().activeView).toBe('album');
 
-    useUiStore.setState(useUiStore.getInitialState());
+    await act(async () => {
+      useUiStore.setState(useUiStore.getInitialState());
+    });
     await act(async () => {
       card!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     });
     expect(getAlbumDetailMock).toHaveBeenCalledTimes(2);
-    expect(getAlbumDetailMock).toHaveBeenLastCalledWith('888');
+    expect(getAlbumDetailMock).toHaveBeenLastCalledWith('888', 'netease');
     expect(useUiStore.getState().activeView).toBe('album');
   });
 
   it('私人 FM 当前曲目的专辑按钮直接进入专辑详情，albumId 为 0 时禁用', async () => {
     useAuthStore.setState({
-      statuses: { netease: { provider: 'netease', loggedIn: true } }
+      statuses: { ...useAuthStore.getInitialState().statuses, netease: { provider: 'netease', loggedIn: true } }
     });
     useLibraryStore.setState({ fmTracks: [onlineTrack] });
 
@@ -489,12 +591,12 @@ describe('ArtistView & FmView album navigation', () => {
       albumBtn!.click();
     });
     expect(getAlbumDetailMock).toHaveBeenCalledTimes(1);
-    expect(getAlbumDetailMock).toHaveBeenLastCalledWith('3001');
+    expect(getAlbumDetailMock).toHaveBeenLastCalledWith('3001', 'netease');
     expect(useUiStore.getState().activeView).toBe('album');
 
-    useUiStore.setState(useUiStore.getInitialState());
-    useLibraryStore.setState({ fmTracks: [zeroAlbumIdTrack] });
     await act(async () => {
+      useUiStore.setState(useUiStore.getInitialState());
+      useLibraryStore.setState({ fmTracks: [zeroAlbumIdTrack] });
       root.render(createElement(FmView));
     });
     const disabledBtn = Array.from(container.querySelectorAll('button')).find((el) => el.textContent === 'Zero Album');

@@ -1,12 +1,11 @@
 import { useMemo } from 'react';
-import type { OnlineProviderId } from '@shared/types';
+import { ONLINE_PROVIDERS } from '@shared/providers';
 import { useAuthStore } from './auth-store';
 import { useLibraryStore } from './library-store';
 import { usePlayerStore } from './player-store';
 import { filterQueueByProvider, resolveActiveQueueProvider } from './queue-logic';
 import { useUiStore } from './ui-store';
 
-const ONLINE_PROVIDERS: OnlineProviderId[] = ['netease'];
 
 export function useActiveQueue() {
   const queue = usePlayerStore((s) => s.queue);
@@ -33,7 +32,7 @@ export function useActiveQueue() {
     activePlaylist?.provider,
     activeView,
     searchFilter,
-    statuses.netease.loggedIn,
+    statuses,
     queue
   ]);
 

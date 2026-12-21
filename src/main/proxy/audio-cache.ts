@@ -11,9 +11,18 @@ export interface CacheRecord {
 }
 
 export interface CacheWriteSession {
-  write(chunk: Buffer): void;
+  write(chunk: Buffer): boolean;
   commit(expectedSize?: number | null): Promise<boolean>;
   abort(): Promise<void>;
+  waitForDrain?(timeoutMs?: number): Promise<boolean>;
+  isAborted?(): boolean;
+  getPendingBytes?(): number;
+}
+
+export interface AudioDiskCacheOptions {
+  maxPendingBytesPerSession?: number;
+  maxTotalPendingBytes?: number;
+  drainTimeoutMs?: number;
 }
 
 interface CacheIndexEntry {
@@ -34,7 +43,12 @@ interface PersistedMetaFile {
 }
 
 const DEFAULT_MAX_BYTES = 512 * 1024 * 1024;
+const DEFAULT_MAX_PENDING_BYTES_PER_SESSION = 512 * 1024;
+const DEFAULT_MAX_TOTAL_PENDING_BYTES = 2 * 1024 * 1024;
+const DEFAULT_DRAIN_TIMEOUT_MS = 1500;
 const HASH_RE = /^[0-9a-f]{64}$/;
+const MANAGED_BIN_RE = /^([0-9a-f]{64})\.bin$/;
+const MANAGED_META_RE = /^([0-9a-f]{64})\.meta\.json$/;
 
 function normalizeMaxBytes(raw: number | undefined): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
@@ -59,16 +73,124 @@ async function unlinkSafe(filePath: string): Promise<void> {
 export class AudioDiskCache {
   private readonly cacheDir: string;
   private maxBytes: number;
+  private readonly maxPendingBytesPerSession: number;
+  private readonly maxTotalPendingBytes: number;
+  private readonly drainTimeoutMs: number;
   private readonly entries = new Map<string, CacheIndexEntry>();
   private readonly inFlightWrites = new Set<string>();
   private readonly inFlightTmpPaths = new Set<string>();
+  private readonly pendingUnlinks = new Set<string>();
+  private totalPendingBytes = 0;
   private accessClock = Date.now();
   private tmpSeq = 0;
 
-  constructor(cacheDir: string, maxBytes?: number) {
+  constructor(cacheDir: string, maxBytes?: number, options: AudioDiskCacheOptions = {}) {
     this.cacheDir = path.resolve(cacheDir);
     this.maxBytes = normalizeMaxBytes(maxBytes);
+    this.maxPendingBytesPerSession = Math.max(
+      1,
+      Math.floor(options.maxPendingBytesPerSession ?? DEFAULT_MAX_PENDING_BYTES_PER_SESSION)
+    );
+    this.maxTotalPendingBytes = Math.max(
+      this.maxPendingBytesPerSession,
+      Math.floor(options.maxTotalPendingBytes ?? DEFAULT_MAX_TOTAL_PENDING_BYTES)
+    );
+    this.drainTimeoutMs = Math.max(50, Math.floor(options.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS));
     this.loadIndexFromDisk();
+  }
+
+  has(key: string): boolean {
+    if (this.maxBytes <= 0 || !key) return false;
+    return this.entries.has(hashCacheKey(key));
+  }
+
+  async delete(key: string): Promise<boolean> {
+    if (!key) return false;
+    const hash = hashCacheKey(key);
+    const entry = this.entries.get(hash);
+    this.entries.delete(hash);
+    const binPath = path.join(this.cacheDir, `${hash}.bin`);
+    const metaPath = path.join(this.cacheDir, `${hash}.meta.json`);
+    await this.unlinkTracked(binPath);
+    await this.unlinkTracked(metaPath);
+    return Boolean(entry);
+  }
+
+  private unlinkSyncTracked(filePath: string): boolean {
+    try {
+      fs.unlinkSync(filePath);
+      this.pendingUnlinks.delete(filePath);
+      return true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code === 'ENOENT') {
+        this.pendingUnlinks.delete(filePath);
+        return true;
+      }
+      this.pendingUnlinks.add(filePath);
+      return false;
+    }
+  }
+
+  private async unlinkTracked(filePath: string): Promise<boolean> {
+    try {
+      await fs.promises.unlink(filePath);
+      this.pendingUnlinks.delete(filePath);
+      return true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code === 'ENOENT') {
+        this.pendingUnlinks.delete(filePath);
+        return true;
+      }
+      this.pendingUnlinks.add(filePath);
+      return false;
+    }
+  }
+
+  private retryPendingUnlinksSync(): void {
+    for (const filePath of [...this.pendingUnlinks]) {
+      this.unlinkSyncTracked(filePath);
+    }
+  }
+
+  private async scanAndMeasureOrphanBins(): Promise<number> {
+    for (const filePath of [...this.pendingUnlinks]) {
+      await this.unlinkTracked(filePath);
+    }
+    if (!fs.existsSync(this.cacheDir)) return 0;
+    let names: string[];
+    try {
+      names = await fs.promises.readdir(this.cacheDir);
+    } catch {
+      return 0;
+    }
+    let orphanBytes = 0;
+    for (const name of names) {
+      const binMatch = MANAGED_BIN_RE.exec(name);
+      if (binMatch) {
+        const hash = binMatch[1];
+        if (this.entries.has(hash) || this.inFlightWrites.has(hash)) continue;
+        const fullPath = path.join(this.cacheDir, name);
+        const removed = await this.unlinkTracked(fullPath);
+        if (!removed) {
+          try {
+            const stat = await fs.promises.stat(fullPath);
+            if (stat.isFile() && stat.size > 0) orphanBytes += stat.size;
+          } catch {
+            // 忽略并发消失的文件
+          }
+        }
+        continue;
+      }
+      const metaMatch = MANAGED_META_RE.exec(name);
+      if (metaMatch) {
+        const hash = metaMatch[1];
+        if (this.entries.has(hash) || this.inFlightWrites.has(hash)) continue;
+        await this.unlinkTracked(path.join(this.cacheDir, name));
+      }
+    }
+    return orphanBytes;
   }
 
   private nextAccessTick(): number {
@@ -86,19 +208,23 @@ export class AudioDiskCache {
       return;
     }
 
+    const validHashes = new Set<string>();
+    const managedBins: Array<{ hash: string; filePath: string }> = [];
+
     for (const name of names) {
       // 启动阶段尚无在途写入，安全清理上次异常退出遗留的 .tmp 临时文件
       if (name.endsWith('.tmp')) {
-        try {
-          fs.unlinkSync(path.join(this.cacheDir, name));
-        } catch {
-          // 忽略无法删除的残留临时文件
-        }
+        this.unlinkSyncTracked(path.join(this.cacheDir, name));
         continue;
       }
-      if (!name.endsWith('.meta.json')) continue;
-      const hash = name.slice(0, -'.meta.json'.length);
-      if (!HASH_RE.test(hash)) continue;
+      const binMatch = MANAGED_BIN_RE.exec(name);
+      if (binMatch) {
+        managedBins.push({ hash: binMatch[1], filePath: path.join(this.cacheDir, name) });
+        continue;
+      }
+      const metaMatch = MANAGED_META_RE.exec(name);
+      if (!metaMatch) continue;
+      const hash = metaMatch[1];
 
       const metaPath = path.join(this.cacheDir, name);
       const filePath = path.join(this.cacheDir, `${hash}.bin`);
@@ -111,10 +237,14 @@ export class AudioDiskCache {
           !Number.isInteger(parsed.size) ||
           parsed.size <= 0
         ) {
+          this.unlinkSyncTracked(metaPath);
+          this.unlinkSyncTracked(filePath);
           continue;
         }
         const stat = fs.statSync(filePath);
         if (!stat.isFile() || stat.size !== parsed.size) {
+          this.unlinkSyncTracked(metaPath);
+          this.unlinkSyncTracked(filePath);
           continue;
         }
         const metaStat = fs.statSync(metaPath);
@@ -126,6 +256,7 @@ export class AudioDiskCache {
         if (lastAccessedAt > this.accessClock) {
           this.accessClock = Math.floor(lastAccessedAt);
         }
+        validHashes.add(hash);
         this.entries.set(hash, {
           hash,
           key: parsed.key,
@@ -136,7 +267,15 @@ export class AudioDiskCache {
           lastAccessedAt
         });
       } catch {
-        // 忽略损坏元信息或缺失数据文件
+        this.unlinkSyncTracked(metaPath);
+        this.unlinkSyncTracked(filePath);
+      }
+    }
+
+    // 清理无匹配元数据的孤立 .bin 文件（不依赖 statSync，兼容无 stat mock 的受限环境）
+    for (const bin of managedBins) {
+      if (!validHashes.has(bin.hash)) {
+        this.unlinkSyncTracked(bin.filePath);
       }
     }
 
@@ -168,7 +307,7 @@ export class AudioDiskCache {
     }
   }
 
-  private async persistMetaAtomic(entry: CacheIndexEntry): Promise<void> {
+  private async persistMetaAtomic(entry: CacheIndexEntry): Promise<boolean> {
     const payload: PersistedMetaFile = {
       key: entry.key,
       contentType: entry.contentType,
@@ -183,8 +322,10 @@ export class AudioDiskCache {
     try {
       await fs.promises.writeFile(tmpMeta, JSON.stringify(payload), 'utf-8');
       await fs.promises.rename(tmpMeta, entry.metaPath);
+      return true;
     } catch {
       await unlinkSafe(tmpMeta);
+      return false;
     } finally {
       this.inFlightTmpPaths.delete(tmpMeta);
     }
@@ -200,10 +341,14 @@ export class AudioDiskCache {
       const stat = fs.statSync(entry.filePath);
       if (!stat.isFile() || stat.size <= 0 || stat.size !== entry.size) {
         this.entries.delete(hash);
+        this.unlinkSyncTracked(entry.filePath);
+        this.unlinkSyncTracked(entry.metaPath);
         return null;
       }
     } catch {
       this.entries.delete(hash);
+      this.unlinkSyncTracked(entry.filePath);
+      this.unlinkSyncTracked(entry.metaPath);
       return null;
     }
 
@@ -252,38 +397,112 @@ export class AudioDiskCache {
     this.inFlightTmpPaths.add(tmpPath);
 
     let writtenBytes = 0;
+    let sessionPendingBytes = 0;
     let exceededMax = false;
+    let aborted = false;
     let streamError: Error | null = null;
     let settled = false;
+    let abortPromise: Promise<void> | null = null;
+    let renamedBin = false;
+
+    const releasePending = (delta: number) => {
+      const actual = Math.min(sessionPendingBytes, Math.max(0, delta));
+      if (actual === 0) return;
+      sessionPendingBytes -= actual;
+      this.totalPendingBytes = Math.max(0, this.totalPendingBytes - actual);
+    };
+
+    const clearSessionPending = () => {
+      if (sessionPendingBytes > 0) {
+        this.totalPendingBytes = Math.max(0, this.totalPendingBytes - sessionPendingBytes);
+        sessionPendingBytes = 0;
+      }
+    };
 
     const closedPromise = new Promise<void>((resolve) => {
+      if ((writeStream as { closed?: boolean }).closed) {
+        resolve();
+        return;
+      }
       writeStream.once('close', () => resolve());
     });
     writeStream.on('error', (err) => {
       streamError = err;
+      clearSessionPending();
+    });
+    writeStream.once('close', () => {
+      clearSessionPending();
     });
 
-    const releaseTracking = () => {
+    // 放弃尚未提交的临时文件时立即允许同键重试，旧会话清理不能解除新会话的锁。
+    let ownsKey = true;
+    const releaseKey = () => {
+      if (!ownsKey) return;
+      ownsKey = false;
       this.inFlightWrites.delete(hash);
+    };
+    const releaseTracking = () => {
+      clearSessionPending();
+      releaseKey();
       this.inFlightTmpPaths.delete(tmpPath);
     };
 
-    const abort = async (): Promise<void> => {
-      if (settled) return;
+    const abort = (): Promise<void> => {
+      if (abortPromise) return abortPromise;
+      if (!settled) releaseKey();
+      aborted = true;
       settled = true;
-      try {
-        if (!writeStream.destroyed) {
-          writeStream.destroy();
+      clearSessionPending();
+      abortPromise = (async () => {
+        try {
+          if (!writeStream.destroyed) {
+            writeStream.destroy();
+          }
+          await closedPromise;
+        } catch {
+          // 忽略关闭异常
         }
-        await closedPromise;
-      } catch {
-        // 忽略关闭异常
-      }
-      await unlinkSafe(tmpPath);
-      releaseTracking();
+        await unlinkSafe(tmpPath);
+        if (renamedBin) {
+          this.entries.delete(hash);
+          await this.unlinkTracked(binPath);
+          await this.unlinkTracked(metaPath);
+        }
+        releaseTracking();
+      })();
+      return abortPromise;
+    };
+
+    const waitForDrain = (timeoutMs: number = this.drainTimeoutMs): Promise<boolean> => {
+      if (aborted || settled || streamError) return Promise.resolve(false);
+      if (!writeStream.writableNeedDrain) return Promise.resolve(true);
+      const boundedMs = Math.max(10, timeoutMs);
+      return new Promise<boolean>((resolve) => {
+        let done = false;
+        const finish = (ok: boolean) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          writeStream.removeListener('drain', onDrain);
+          writeStream.removeListener('error', onFail);
+          writeStream.removeListener('close', onFail);
+          resolve(ok && !aborted && !streamError);
+        };
+        const onDrain = () => finish(true);
+        const onFail = () => finish(false);
+        const timer = setTimeout(() => finish(false), boundedMs);
+        timer.unref?.();
+        writeStream.once('drain', onDrain);
+        writeStream.once('error', onFail);
+        writeStream.once('close', onFail);
+      });
     };
 
     const commit = async (expectedSize?: number | null): Promise<boolean> => {
+      if (aborted && abortPromise) {
+        await abortPromise;
+        return false;
+      }
       if (settled) return false;
       settled = true;
 
@@ -305,6 +524,7 @@ export class AudioDiskCache {
           (Number.isSafeInteger(expectedSize) && expectedSize > 0 && writtenBytes === expectedSize);
 
         if (
+          aborted ||
           streamError ||
           exceededMax ||
           this.maxBytes <= 0 ||
@@ -325,6 +545,7 @@ export class AudioDiskCache {
         }
 
         await fs.promises.rename(tmpPath, binPath);
+        renamedBin = true;
         const entry: CacheIndexEntry = {
           hash,
           key,
@@ -334,7 +555,14 @@ export class AudioDiskCache {
           size: writtenBytes,
           lastAccessedAt: this.nextAccessTick()
         };
-        await this.persistMetaAtomic(entry);
+        const metaOk = await this.persistMetaAtomic(entry);
+        if (!metaOk) {
+          this.entries.delete(hash);
+          await this.unlinkTracked(binPath);
+          await this.unlinkTracked(metaPath);
+          releaseTracking();
+          return false;
+        }
         this.entries.set(hash, entry);
         releaseTracking();
 
@@ -342,32 +570,58 @@ export class AudioDiskCache {
         return true;
       } catch {
         await unlinkSafe(tmpPath);
+        if (renamedBin) {
+          this.entries.delete(hash);
+          await this.unlinkTracked(binPath);
+          await this.unlinkTracked(metaPath);
+        }
         releaseTracking();
         return false;
       }
     };
 
     return {
-      write: (chunk: Buffer): void => {
-        if (settled || streamError || exceededMax || !chunk || chunk.length === 0) return;
-        writtenBytes += chunk.length;
-        if (writtenBytes > this.maxBytes) {
+      write: (chunk: Buffer): boolean => {
+        if (aborted || settled || streamError || exceededMax) return false;
+        if (!chunk || chunk.length === 0) return true;
+        if (writtenBytes + chunk.length > this.maxBytes) {
           exceededMax = true;
-          return;
+          void abort();
+          return false;
         }
+        const effectivePending = Math.max(sessionPendingBytes, writeStream.writableLength || 0);
+        if (
+          effectivePending + chunk.length > this.maxPendingBytesPerSession ||
+          this.totalPendingBytes + chunk.length > this.maxTotalPendingBytes
+        ) {
+          void abort();
+          return false;
+        }
+        writtenBytes += chunk.length;
+        sessionPendingBytes += chunk.length;
+        this.totalPendingBytes += chunk.length;
         try {
-          writeStream.write(chunk);
+          const canContinue = writeStream.write(chunk, () => {
+            releasePending(chunk.length);
+          });
+          return Boolean(canContinue) && !aborted && !streamError;
         } catch (err) {
           streamError = err instanceof Error ? err : new Error(String(err));
+          void abort();
+          return false;
         }
       },
       commit,
-      abort
+      abort,
+      waitForDrain,
+      isAborted: () => aborted,
+      getPendingBytes: () => Math.max(sessionPendingBytes, writeStream.writableLength || 0)
     };
   }
 
   private async evictIfNeeded(protectedHash?: string): Promise<void> {
-    let totalBytes = 0;
+    const orphanBytes = await this.scanAndMeasureOrphanBins();
+    let totalBytes = orphanBytes;
     for (const entry of this.entries.values()) {
       totalBytes += entry.size;
     }
@@ -379,8 +633,8 @@ export class AudioDiskCache {
       if (this.maxBytes > 0 && protectedHash && entry.hash === protectedHash) continue;
       this.entries.delete(entry.hash);
       totalBytes -= entry.size;
-      await unlinkSafe(entry.filePath);
-      await unlinkSafe(entry.metaPath);
+      await this.unlinkTracked(entry.filePath);
+      await this.unlinkTracked(entry.metaPath);
     }
 
     // 极端兜底：若仅剩受保护条目仍超限（例如写入中途 maxBytes 被调小）
@@ -388,14 +642,15 @@ export class AudioDiskCache {
       const target = this.entries.get(protectedHash);
       if (target) {
         this.entries.delete(protectedHash);
-        await unlinkSafe(target.filePath);
-        await unlinkSafe(target.metaPath);
+        await this.unlinkTracked(target.filePath);
+        await this.unlinkTracked(target.metaPath);
       }
     }
   }
 
   async getStats(): Promise<AudioCacheStats> {
-    let bytes = 0;
+    this.retryPendingUnlinksSync();
+    let bytes = await this.scanAndMeasureOrphanBins();
     let files = 0;
     for (const [hash, entry] of [...this.entries.entries()]) {
       try {
@@ -405,9 +660,13 @@ export class AudioDiskCache {
           files += 1;
         } else {
           this.entries.delete(hash);
+          await this.unlinkTracked(entry.filePath);
+          await this.unlinkTracked(entry.metaPath);
         }
       } catch {
         this.entries.delete(hash);
+        await this.unlinkTracked(entry.filePath);
+        await this.unlinkTracked(entry.metaPath);
       }
     }
     return {

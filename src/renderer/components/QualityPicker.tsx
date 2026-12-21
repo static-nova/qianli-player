@@ -1,3 +1,4 @@
+import { getProviderDescriptor, isOnlineProviderId } from '@shared/providers';
 import { useEffect, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
 import { AUDIO_QUALITY_OPTIONS, getAudioQualityMeta } from '@shared/audio-quality';
@@ -58,6 +59,8 @@ export function QualityPicker({
   disabled = false,
   isLocal = false
 }: QualityPickerProps) {
+  const provider = usePlayerStore(s => s.queue[s.currentIndex]?.provider);
+  const source = isOnlineProviderId(provider) ? getProviderDescriptor(provider) : undefined;
   const audioQuality = usePlayerStore((s) => s.audioQuality);
   const resolvedQuality = usePlayerStore((s) => s.resolvedQuality);
   const currentBitrate = usePlayerStore((s) => s.currentBitrate);
@@ -201,7 +204,7 @@ export function QualityPicker({
                 borderBottom: '1px solid var(--divider)'
               }}
             >
-              <span>网易云全部音质</span>
+              <span>{source?.name ?? '在线'}音质</span>
               {(actualMeta || bitrateKbps) && (
                 <span className="tabular-nums">
                   {actualMeta ? actualMeta.short : ''}
@@ -244,7 +247,10 @@ export function QualityPicker({
                         </span>
                       </div>
                       <div className="text-[10.5px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
-                        {opt.desc}
+                        {source && !source.capabilities.playback.qualities.includes(opt.value)
+                          ? '当前平台将自动回退至兼容音质'
+                          : provider === 'qq' && opt.value === 'higher' ? '128 kbps · MP3'
+                          : provider === 'qq' && opt.value === 'standard' ? '96 kbps · M4A' : opt.desc}
                       </div>
                     </div>
                     {active && (

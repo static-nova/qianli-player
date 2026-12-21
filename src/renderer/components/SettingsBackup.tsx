@@ -1,3 +1,4 @@
+import { ONLINE_PROVIDERS } from '@shared/providers';
 import { Download, Upload } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { createBackup, parseBackup, restoreBackup } from '../stores/settings-backup';
@@ -5,10 +6,14 @@ import { useAuthStore } from '../stores/auth-store';
 import { useUiStore } from '../stores/ui-store';
 
 export function SettingsBackup() {
-  const account = useAuthStore(s => s.statuses.netease);
-  const scope = account.loggedIn && account.accountId ? 'user:' + account.accountId : '';
+  const statuses = useAuthStore(s => s.statuses);
+  const scope = ONLINE_PROVIDERS.flatMap(p => {
+    const account = statuses[p];
+    return account.loggedIn && account.accountId ? [p + ':user:' + account.accountId] : [];
+  });
   const input = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState<ReturnType<typeof parseBackup>>();
+  const [isRestoring, setIsRestoring] = useState(false);
   const toast = useUiStore(s => s.showToast);
   function download() {
     const file = new Blob([JSON.stringify(createBackup(scope), null, 2)], { type:'application/json' });
@@ -60,23 +65,38 @@ export function SettingsBackup() {
           <div className="qianli-settings-row flex flex-wrap items-center justify-between gap-3">
             <p className="min-w-0 flex-1 basis-64 text-[13px] leading-relaxed">
               将覆盖当前偏好，包括开机启动（{pending.settings.launchAtLogin ? '开' : '关'}）。
-              {scope && pending.sidebar?.scope === scope ? '将同步恢复本账号歌单布局。' : '保留当前歌单布局。'}
+              {pending.sidebars.some(s => scope.includes(s.scope)) ? '将同步恢复匹配账号的歌单布局。' : '保留当前歌单布局。'}
             </p>
             <div className="flex gap-2">
-              <button className="qianli-settings-action qianli-press" onClick={() => setPending(undefined)}>
+              <button
+                className="qianli-settings-action qianli-press"
+                disabled={isRestoring}
+                onClick={() => setPending(undefined)}
+              >
                 取消
               </button>
               <button
                 className="qianli-settings-action qianli-press am-btn-primary"
+                disabled={isRestoring}
                 onClick={() => {
-                  try {
-                    restoreBackup(pending, scope);
-                    setPending(undefined);
-                    toast('设置已应用，默认音质下次加载歌曲时生效');
-                  } catch { toast('无法恢复，请检查本机存储空间'); }
+                  if (isRestoring) return;
+                  setIsRestoring(true);
+                  void restoreBackup(pending, scope)
+                    .then((res) => {
+                      if (res.ok) {
+                        setPending(undefined);
+                      }
+                      toast(res.message);
+                    })
+                    .catch(() => {
+                      toast('无法恢复，请检查本机存储空间');
+                    })
+                    .finally(() => {
+                      setIsRestoring(false);
+                    });
                 }}
               >
-                确认恢复
+                {isRestoring ? '应用中...' : '确认恢复'}
               </button>
             </div>
           </div>

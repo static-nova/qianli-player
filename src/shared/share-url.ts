@@ -1,4 +1,4 @@
-import type { OnlineProviderId } from './types';
+import type { OnlineProviderId, ProviderId } from './types';
 
 export interface ShareTarget {
   provider: OnlineProviderId;
@@ -18,7 +18,7 @@ function matchesDomain(host: string, domain: string): boolean {
 }
 
 /**
- * 从输入文本或分享文案中识别网易云音乐分享链接类型与目标 ID。
+ * 从输入文本或分享文案中识别音乐平台分享链接类型与目标 ID。
  */
 export function detectShareTarget(input: string): ShareTarget | null {
   const urlMatch = input.match(URL_RE);
@@ -34,7 +34,7 @@ export function detectShareTarget(input: string): ShareTarget | null {
   }
 
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-  if (parsed.port !== '') return null;
+  if (parsed.username || parsed.password || parsed.port !== '') return null;
 
   const host = parsed.hostname.toLowerCase();
   const fullPath = `${parsed.pathname}${parsed.search}${parsed.hash}`;
@@ -50,10 +50,32 @@ export function detectShareTarget(input: string): ShareTarget | null {
     }
   }
 
+  if (host === 'y.qq.com' || host === 'i.y.qq.com') {
+    const match = parsed.pathname.match(/^\/n\/ryqq\/(songDetail|playlist)\/([A-Za-z0-9]{1,64})\/?$/i);
+    if (match) {
+      const kind = match[1].toLowerCase() === 'playlist' ? 'playlist' : 'track';
+      if (kind === 'playlist' && !/^\d{1,24}$/.test(match[2])) return null;
+      return { provider: 'qq', kind, id: match[2], url: rawUrl };
+    }
+    if (parsed.pathname === '/v8/playsong.html') {
+      const id = parsed.searchParams.get('songmid') || parsed.searchParams.get('songid');
+      if (id && /^[a-zA-Z0-9]{1,64}$/.test(id)) return { provider: 'qq', kind: 'track', id, url: rawUrl };
+    }
+  }
+  if (host === 'c6.y.qq.com') {
+    parsed.protocol = 'https:';
+    return { provider: 'qq', kind: 'shortlink', url: parsed.href };
+  }
+
   if (host === '163cn.tv') {
     const upgradedUrl = rawUrl.replace(/^http:\/\//i, 'https://');
     return { provider: 'netease', kind: 'shortlink', url: upgradedUrl };
   }
 
   return null;
+}
+
+export function getTrackShareUrl(provider: ProviderId, id: string): string {
+  if (provider === 'qq') return 'https://y.qq.com/n/ryqq/songDetail/' + encodeURIComponent(id);
+  return provider === 'netease' ? 'https://music.163.com/song?id=' + encodeURIComponent(id) : '';
 }

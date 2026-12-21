@@ -115,8 +115,11 @@ function createMockAPI(overrides: Partial<QianliAPI> = {}): QianliAPI {
     })),
     getAllAuthStatus: vi.fn(async () => ({
       ok: true,
-      data: { netease: { provider: 'netease' as const, loggedIn: false } }
+      data: { netease: { provider: 'netease' as const, loggedIn: false }, qq: { provider: 'qq' as const, loggedIn: false } }
     })),
+    startQrLogin: vi.fn(async () => ({ ok: false })),
+    pollQrLogin: vi.fn(async () => ({ ok: false })),
+    cancelQrLogin: vi.fn(async () => ({ ok: true, data: true })),
     startNeteaseQrLogin: vi.fn(async () => ({ ok: false })),
     pollNeteaseQrLogin: vi.fn(async () => ({ ok: false })),
     setManualCookie: vi.fn(async () => ({ ok: false })),

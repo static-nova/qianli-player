@@ -2,7 +2,7 @@ import path from 'node:path';
 import { BrowserWindow, screen, type Point, type Rectangle } from 'electron';
 import { IPC_CHANNELS, type TrayMenuState } from '@shared/ipc-channels';
 import type { ThemeMode, WindowMaterial } from '@shared/types';
-import { applyWindowMaterial, isAllowedAppNavigation } from './main-window';
+import { applyWindowMaterial, isAllowedAppNavigation, resolveWindowEntryTarget } from './main-window';
 
 /** 原生窗口负责圆角和阴影，定位直接使用菜单边界。 */
 export const TRAY_MENU_SHADOW_INSET = 0;
@@ -319,6 +319,7 @@ export class TrayMenuController {
         allowRunningInsecureContent: false,
         backgroundThrottling: false,
         additionalArguments: [
+          '--qianli-window=tray-menu',
           '--qianli-theme=' + this.state.theme,
           '--qianli-material=' + this.state.windowMaterial
         ]
@@ -331,12 +332,12 @@ export class TrayMenuController {
     // 安全加固：禁止弹窗与非应用源导航
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (event, url) => {
-      if (!isAllowedAppNavigation(url)) {
+      if (!isAllowedAppNavigation(url, { windowRole: 'tray-menu' })) {
         event.preventDefault();
       }
     });
     win.webContents.on('will-redirect', (event, url) => {
-      if (!isAllowedAppNavigation(url)) {
+      if (!isAllowedAppNavigation(url, { windowRole: 'tray-menu' })) {
         event.preventDefault();
       }
     });
@@ -367,13 +368,14 @@ export class TrayMenuController {
       }
     });
 
-    const devRendererUrl = this.options.rendererUrl ?? process.env.ELECTRON_RENDERER_URL;
-    const loadPromise = devRendererUrl
-      ? win.loadURL(`${devRendererUrl.replace(/#.*$/, '')}#/tray-menu`)
-      : win.loadFile(
-          this.options.indexHtmlPath ?? path.join(__dirname, '../renderer/index.html'),
-          { hash: '/tray-menu' }
-        );
+    const target = resolveWindowEntryTarget('tray-menu', {
+      rendererUrl: this.options.rendererUrl,
+      indexHtmlPath: this.options.indexHtmlPath
+    });
+    const loadPromise =
+      target.mode === 'url'
+        ? win.loadURL(target.url)
+        : win.loadFile(target.filePath, target.hash ? { hash: target.hash } : undefined);
     void Promise.resolve(loadPromise).catch((err) => {
       if (this.win !== win || this.isDestroying) return;
       console.error('[qianli] Failed to load tray menu window:', err);

@@ -1,3 +1,5 @@
+import { getProvidersWithCapability, hasProviderCapability, PROVIDER_META } from '@shared/providers';
+import { ProviderTabs } from './ProviderTabs';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ChevronLeft,
@@ -263,7 +265,14 @@ function PlaylistShelf({
   );
 }
 
+const sources = getProvidersWithCapability('discover.home');
+
 export function HomeView() {
+  const provider = useLibraryStore(s => s.homeProvider);
+  const toplistProvider = useLibraryStore(s => s.toplistProvider);
+  const meta = PROVIDER_META[provider];
+  const daily = hasProviderCapability(provider, 'discover.daily');
+  const fm = hasProviderCapability(provider, 'discover.personalFm');
   const statuses = useAuthStore((s) => s.statuses);
   const homeDiscover = useLibraryStore((s) => s.homePreview ?? s.homeDiscover);
   const sourceTracks = useLibraryStore((s) => s.homeDiscover?.dailyTracks) ?? [];
@@ -323,7 +332,7 @@ export function HomeView() {
 
   const handleOpenMood = (query: string) => {
     setActiveView('search');
-    void executeSearch(query, 'playlist');
+    void executeSearch(query, 'playlist', provider);
   };
 
   const heroArtistsSubtitle = useMemo(() => {
@@ -333,10 +342,10 @@ export function HomeView() {
     if (artists.length > 0) {
       return `${artists.join(' · ')} 等 ${dailyTracks.length} 首`;
     }
-    return statuses.netease.loggedIn
-      ? '根据你的网易云听歌偏好实时生成'
-      : '连接网易云音乐即可解锁专属每日推荐';
-  }, [dailyTracks, statuses.netease.loggedIn]);
+    return statuses[provider].loggedIn
+      ? `根据你的${meta.shortName}听歌偏好实时生成`
+      : `连接${meta.name}即可解锁专属每日推荐`;
+  }, [dailyTracks, statuses[provider].loggedIn, meta]);
 
   const handlePlayDailyAll = () => {
     if (sourceTracks.length === 0) {
@@ -381,6 +390,12 @@ export function HomeView() {
             </h1>
           </div>
 
+          <ProviderTabs
+            label="推荐来源"
+            options={sources}
+            selected={provider}
+            onSelect={id => void fetchHomeDiscover(false, id)}
+          />
           <button
             type="button"
             onClick={() => void fetchHomeDiscover('next')}
@@ -403,8 +418,8 @@ export function HomeView() {
         </div>
 
         {/* 首屏双栏 Bento：每日推荐 + 私人 FM */}
-        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_248px] xl:grid-cols-[minmax(0,1fr)_276px] gap-4 mb-6 xl:mb-8">
-          <section
+        <div className={`grid grid-cols-1 gap-4 mb-6 xl:mb-8 ${daily && fm ? 'lg:grid-cols-[minmax(0,1fr)_248px] xl:grid-cols-[minmax(0,1fr)_276px]' : ''}`}>
+          {daily && <section
             className="relative rounded-[16px] xl:rounded-[18px] px-5 py-4 xl:px-6 xl:py-5 overflow-hidden backdrop-blur-xl flex flex-col justify-center"
             style={{
               background: 'var(--hero-card-bg)',
@@ -429,8 +444,8 @@ export function HomeView() {
                 <Sparkles className="w-3 h-3" />
                 <span>
                   {homeDiscover?.dailyIsPersonalized
-                    ? `今日 ${dailyTracks.length} 首专属 · 每日 6:00 更新`
-                    : '网易云精选新歌推荐'}
+                    ? `${meta.shortName} · 今日 ${dailyTracks.length} 首专属`
+                    : `${meta.shortName}精选新歌推荐`}
                 </span>
               </div>
 
@@ -616,10 +631,10 @@ export function HomeView() {
               </div>
             </button>
           </div>
-        </section>
+        </section>}
 
           {/* 右辅卡：私人 FM 漫游入口 */}
-          <section
+          {fm && <section
             className="relative rounded-[16px] xl:rounded-[18px] p-5 overflow-hidden backdrop-blur-xl flex flex-col justify-between gap-4"
             style={{
               background: 'var(--hero-card-bg)',
@@ -638,7 +653,7 @@ export function HomeView() {
                 style={{ color: 'var(--text-secondary)' }}
               >
                 <Radio className="w-3.5 h-3.5" />
-                <span>PERSONAL RADIO</span>
+                <span>{meta.shortName} · PERSONAL RADIO</span>
               </div>
               <h2
                 className="text-[19px] xl:text-[21px] font-bold tracking-tight leading-snug"
@@ -670,11 +685,11 @@ export function HomeView() {
               </span>
               <ChevronRight className="w-3.5 h-3.5 opacity-70" />
             </button>
-          </section>
+          </section>}
         </div>
 
         {/* 分区一：今日精选单曲（展示日推第 4~12 首，点选即播） */}
-        {featuredDailyTracks.length > 0 && (
+        {daily && featuredDailyTracks.length > 0 && (
           <section className="mb-6 xl:mb-8">
             <div className="flex items-center justify-between mb-3 xl:mb-3.5">
               <div className="flex items-baseline gap-2.5 min-w-0">
@@ -781,7 +796,7 @@ export function HomeView() {
         {/* 分区二：今日为你推荐 */}
         <PlaylistShelf
           title="今日为你推荐"
-          subtitle={statuses.netease.loggedIn ? '为你定制' : '热门口味'}
+          subtitle={statuses[provider].loggedIn ? '为你定制' : '热门口味'}
           items={homeDiscover?.recommendPlaylists ?? []}
           collapsed={sidebarCollapsed}
           loading={loadingHome}
@@ -803,7 +818,7 @@ export function HomeView() {
                   热门榜单
                 </h2>
                 <span className="text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
-                  实时热度风向
+                  {PROVIDER_META[toplistProvider].name}
                 </span>
               </div>
               <button
@@ -886,7 +901,7 @@ export function HomeView() {
                           >
                             <span
                               className="text-[10.5px] font-bold tabular-nums w-3 shrink-0"
-                              style={{ color: idx === 0 ? 'var(--badge-netease-text)' : 'var(--text-muted)' }}
+                              style={{ color: idx === 0 ? PROVIDER_META[pl.provider].badgeText : 'var(--text-muted)' }}
                             >
                               {idx + 1}
                             </span>
@@ -961,7 +976,7 @@ export function HomeView() {
         </section>
 
         {/* 未登录提示横幅（已登录时歌单已在侧边栏展示，不再重复占位） */}
-        {!statuses.netease.loggedIn && (
+        {!statuses[provider].loggedIn && (
           <section
             className="mb-7 px-5 py-3.5 rounded-[14px] flex flex-wrap items-center justify-between gap-3"
             style={{
@@ -971,7 +986,7 @@ export function HomeView() {
           >
             <div className="min-w-0">
               <div className="text-[13px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                连接网易云账号，解锁私人日推与个人歌单
+                连接{meta.shortName}账号，同步个人歌单
               </div>
               <div className="text-[11.5px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
                 登录后自动在左侧边栏同步你的收藏歌单
@@ -980,11 +995,11 @@ export function HomeView() {
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => openAuthModal('netease')}
+                onClick={() => openAuthModal(provider)}
                 data-ripple="accent"
                 className="am-btn-primary qianli-ripple h-8 px-4 rounded-[9px] text-[12px] font-semibold cursor-pointer"
               >
-                登录网易云
+                登录{meta.shortName}
               </button>
             </div>
           </section>

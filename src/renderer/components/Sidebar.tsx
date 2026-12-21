@@ -1,3 +1,5 @@
+import type { OnlineProviderId } from '@shared/types';
+import { ONLINE_PROVIDERS, getProviderDescriptor } from '@shared/providers';
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import {
   ArrowDownUp,
@@ -92,11 +94,7 @@ function GlazeLogoIcon() {
 
 export function Sidebar({ onOpenSearch }: SidebarProps) {
   const statuses = useAuthStore((s) => s.statuses);
-  const playlists = useLibraryStore((s) => s.playlists);
-  const loadingPlaylists = useLibraryStore((s) => s.loadingPlaylists);
   const activePlaylist = useLibraryStore((s) => s.activePlaylist);
-  const selectPlaylist = useLibraryStore((s) => s.selectPlaylist);
-  const fetchPlaylists = useLibraryStore((s) => s.fetchPlaylists);
   const openLikedPlaylist = useLibraryStore((s) => s.openLikedPlaylist);
 
   const activeView = useUiStore((s) => s.activeView);
@@ -107,141 +105,12 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
   const openAuthModal = useUiStore((s) => s.openAuthModal);
 
-  const [brokenCoverMap, setBrokenCoverMap] = useState<Record<string, boolean>>({});
-  const [createModalOpen, setCreateModalOpen] = useState(false);
-  const [refreshSpinning, setRefreshSpinning] = useState(false);
-  const refreshTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (refreshTimerRef.current !== null) {
-        window.clearTimeout(refreshTimerRef.current);
-      }
-    };
-  }, []);
-
-  const isRefreshingAny = loadingPlaylists.netease;
-  const showRefreshSpin = isRefreshingAny || refreshSpinning;
-
-  // 每个账号都有独立的「我喜欢的音乐」歌单，使用其稳定标识隔离本机排序。
-  const legacy = playlists.netease.find(pl => pl.isLiked)?.uid ?? '';
-  const scope = !statuses.netease.loggedIn ? '' : statuses.netease.accountId ? 'user:' + statuses.netease.accountId : legacy;
-  const [sorting, setSorting] = useState(false);
-  const [query, setQuery] = useState('');
-  const [groupTarget, setGroupTarget] = useState('');
-  const [closed, setClosed] = useState<string[]>([]);
-  const [draft, setDraft] = useState<{scope: string; labels: PlaylistLabels}>();
-  const [restoreVersion, setRestoreVersion] = useState(0);
-  useEffect(() => {
-    const reload = () => {
-      setRestoreVersion(v => v + 1);
-      setCustomOrder(null);
-      setDraft(undefined);
-      setClosed([]);
-    };
-    window.addEventListener('qianli-sidebar-restore', reload);
-    return () => window.removeEventListener('qianli-sidebar-restore', reload);
-  }, []);
-  const savedLabels = useMemo(() => loadLabels(scope), [scope, restoreVersion]);
-  const labels = draft?.scope === scope ? draft.labels : savedLabels;
-  const updateLabels = (next: PlaylistLabels) => {
-    setDraft({scope, labels:next});
-    if (!saveLabels(scope, next)) useUiStore.getState().showToast('分组保存失败，仅本次有效');
-  };
-  const section = (id: string) => labels[id]?.pinned ? '@pin' : labels[id]?.group ? '#' + labels[id].group : '';
-  useEffect(() => {
-    setQuery('');
-    setClosed([]);
-    setGroupTarget('');
-  }, [scope, sidebarCollapsed, sorting]);
-  const [customOrder, setCustomOrder] = useState<{ scope: string; ids: string[] } | null>(null);
-  const [dragged, setDragged] = useState<string | null>(null);
-  const playlistListRef = useRef<HTMLDivElement>(null);
-  const marker = useRef<HTMLDivElement | null>(null);
-  const savedOrder = useMemo(() => {
-    const current = readPlaylistOrder(scope);
-    return current.length || !scope || scope === legacy ? current : readPlaylistOrder(legacy);
-  }, [scope, legacy, restoreVersion]);
-  useEffect(() => {
-    if (legacy && scope && scope !== legacy && savedOrder.length && !readPlaylistOrder(scope).length) {
-      if (savePlaylistOrder(scope, savedOrder)) savePlaylistOrder(legacy, []);
-    }
-  }, [scope, legacy, savedOrder]);
-  const order = customOrder?.scope === scope ? customOrder.ids : savedOrder;
-  const allPlaylists = useMemo(() => statuses.netease.loggedIn
-    ? applyPlaylistOrder(playlists.netease.filter(pl => !pl.isLiked), order)
-    : [], [playlists.netease, statuses.netease.loggedIn, order]);
-  const canSort = Boolean(scope) && allPlaylists.length > 0;
-  const groups = [...new Set(allPlaylists.map(p => labels[p.uid]?.group).filter(Boolean))];
-  const sections = ['@pin', ...groups.map(name => '#' + name), ''];
-  const buckets = new Map<string, typeof allPlaylists>();
-  const term = query.trim().toLowerCase();
-  for (const pl of allPlaylists) {
-    if (term && !pl.name.toLowerCase().includes(term)) continue;
-    const key = section(pl.uid);
-    if (!buckets.has(key)) buckets.set(key, []);
-    buckets.get(key)!.push(pl);
-  }
-  const combinedPlaylists = sections.flatMap(key => buckets.get(key) ?? []);
-  const editing = sorting && !sidebarCollapsed && canSort;
-
-  function clearDrag() {
-    setDragged(null);
-    if (marker.current) marker.current.style.boxShadow = '';
-    marker.current = null;
-  }
-
-  useEffect(() => {
-    setSorting(false);
-    clearDrag();
-  }, [scope, sidebarCollapsed, canSort]);
-
-  useEffect(() => {
-    if (!dragged) return;
-    window.addEventListener('dragend', clearDrag);
-    return () => window.removeEventListener('dragend', clearDrag);
-  }, [dragged]);
-
-  function saveOrder(ids: string[]) {
-    setCustomOrder({ scope, ids });
-    if (!savePlaylistOrder(scope, ids)) {
-      useUiStore.getState().showToast('本机保存失败，排序仅在本次使用期间有效');
-    }
-  }
-
-  function move(source: string, target: string, side: 'before' | 'after') {
-    const ids = combinedPlaylists.map(pl => pl.uid);
-    if (term || closed.length) return;
-    if (section(source) !== section(target)) {
-      updateLabels({ ...labels, [source]: labels[target] ?? { pinned: false, group: '' } });
-    }
-    const next = movePlaylist(ids, source, target, side);
-    if (next !== ids || section(source) !== section(target)) saveOrder(next);
-  }
-
-  function step(index: number, direction: -1 | 1) {
-    const neighbor = combinedPlaylists[index + direction];
-    if (!neighbor || term || closed.length) return;
-    move(combinedPlaylists[index].uid, neighbor.uid, direction < 0 ? 'before' : 'after');
-    requestAnimationFrame(() => {
-      playlistListRef.current?.children[index + direction]?.scrollIntoView({ block: 'nearest' });
-    });
-  }
-
-  const primaryUser = statuses.netease.loggedIn ? statuses.netease : null;
-
-  const handleRefreshAll = () => {
-    if (!statuses.netease.loggedIn) return;
-    setRefreshSpinning(true);
-    if (refreshTimerRef.current !== null) {
-      window.clearTimeout(refreshTimerRef.current);
-    }
-    refreshTimerRef.current = window.setTimeout(() => {
-      refreshTimerRef.current = null;
-      setRefreshSpinning(false);
-    }, 650);
-    void fetchPlaylists('netease');
-  };
+  const accounts = ONLINE_PROVIDERS.filter(p => statuses[p]?.loggedIn);
+  const expiredProvider = ONLINE_PROVIDERS.find(p => statuses[p]?.expired);
+  const offlineProvider = ONLINE_PROVIDERS.find(p => statuses[p]?.offline);
+  const primary = accounts[0] ?? expiredProvider ?? offlineProvider ?? ONLINE_PROVIDERS[0];
+  const primaryUser = accounts.length ? statuses[primary] : null;
+  const allAccountsOffline = accounts.length > 0 && accounts.every(p => statuses[p]?.offline);
 
   const discoverItems = [
     {
@@ -275,13 +144,13 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
   ];
 
   const mineItems = [
-    {
-      id: 'liked' as const,
-      label: '我喜欢的音乐',
+    ...(accounts.length ? accounts : [primary]).map(provider => ({
+      id: 'liked-' + provider,
+      label: accounts.length > 1 ? getProviderDescriptor(provider).shortName + ' · 我喜欢' : '我喜欢的音乐',
       icon: Heart,
-      active: activeView === 'playlist' && Boolean(activePlaylist?.isLiked),
-      onClick: () => void openLikedPlaylist()
-    },
+      active: activeView === 'playlist' && activePlaylist?.provider === provider && Boolean(activePlaylist.isLiked),
+      onClick: () => void openLikedPlaylist(provider)
+    })),
     {
       id: 'recent' as const,
       label: '最近播放',
@@ -305,8 +174,8 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
     }
   ];
 
-  const neteaseStatus = statuses.netease;
-  const neteaseHealthy = neteaseStatus.loggedIn && !neteaseStatus.expired;
+  const primaryStatus = statuses[primary];
+  const primaryHealthy = primaryStatus.loggedIn && !primaryStatus.expired;
 
   return (
     <aside
@@ -479,6 +348,255 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
         style={{ background: 'var(--divider)' }}
       />
 
+      <div data-playlist-scroll className="flex-1 min-h-0 overflow-y-auto thin-scroll">
+        {(accounts.length ? accounts : [primary]).map(provider =>
+          <PlaylistGroup key={provider} provider={provider} />
+        )}
+      </div>
+
+      {/* 底部音乐账号状态栏与左下角设置按钮 */}
+      <div
+        className={`shrink-0 flex items-center ${
+          sidebarCollapsed ? 'flex-col gap-1.5 px-2 py-2.5' : 'h-[68px] justify-between gap-1.5 px-2.5'
+        }`}
+        style={{ borderTop: '1px solid var(--divider)' }}
+      >
+        <button
+          type="button"
+          onClick={() => openAuthModal(primary)}
+          title={primaryUser ? `${primaryUser.nickname} · 管理音乐账号` : '点击登录音乐账号'}
+          className={`qianli-press qianli-ripple flex items-center gap-2 min-w-0 rounded-xl p-1 acrylic-hover focus:outline-none cursor-pointer ${
+            sidebarCollapsed ? 'justify-center' : 'flex-1'
+          }`}
+        >
+          <div className="relative shrink-0">
+            {primaryUser?.avatarUrl ? (
+              <img
+                src={primaryUser.avatarUrl}
+                alt={primaryUser.nickname ?? '用户头像'}
+                className="w-7 h-7 rounded-full object-cover"
+              />
+            ) : (
+              <div
+                className="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-semibold"
+                style={{
+                  background: 'var(--surface-2)',
+                  color: 'var(--text-primary)',
+                  border: '1px solid var(--divider)'
+                }}
+              >
+                璃
+              </div>
+            )}
+            <span
+              className="w-2 h-2 rounded-full absolute -bottom-0.5 -right-0.5 ring-2 ring-black/25"
+              style={{
+                background: primaryHealthy && !allAccountsOffline
+                  ? '#34d399'
+                  : primaryStatus.expired || allAccountsOffline
+                    ? '#fbbf24'
+                    : 'var(--text-muted)'
+              }}
+            />
+          </div>
+
+          {!sidebarCollapsed && (
+            <div className="min-w-0 text-left flex-1">
+              <div
+                className="text-[12px] font-medium truncate"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {primaryUser?.nickname || (primaryUser ? getProviderDescriptor(primary).name : '登录音乐账号')}
+              </div>
+              <div className="text-[10px] truncate flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
+                {primaryHealthy ? (
+                  allAccountsOffline
+                    ? `${accounts.map(p => getProviderDescriptor(p).shortName).join(' · ')} · 离线`
+                    : accounts.map(p => getProviderDescriptor(p).shortName).join(' · ')
+                ) : primaryStatus.expired ? (
+                  `${getProviderDescriptor(primary).shortName}登录已过期，点击重登`
+                ) : primaryStatus.offline ? (
+                  '网络离线，恢复后自动重连'
+                ) : (
+                  '点击扫码登录同步歌单'
+                )}
+              </div>
+            </div>
+          )}
+        </button>
+
+        {/* 左下角设置按钮 */}
+        <button
+          type="button"
+          onClick={() => setSettingsOpen(true)}
+          title="设置"
+          aria-label="打开设置"
+          aria-pressed={settingsOpen}
+          className={`qianli-press-icon qianli-ripple shrink-0 rounded-[9px] flex items-center justify-center acrylic-hover focus:outline-none cursor-pointer ${
+            sidebarCollapsed ? 'w-9 h-8' : 'w-8 h-8'
+          }`}
+          style={{
+            background: settingsOpen ? 'var(--am-accent-soft)' : 'transparent',
+            color: settingsOpen ? 'var(--am-accent-text)' : 'var(--text-secondary)'
+          }}
+        >
+          <Settings className="w-[15.5px] h-[15.5px]" />
+        </button>
+      </div>
+
+    </aside>
+  );
+}
+
+function PlaylistGroup({ provider }: { provider: OnlineProviderId }) {
+  const descriptor = getProviderDescriptor(provider);
+  const [folded, setFolded] = useState(false);
+  const status = useAuthStore(s => s.statuses[provider]);
+  const lists = useLibraryStore(s => s.playlists[provider]);
+  const loading = useLibraryStore(s => s.loadingPlaylists[provider]);
+  const activePlaylist = useLibraryStore(s => s.activePlaylist);
+  const selectPlaylist = useLibraryStore(s => s.selectPlaylist);
+  const fetchPlaylists = useLibraryStore(s => s.fetchPlaylists);
+  const activeView = useUiStore(s => s.activeView);
+  const sidebarCollapsed = useUiStore(s => s.sidebarCollapsed);
+  const openAuthModal = useUiStore(s => s.openAuthModal);
+  const [brokenCoverMap, setBrokenCoverMap] = useState<Record<string, boolean>>({});
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [refreshSpinning, setRefreshSpinning] = useState(false);
+  const refreshTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+      }
+    };
+  }, []);
+
+  const isRefreshingAny = loading;
+  const showRefreshSpin = isRefreshingAny || refreshSpinning;
+
+  // 每个账号都有独立的「我喜欢的音乐」歌单，使用其稳定标识隔离本机排序。
+  const legacy = lists.find(pl => pl.isLiked)?.uid ?? '';
+  const scope = !status.loggedIn ? '' : status.accountId ? provider + ':user:' + status.accountId : legacy;
+  const [sorting, setSorting] = useState(false);
+  const [query, setQuery] = useState('');
+  const [groupTarget, setGroupTarget] = useState('');
+  const [closed, setClosed] = useState<string[]>([]);
+  const [draft, setDraft] = useState<{scope: string; labels: PlaylistLabels}>();
+  const [restoreVersion, setRestoreVersion] = useState(0);
+  useEffect(() => {
+    const reload = () => {
+      setRestoreVersion(v => v + 1);
+      setCustomOrder(null);
+      setDraft(undefined);
+      setClosed([]);
+    };
+    window.addEventListener('qianli-sidebar-restore', reload);
+    return () => window.removeEventListener('qianli-sidebar-restore', reload);
+  }, []);
+  const savedLabels = useMemo(() => loadLabels(scope), [scope, restoreVersion]);
+  const labels = draft?.scope === scope ? draft.labels : savedLabels;
+  const updateLabels = (next: PlaylistLabels) => {
+    setDraft({scope, labels:next});
+    if (!saveLabels(scope, next)) useUiStore.getState().showToast('分组保存失败，仅本次有效');
+  };
+  const section = (id: string) => labels[id]?.pinned ? '@pin' : labels[id]?.group ? '#' + labels[id].group : '';
+  useEffect(() => {
+    setQuery('');
+    setClosed([]);
+    setGroupTarget('');
+  }, [scope, sidebarCollapsed, sorting]);
+  const [customOrder, setCustomOrder] = useState<{ scope: string; ids: string[] } | null>(null);
+  const [dragged, setDragged] = useState<string | null>(null);
+  const playlistListRef = useRef<HTMLDivElement>(null);
+  const marker = useRef<HTMLDivElement | null>(null);
+  const savedOrder = useMemo(() => {
+    const current = readPlaylistOrder(scope);
+    return current.length || !scope || scope === legacy ? current : readPlaylistOrder(legacy);
+  }, [scope, legacy, restoreVersion]);
+  useEffect(() => {
+    if (legacy && scope && scope !== legacy && savedOrder.length && !readPlaylistOrder(scope).length) {
+      if (savePlaylistOrder(scope, savedOrder)) savePlaylistOrder(legacy, []);
+    }
+  }, [scope, legacy, savedOrder]);
+  const order = customOrder?.scope === scope ? customOrder.ids : savedOrder;
+  const allPlaylists = useMemo(() => status.loggedIn
+    ? applyPlaylistOrder(lists.filter(pl => !pl.isLiked), order)
+    : [], [lists, status.loggedIn, order]);
+  const canSort = Boolean(scope) && allPlaylists.length > 0;
+  const groups = [...new Set(allPlaylists.map(p => labels[p.uid]?.group).filter(Boolean))];
+  const sections = ['@pin', ...groups.map(name => '#' + name), ''];
+  const buckets = new Map<string, typeof allPlaylists>();
+  const term = query.trim().toLowerCase();
+  for (const pl of allPlaylists) {
+    if (term && !pl.name.toLowerCase().includes(term)) continue;
+    const key = section(pl.uid);
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key)!.push(pl);
+  }
+  const combinedPlaylists = sections.flatMap(key => buckets.get(key) ?? []);
+  const editing = sorting && !sidebarCollapsed && canSort;
+
+  function clearDrag() {
+    setDragged(null);
+    if (marker.current) marker.current.style.boxShadow = '';
+    marker.current = null;
+  }
+
+  useEffect(() => {
+    setSorting(false);
+    clearDrag();
+  }, [scope, sidebarCollapsed, canSort]);
+
+  useEffect(() => {
+    if (!dragged) return;
+    window.addEventListener('dragend', clearDrag);
+    return () => window.removeEventListener('dragend', clearDrag);
+  }, [dragged]);
+
+  function saveOrder(ids: string[]) {
+    setCustomOrder({ scope, ids });
+    if (!savePlaylistOrder(scope, ids)) {
+      useUiStore.getState().showToast('本机保存失败，排序仅在本次使用期间有效');
+    }
+  }
+
+  function move(source: string, target: string, side: 'before' | 'after') {
+    const ids = combinedPlaylists.map(pl => pl.uid);
+    if (term || closed.length) return;
+    if (section(source) !== section(target)) {
+      updateLabels({ ...labels, [source]: labels[target] ?? { pinned: false, group: '' } });
+    }
+    const next = movePlaylist(ids, source, target, side);
+    if (next !== ids || section(source) !== section(target)) saveOrder(next);
+  }
+
+  function step(index: number, direction: -1 | 1) {
+    const neighbor = combinedPlaylists[index + direction];
+    if (!neighbor || term || closed.length) return;
+    move(combinedPlaylists[index].uid, neighbor.uid, direction < 0 ? 'before' : 'after');
+    requestAnimationFrame(() => {
+      playlistListRef.current?.children[index + direction]?.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  const handleRefreshAll = () => {
+    if (!status.loggedIn) return;
+    setRefreshSpinning(true);
+    if (refreshTimerRef.current !== null) {
+      window.clearTimeout(refreshTimerRef.current);
+    }
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = null;
+      setRefreshSpinning(false);
+    }, 650);
+    void fetchPlaylists(provider);
+  };
+
+
+  return (
+    <section className="pb-1">
       {/* 我的歌单头部（展开态） */}
       {!sidebarCollapsed && (
         <div className="px-3.5 pb-1.5 flex items-center justify-between shrink-0">
@@ -486,7 +604,11 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
             className="text-[11px] font-semibold tracking-[0.01em]"
             style={{ color: 'var(--text-muted)' }}
           >
-            我的歌单
+            <button type="button" aria-label={descriptor.name + '歌单'} aria-expanded={!folded}
+              className="flex items-center gap-1 cursor-pointer" onClick={() => setFolded(v => !v)}>
+              <ChevronDown size={12} className={folded ? '-rotate-90' : ''}/>
+              <span style={{color:descriptor.badgeText}}>{descriptor.shortName}</span>歌单
+            </button>
           </span>
           {editing ? (
             <div className="flex gap-2 text-[11.5px] h-5 items-center">
@@ -497,7 +619,7 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
               <button type="button" onClick={() => setSorting(false)}
                 className="cursor-pointer font-semibold text-[var(--am-accent-text)]">完成</button>
             </div>
-          ) : statuses.netease.loggedIn && (
+          ) : status.loggedIn && (
             <div className="flex items-center gap-0.5">
               {canSort && (
                 <button type="button" onClick={() => setSorting(true)}
@@ -506,7 +628,7 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
                   <ArrowDownUp className="w-3.5 h-3.5" />
                 </button>
               )}
-              <button
+              {descriptor.capabilities.library.playlistCrud && <button
                 type="button"
                 onClick={() => setCreateModalOpen(true)}
                 title="新建歌单"
@@ -515,13 +637,13 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
                 style={{ color: 'var(--text-muted)' }}
               >
                 <Plus className="w-3.5 h-3.5" />
-              </button>
+              </button>}
               <button
                 type="button"
                 onClick={handleRefreshAll}
                 disabled={isRefreshingAny}
-                title="刷新网易云歌单"
-                aria-label="刷新网易云歌单"
+                title={'刷新' + descriptor.name + '歌单'}
+                aria-label={'刷新' + descriptor.name + '歌单'}
                 className="qianli-press-icon qianli-ripple w-5 h-5 rounded-md flex items-center justify-center acrylic-hover disabled:opacity-60 cursor-pointer"
                 style={{ color: 'var(--text-muted)' }}
               >
@@ -535,6 +657,7 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
         </div>
       )}
 
+      {(!folded || sidebarCollapsed) && <>
       {!sidebarCollapsed && canSort && !editing && (
         <div className="mx-3 mb-1 px-2 h-7 rounded-lg flex items-center gap-1.5 bg-[var(--surface-1)] text-[var(--text-muted)]">
           <Search size={13} />
@@ -550,10 +673,10 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
           setGroupTarget('');
         }}>
           <div className="truncate mb-1">{allPlaylists.find(p => p.uid === groupTarget)?.name}</div>
-          <input autoFocus name="group" list="playlist-groups" maxLength={24} aria-label="分组名称"
+          <input autoFocus name="group" list={'playlist-groups-' + provider} maxLength={24} aria-label="分组名称"
             className="w-full px-2 h-7 rounded-md bg-[var(--surface-1)]" placeholder="输入分组名，留空移出"
             defaultValue={labels[groupTarget]?.group ?? ''} />
-          <datalist id="playlist-groups">{groups.map(name => <option key={name} value={name} />)}</datalist>
+          <datalist id={'playlist-groups-' + provider}>{groups.map(name => <option key={name} value={name} />)}</datalist>
           <div className="flex justify-end gap-3 mt-1">
             <button type="button" onClick={() => setGroupTarget('')}>取消</button>
             <button className="text-[var(--am-accent-text)]">保存分组</button>
@@ -564,17 +687,17 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
       {/* 歌单封面列表 */}
       <div
         ref={playlistListRef}
-        className={`flex-1 min-h-0 overflow-y-auto thin-scroll pb-3 space-y-0.5 ${
+        className={`pb-2 space-y-0.5 ${
           sidebarCollapsed ? 'px-2' : 'px-2.5'
         }`}
       >
         {combinedPlaylists.length === 0 ? (
           !sidebarCollapsed ? (
             <div className="px-1.5 py-2 space-y-1.5">
-              {!statuses.netease.loggedIn ? (
+              {!status.loggedIn ? (
                 <button
                   type="button"
-                  onClick={() => openAuthModal('netease')}
+                  onClick={() => openAuthModal(provider)}
                   className="qianli-press qianli-ripple w-full px-2.5 py-2 rounded-xl flex items-center gap-2 text-left text-[11.5px] acrylic-hover cursor-pointer"
                   style={{
                     background: 'var(--surface-1)',
@@ -585,13 +708,13 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
                   <span
                     className="w-5 h-5 rounded-md inline-flex items-center justify-center text-[10px] font-semibold shrink-0"
                     style={{
-                      background: 'var(--badge-netease-bg)',
-                      color: 'var(--badge-netease-text)'
+                      background: descriptor.badgeBg,
+                      color: descriptor.badgeText
                     }}
                   >
-                    云
+                    {descriptor.shortName.slice(0,1)}
                   </span>
-                  <span className="truncate">连接网易云同步歌单</span>
+                  <span className="truncate">连接{descriptor.shortName}同步歌单</span>
                 </button>
               ) : (
                 <div className="px-2 py-1 text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
@@ -625,7 +748,7 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
                   if (!dragged) return;
                   event.preventDefault();
                   event.dataTransfer.dropEffect = 'move';
-                  const list = playlistListRef.current;
+                  const list = playlistListRef.current?.closest<HTMLElement>('[data-playlist-scroll]');
                   if (!list) return;
                   const bounds = list.getBoundingClientRect();
                   if (event.clientY < bounds.top + 24) list.scrollTop -= 10;
@@ -735,121 +858,14 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
         )}
       </div>
 
-      {/* 底部网易云账号状态栏与左下角设置按钮 */}
-      <div
-        className={`shrink-0 flex items-center ${
-          sidebarCollapsed ? 'flex-col gap-1.5 px-2 py-2.5' : 'h-[68px] justify-between gap-1.5 px-2.5'
-        }`}
-        style={{ borderTop: '1px solid var(--divider)' }}
-      >
-        <button
-          type="button"
-          onClick={() => openAuthModal('netease')}
-          title={primaryUser ? `${primaryUser.nickname} · 管理网易云账号` : '点击登录网易云音乐'}
-          className={`qianli-press qianli-ripple flex items-center gap-2 min-w-0 rounded-xl p-1 acrylic-hover focus:outline-none cursor-pointer ${
-            sidebarCollapsed ? 'justify-center' : 'flex-1'
-          }`}
-        >
-          <div className="relative shrink-0">
-            {primaryUser?.avatarUrl ? (
-              <img
-                src={primaryUser.avatarUrl}
-                alt={primaryUser.nickname ?? '用户头像'}
-                className="w-7 h-7 rounded-full object-cover"
-              />
-            ) : (
-              <div
-                className="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-semibold"
-                style={{
-                  background: 'var(--surface-2)',
-                  color: 'var(--text-primary)',
-                  border: '1px solid var(--divider)'
-                }}
-              >
-                璃
-              </div>
-            )}
-            <span
-              className="w-2 h-2 rounded-full absolute -bottom-0.5 -right-0.5 ring-2 ring-black/25"
-              style={{
-                background: neteaseHealthy
-                  ? '#34d399'
-                  : neteaseStatus.expired
-                    ? '#fbbf24'
-                    : 'var(--text-muted)'
-              }}
-            />
-          </div>
 
-          {!sidebarCollapsed && (
-            <div className="min-w-0 text-left flex-1">
-              <div
-                className="text-[12px] font-medium truncate"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                {primaryUser?.nickname ?? '登录网易云音乐'}
-              </div>
-              <div className="text-[10px] truncate flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
-                {neteaseHealthy ? (
-                  neteaseStatus.vipLabel ? (
-                    <>
-                      <span>网易云</span>
-                      <span
-                        className="px-1 py-[0.5px] rounded-[4px] text-[9px] font-semibold leading-[13px] tracking-wide shrink-0"
-                        style={
-                          neteaseStatus.vipLabel === 'SVIP'
-                            ? {
-                                background: 'rgba(245, 158, 11, 0.18)',
-                                color: 'var(--badge-preview-text)'
-                              }
-                            : {
-                                background: 'var(--badge-netease-bg)',
-                                color: 'var(--badge-netease-text)'
-                              }
-                        }
-                      >
-                        {neteaseStatus.vipLabel}
-                      </span>
-                    </>
-                  ) : (
-                    '网易云'
-                  )
-                ) : neteaseStatus.expired ? (
-                  '登录已过期，点击重登'
-                ) : neteaseStatus.offline ? (
-                  '网络离线，恢复后自动重连'
-                ) : (
-                  '点击扫码登录同步歌单'
-                )}
-              </div>
-            </div>
-          )}
-        </button>
-
-        {/* 左下角设置按钮 */}
-        <button
-          type="button"
-          onClick={() => setSettingsOpen(true)}
-          title="设置"
-          aria-label="打开设置"
-          aria-pressed={settingsOpen}
-          className={`qianli-press-icon qianli-ripple shrink-0 rounded-[9px] flex items-center justify-center acrylic-hover focus:outline-none cursor-pointer ${
-            sidebarCollapsed ? 'w-9 h-8' : 'w-8 h-8'
-          }`}
-          style={{
-            background: settingsOpen ? 'var(--am-accent-soft)' : 'transparent',
-            color: settingsOpen ? 'var(--am-accent-text)' : 'var(--text-secondary)'
-          }}
-        >
-          <Settings className="w-[15.5px] h-[15.5px]" />
-        </button>
-      </div>
-
-      <PlaylistEditorModal
+      </>}
+      <PlaylistEditorModal provider={provider}
         open={createModalOpen}
         mode="create"
         onClose={() => setCreateModalOpen(false)}
       />
-    </aside>
+
+    </section>
   );
 }

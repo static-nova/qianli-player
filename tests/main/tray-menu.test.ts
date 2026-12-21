@@ -171,6 +171,7 @@ import {
 } from '@main/window/tray-menu-window';
 import { setupTrayAndShortcuts, updateTrayState } from '@main/window/tray-and-shortcuts';
 import {
+  assertDesktopLyricsPayload,
   assertTrayMenuCommand,
   assertTrayPlaybackState,
   registerIpcHandlers
@@ -529,6 +530,27 @@ describe('Tray IPC validators & custom tray context menu wiring', () => {
     expect(onTrayMenuCommand).toHaveBeenCalledWith({ type: 'seek', timeMs: 42000 });
   });
 
+  it('Item 03: TrayMenuController ignores ELECTRON_RENDERER_URL when packaged and tags window role', () => {
+    process.env.ELECTRON_RENDERER_URL = 'http://localhost:5173';
+    electronMock.app.isPackaged = true;
+    const beforeCount = electronMock.createdWindows.length;
+    try {
+      const controller = new TrayMenuController();
+      controller.prewarm();
+      const win = electronMock.createdWindows[beforeCount];
+      expect(win).toBeDefined();
+      expect(win.loadURL).not.toHaveBeenCalled();
+      expect(win.loadFile).toHaveBeenCalledWith(expect.stringContaining('index.html'), {
+        hash: '/tray-menu'
+      });
+      const wp = win.options.webPreferences as { additionalArguments?: string[] };
+      expect(wp.additionalArguments).toContain('--qianli-window=tray-menu');
+    } finally {
+      delete process.env.ELECTRON_RENDERER_URL;
+      electronMock.app.isPackaged = false;
+    }
+  });
+
   it('routes right-click to custom tray popup while preserving left-click showWindow', () => {
     const handlers = new Map<string, (...args: unknown[]) => void>();
     const trayInstance = {
@@ -600,5 +622,90 @@ describe('Tray IPC validators & custom tray context menu wiring', () => {
     });
     expect(trayInstance.setToolTip).toHaveBeenLastCalledWith('梦醒 - handsome lau');
     expect(trayInstance.setContextMenu).not.toHaveBeenCalled();
+  });
+
+  it('#25 truncates oversized tray & desktop-lyrics display text without dropping isPlaying, while still rejecting empty title and bad types', () => {
+    const family = '👨‍👩‍👧‍👦';
+    const longTitle = `${'歌'.repeat(160)}${family}${'名'.repeat(160)}`;
+    const longArtists = Array.from({ length: 40 }, (_, i) => `歌手${i + 1}`).join(' / ');
+    const longLine = `歌词${'🎵'.repeat(280)}${family}`;
+
+    // 托盘：超长标题与多人歌手串降级截断，保留播放态；空标题或非法类型仍抛异常
+    const traySafe = assertTrayPlaybackState({
+      title: longTitle,
+      artist: longArtists,
+      isPlaying: true,
+      isLiked: true
+    });
+    expect(traySafe).not.toBeNull();
+    expect(traySafe!.title.length).toBeLessThanOrEqual(200);
+    expect(traySafe!.title.endsWith('…')).toBe(true);
+    expect(traySafe!.artist.length).toBeLessThanOrEqual(200);
+    expect(traySafe!.isPlaying).toBe(true);
+    expect(traySafe!.isLiked).toBe(true);
+    expect(traySafe!.title).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    expect(() =>
+      assertTrayPlaybackState({ title: '   ', artist: 'A', isPlaying: true, isLiked: false })
+    ).toThrow();
+    expect(() =>
+      assertTrayPlaybackState({ title: 123, artist: 'A', isPlaying: true, isLiked: false })
+    ).toThrow();
+
+    // 桌面歌词：301+ 标题、超长译文、205 个逐字词与超长单词文本均安全截断
+    const lyricsSafe = assertDesktopLyricsPayload({
+      trackTitle: '标'.repeat(301),
+      artist: longArtists + longArtists,
+      isPlaying: true,
+      currentLine: longLine,
+      nextLine: '下'.repeat(600),
+      translation: '译'.repeat(550),
+      words: Array.from({ length: 205 }, (_, i) => ({
+        startMs: i * 100,
+        durationMs: 100,
+        text: i === 0 ? `字${'😀'.repeat(50)}` : 'x'
+      })),
+      locked: false,
+      fontSize: 28,
+      opacity: 0.95,
+      theme: 'dark'
+    });
+    expect(lyricsSafe.trackTitle.length).toBeLessThanOrEqual(300);
+    expect(lyricsSafe.artist.length).toBeLessThanOrEqual(300);
+    expect(lyricsSafe.currentLine.length).toBeLessThanOrEqual(500);
+    expect(lyricsSafe.nextLine.length).toBeLessThanOrEqual(500);
+    expect(lyricsSafe.translation!.length).toBeLessThanOrEqual(500);
+    expect(lyricsSafe.words).toHaveLength(200);
+    expect(lyricsSafe.words![0].text.length).toBeLessThanOrEqual(64);
+    expect(lyricsSafe.isPlaying).toBe(true);
+    expect(lyricsSafe.currentLine).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+
+    // 桌面歌词结构错误仍抛出
+    expect(() =>
+      assertDesktopLyricsPayload({
+        trackTitle: 'T',
+        artist: 'A',
+        isPlaying: 'yes',
+        currentLine: '',
+        nextLine: '',
+        locked: false,
+        fontSize: 28,
+        opacity: 1,
+        theme: 'dark'
+      })
+    ).toThrow();
+    expect(() =>
+      assertDesktopLyricsPayload({
+        trackTitle: 'T',
+        artist: 'A',
+        isPlaying: true,
+        currentLine: '',
+        nextLine: '',
+        words: 'not-array',
+        locked: false,
+        fontSize: 28,
+        opacity: 1,
+        theme: 'dark'
+      })
+    ).toThrow();
   });
 });

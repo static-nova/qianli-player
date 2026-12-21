@@ -72,9 +72,11 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
 
   const sleepTimerEndAt = usePlayerStore((s) => s.sleepTimerEndAt);
   const sleepTimerDurationMin = usePlayerStore((s) => s.sleepTimerDurationMin);
-  const boundary = usePlayerStore(s => s.sleepBoundary);
-  const quit = usePlayerStore(s => s.sleepQuit);
-  const fade = usePlayerStore(s => s.sleepFade);
+  const boundary = usePlayerStore((s) => s.sleepBoundary);
+  const quit = usePlayerStore((s) => s.sleepQuit);
+  const fade = usePlayerStore((s) => s.sleepFade);
+  const currentIndex = usePlayerStore((s) => s.currentIndex);
+  const isFmQueue = usePlayerStore((s) => s.isFmQueue);
   const [time, setTime] = useState('');
   const setSleepTimer = usePlayerStore((s) => s.setSleepTimer);
 
@@ -485,12 +487,28 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
                 })}
               </div>
               <div className="flex gap-2 text-xs">
-                {(['track','queue'] as const).map(mode => (
-                  <button key={mode} type="button" className="flex-1 h-7 rounded-lg am-segmented-item acrylic-hover"
-                    data-active={boundary === mode} onClick={() => setSleepTimer(mode, quit, fade)}>
-                    {mode === 'track' ? '播完本首' : '播完队列'}
-                  </button>
-                ))}
+                {(['track', 'queue'] as const).map((mode) => {
+                  const disabled = currentIndex < 0 || (mode === 'queue' && isFmQueue);
+                  const disabledReason =
+                    currentIndex < 0
+                      ? '请先选择要播放的歌曲'
+                      : mode === 'queue' && isFmQueue
+                        ? '私人 FM 没有固定终点，请选择播完本首'
+                        : undefined;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      disabled={disabled}
+                      title={disabledReason}
+                      className="flex-1 h-7 rounded-lg am-segmented-item acrylic-hover disabled:opacity-50 disabled:cursor-not-allowed"
+                      data-active={boundary === mode}
+                      onClick={() => setSleepTimer(mode, quit, fade)}
+                    >
+                      {mode === 'track' ? '播完本首' : '播完队列'}
+                    </button>
+                  );
+                })}
               </div>
               <div className="flex items-center gap-2 text-xs">
                 <input type="time" aria-label="结束时间" value={time} onChange={e => setTime(e.target.value)}
@@ -506,9 +524,9 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
               </div>
               <div className="flex items-center justify-between text-[11px]">
                 <label className="flex items-center gap-1"><input type="checkbox" checked={fade} disabled={!!boundary}
-                  onChange={e => setSleepTimer(sleepTimerEndAt ? (sleepTimerEndAt-Date.now())/60000 : null, quit, e.target.checked)}/>倒计时最后 15 秒淡出</label>
+                  onChange={e => setSleepTimer(sleepTimerEndAt ? Math.max(1 / 60, (sleepTimerEndAt - Date.now()) / 60000) : null, quit, e.target.checked)}/>倒计时最后 15 秒淡出</label>
                 <label className="flex items-center gap-1"><input type="checkbox" checked={quit}
-                  onChange={e => setSleepTimer(boundary ?? (sleepTimerEndAt ? (sleepTimerEndAt-Date.now())/60000 : null), e.target.checked, fade)}/>结束后退出浅璃</label>
+                  onChange={e => setSleepTimer(boundary ?? (sleepTimerEndAt ? Math.max(1 / 60, (sleepTimerEndAt - Date.now()) / 60000) : null), e.target.checked, fade)}/>结束后退出浅璃</label>
               </div>
             </div>
 

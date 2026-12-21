@@ -553,6 +553,26 @@ export class LocalLibrary {
     }
   }
 
+  /** 校验任意本地文件路径（经 realpath 规范化）是否仍位于当前已授权目录内。 */
+  isFilePathAuthorized(filePath: string): { filePath: string; contentType: string } | null {
+    if (typeof filePath !== 'string' || !filePath.trim()) return null;
+    const authorizedRealFolders = this.getAuthorizedRealFolders();
+    if (!isPathInsideAuthorizedFolders(filePath, authorizedRealFolders)) {
+      return null;
+    }
+    try {
+      const realPath = fs.realpathSync(filePath);
+      if (!fs.statSync(realPath).isFile()) return null;
+      const ext = path.extname(realPath).toLowerCase();
+      return {
+        filePath: realPath,
+        contentType: EXT_TO_CONTENT_TYPE[ext] ?? 'application/octet-stream'
+      };
+    } catch {
+      return null;
+    }
+  }
+
   /** 读取授权目录内同名 `.lrc` 歌词并解析为标准歌词行（同样强制 realpath 校验）。 */
   getTrackLyrics(trackId: string): LyricLine[] {
     const resolved = this.resolveAuthorizedTrackFile(trackId);

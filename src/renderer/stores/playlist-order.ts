@@ -1,9 +1,24 @@
+import { isOnlineProviderId } from '@shared/providers';
 const prefix = 'qianli:sidebar-playlist-order:';
+
+function readStored(key: string, scope: string) {
+  const saved = localStorage.getItem(key + scope);
+  if (saved !== null || !scope.startsWith('netease:user:')) return saved;
+  const legacy = key + scope.slice('netease:'.length);
+  const data = localStorage.getItem(legacy);
+  if (data !== null) {
+    try {
+      localStorage.setItem(key + scope, data);
+      localStorage.removeItem(legacy);
+    } catch { /* 存储空间不足时仍按原布局显示。 */ }
+  }
+  return data;
+}
 
 export function readPlaylistOrder(scope: string): string[] {
   if (!scope) return [];
   try {
-    const order: unknown = JSON.parse(localStorage.getItem(prefix + scope) ?? '[]');
+    const order: unknown = JSON.parse(readStored(prefix, scope) ?? '[]');
     return Array.isArray(order) ? order.filter((id): id is string => typeof id === 'string') : [];
   } catch {
     return [];
@@ -26,9 +41,9 @@ export type PlaylistLabels = Record<string, { pinned: boolean; group: string }>;
 export function loadLabels(scope: string): PlaylistLabels {
   const labels: PlaylistLabels = {};
   try {
-    const data = JSON.parse(localStorage.getItem(prefix + 'labels:' + scope) ?? '{}');
+    const data = JSON.parse(readStored(prefix + 'labels:', scope) ?? '{}');
     for (const [id, value] of Object.entries(data)) {
-      if (!id.startsWith('netease:') || !value || typeof value !== 'object') continue;
+      if (!isOnlineProviderId(id.split(':')[0]) || !value || typeof value !== 'object') continue;
       const item = value as Partial<PlaylistLabels[string]>;
       labels[id] = { pinned: item.pinned === true, group: typeof item.group === 'string' ? item.group.slice(0, 24) : '' };
     }

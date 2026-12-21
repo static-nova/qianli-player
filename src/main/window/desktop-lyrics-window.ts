@@ -15,7 +15,7 @@ import type {
   DesktopLyricsPayload,
   DesktopLyricsResizeEdge
 } from '@shared/types';
-import { isAllowedAppNavigation } from './main-window';
+import { isAllowedAppNavigation, resolveWindowEntryTarget } from './main-window';
 
 const DEFAULT_WIDTH = DESKTOP_LYRICS_DEFAULT_WIDTH;
 const DEFAULT_HEIGHT = DESKTOP_LYRICS_DEFAULT_HEIGHT;
@@ -367,6 +367,7 @@ export class DesktopLyricsController {
       backgroundColor: '#00000000',
       webPreferences: {
         preload: preloadPath,
+        additionalArguments: ['--qianli-window=desktop-lyrics'],
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
@@ -388,12 +389,12 @@ export class DesktopLyricsController {
     // 安全加固：禁止弹窗、拦截一切非应用源导航与重定向
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (event, url) => {
-      if (!isAllowedAppNavigation(url)) {
+      if (!isAllowedAppNavigation(url, { windowRole: 'desktop-lyrics' })) {
         event.preventDefault();
       }
     });
     win.webContents.on('will-redirect', (event, url) => {
-      if (!isAllowedAppNavigation(url)) {
+      if (!isAllowedAppNavigation(url, { windowRole: 'desktop-lyrics' })) {
         event.preventDefault();
       }
     });
@@ -451,13 +452,14 @@ export class DesktopLyricsController {
       }
     });
 
-    const devRendererUrl = this.options.rendererUrl ?? process.env.ELECTRON_RENDERER_URL;
-    const loadPromise = devRendererUrl
-      ? win.loadURL(`${devRendererUrl.replace(/#.*$/, '')}#/desktop-lyrics`)
-      : win.loadFile(
-          this.options.indexHtmlPath ?? path.join(__dirname, '../renderer/index.html'),
-          { hash: '/desktop-lyrics' }
-        );
+    const target = resolveWindowEntryTarget('desktop-lyrics', {
+      rendererUrl: this.options.rendererUrl,
+      indexHtmlPath: this.options.indexHtmlPath
+    });
+    const loadPromise =
+      target.mode === 'url'
+        ? win.loadURL(target.url)
+        : win.loadFile(target.filePath, target.hash ? { hash: target.hash } : undefined);
     void Promise.resolve(loadPromise).catch((err) => {
       console.error('[qianli] Failed to load desktop lyrics window:', err);
     });

@@ -30,7 +30,7 @@ export type ActiveView =
 
 export interface NavigationEntry {
   scrollTop?: number;
-  submitted?: { keyword: string; type: SearchType };
+  submitted?: { keyword: string; type: SearchType; filter: OnlineProviderId | 'all' };
   playlistState?: { query: string; sort: 'default' | 'title' | 'artist' | 'duration'; direction: 'asc' | 'desc'; top: number };
   artistTab?: 'songs' | 'albums';
   snapshot?: () => boolean;
@@ -65,12 +65,13 @@ interface UiStore {
   setTheme(theme: ThemeMode): void;
   toggleTheme(): void;
   updateSettings(patch: Partial<AppSettings>): void;
+  updateSettingsAsync(patch: Partial<AppSettings>): Promise<{ ok: boolean; failedItems: string[]; errors: string[] }>;
   syncDesktopLyricsFromMain(patch: DesktopLyricsSettingsPatch): void;
   hydrateSettings(settings: AppSettings, fallbackTheme?: ThemeMode): void;
   applyResolvedSystemTheme(effectiveTheme: ThemeMode): void;
   setActiveView(view: ActiveView, key?: string, restore?: () => void): void;
   pushSearch(): void;
-  forgetPlaylists(id?: string): void;
+  forgetPlaylists(uid?: string, provider?: OnlineProviderId): void;
   goBack(): void;
   goForward(): void;
   goHome(): void;
@@ -129,6 +130,7 @@ function resolveOptimisticTheme(
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let toastSeq = 0;
+let systemSettingsSeq = 0;
 
 export const useUiStore = create<UiStore>((set, get) => ({
   theme: initialAppearance.theme,
@@ -170,12 +172,19 @@ export const useUiStore = create<UiStore>((set, get) => ({
   },
 
   updateSettings(patch) {
+    void get().updateSettingsAsync(patch);
+  },
+
+  async updateSettingsAsync(patch) {
     const prev = get().settings;
     const next = sanitizeAppSettings({ ...prev, ...patch }, get().theme);
     const nextTheme = resolveOptimisticTheme(next.themePreference, get().theme);
 
     set({ settings: next, theme: nextTheme });
     syncDomAppearance(nextTheme, next.windowMaterial);
+
+    const failedItems: string[] = [];
+    const errors: string[] = [];
 
     const systemChanged =
       prev.themePreference !== next.themePreference ||
@@ -186,33 +195,82 @@ export const useUiStore = create<UiStore>((set, get) => ({
       prev.globalMediaShortcuts !== next.globalMediaShortcuts;
 
     if (systemChanged && typeof window !== 'undefined' && window.qianliAPI?.applySystemSettings) {
-      void window.qianliAPI
-        .applySystemSettings({
+      const seq = ++systemSettingsSeq;
+      try {
+        const res = await window.qianliAPI.applySystemSettings({
           themePreference: next.themePreference,
           windowMaterial: next.windowMaterial,
           closeAction: next.closeAction,
           launchAtLogin: next.launchAtLogin,
           startMinimizedToTray: next.startMinimizedToTray,
           globalMediaShortcuts: next.globalMediaShortcuts
-        })
-        .then((res) => {
-          if (res?.ok && res.data && get().settings.themePreference === next.themePreference) {
-            const authoritativeTheme = res.data.effectiveTheme;
-            set({ theme: authoritativeTheme });
-            syncDomAppearance(authoritativeTheme, get().settings.windowMaterial);
+        });
+        if (seq === systemSettingsSeq) {
+          if (res?.ok && res.data) {
+            if (get().settings.themePreference === next.themePreference) {
+              const authoritativeTheme = res.data.effectiveTheme;
+              set({ theme: authoritativeTheme });
+              syncDomAppearance(authoritativeTheme, get().settings.windowMaterial);
+            }
+            const actualLaunch = res.data.launchAtLogin;
+            if (typeof actualLaunch === 'boolean' && get().settings.launchAtLogin !== actualLaunch) {
+              set((s) => ({ settings: { ...s.settings, launchAtLogin: actualLaunch } }));
+            }
+            if (res.data.launchAtLoginError) {
+              failedItems.push('开机自启动');
+              errors.push(res.data.launchAtLoginError);
+              get().showToast(res.data.launchAtLoginError);
+            }
+          } else {
+            failedItems.push('系统设置');
+            const msg = res?.error?.message ?? '系统设置应用失败';
+            errors.push(msg);
+            if (prev.launchAtLogin !== next.launchAtLogin) {
+              set((s) => ({ settings: { ...s.settings, launchAtLogin: prev.launchAtLogin } }));
+            }
+            get().showToast(msg);
           }
-        })
-        .catch(() => {});
+        }
+      } catch {
+        if (seq === systemSettingsSeq) {
+          failedItems.push('系统设置');
+          errors.push('系统设置应用失败');
+          if (prev.launchAtLogin !== next.launchAtLogin) {
+            set((s) => ({ settings: { ...s.settings, launchAtLogin: prev.launchAtLogin } }));
+          }
+          get().showToast('系统设置应用失败');
+        }
+      }
     }
 
     if (typeof window !== 'undefined') {
-      if (prev.desktopLyricsEnabled !== next.desktopLyricsEnabled) {
-        void window.qianliAPI?.setDesktopLyricsOpen?.(next.desktopLyricsEnabled);
+      if (prev.desktopLyricsEnabled !== next.desktopLyricsEnabled && window.qianliAPI?.setDesktopLyricsOpen) {
+        try {
+          const res = await window.qianliAPI.setDesktopLyricsOpen(next.desktopLyricsEnabled);
+          if (!res?.ok) {
+            failedItems.push('桌面歌词开关');
+            errors.push(res?.error?.message ?? '桌面歌词设置失败');
+          }
+        } catch {
+          failedItems.push('桌面歌词开关');
+          errors.push('桌面歌词设置失败');
+        }
       }
-      if (prev.desktopLyricsLocked !== next.desktopLyricsLocked) {
-        void window.qianliAPI?.setDesktopLyricsLocked?.(next.desktopLyricsLocked);
+      if (prev.desktopLyricsLocked !== next.desktopLyricsLocked && window.qianliAPI?.setDesktopLyricsLocked) {
+        try {
+          const res = await window.qianliAPI.setDesktopLyricsLocked(next.desktopLyricsLocked);
+          if (!res?.ok) {
+            failedItems.push('桌面歌词锁定');
+            errors.push(res?.error?.message ?? '桌面歌词锁定设置失败');
+          }
+        } catch {
+          failedItems.push('桌面歌词锁定');
+          errors.push('桌面歌词锁定设置失败');
+        }
       }
     }
+
+    return { ok: failedItems.length === 0, failedItems, errors };
   },
 
   syncDesktopLyricsFromMain(patch) {
@@ -261,6 +319,7 @@ export const useUiStore = create<UiStore>((set, get) => ({
     syncDomAppearance(nextTheme, clean.windowMaterial);
 
     if (typeof window !== 'undefined' && window.qianliAPI?.applySystemSettings) {
+      const seq = ++systemSettingsSeq;
       void window.qianliAPI
         .applySystemSettings({
           themePreference: clean.themePreference,
@@ -271,9 +330,21 @@ export const useUiStore = create<UiStore>((set, get) => ({
           globalMediaShortcuts: clean.globalMediaShortcuts
         })
         .then((res) => {
-          if (res?.ok && res.data && get().settings.themePreference === clean.themePreference) {
-            set({ theme: res.data.effectiveTheme });
-            syncDomAppearance(res.data.effectiveTheme, get().settings.windowMaterial);
+          if (seq !== systemSettingsSeq) return;
+          if (res?.ok && res.data) {
+            if (get().settings.themePreference === clean.themePreference) {
+              set({ theme: res.data.effectiveTheme });
+              syncDomAppearance(res.data.effectiveTheme, get().settings.windowMaterial);
+            }
+            if (
+              typeof res.data.launchAtLogin === 'boolean' &&
+              get().settings.launchAtLogin !== res.data.launchAtLogin
+            ) {
+              set((s) => ({ settings: { ...s.settings, launchAtLogin: res.data!.launchAtLogin } }));
+            }
+            if (res.data.launchAtLoginError) {
+              get().showToast(res.data.launchAtLoginError);
+            }
           }
         })
         .catch(() => {});
@@ -294,9 +365,11 @@ export const useUiStore = create<UiStore>((set, get) => ({
     set({ activeView: 'search', navHistory: trimmed, navIndex: trimmed.length - 1 });
   },
 
-  forgetPlaylists(id) {
+  forgetPlaylists(uid, provider) {
     const { navHistory, navIndex } = get();
-    const keep = (entry: NavigationEntry) => entry.view !== 'playlist' || (id !== undefined && entry.key !== id);
+    const keep = (entry: NavigationEntry) => entry.view !== 'playlist' ||
+      (uid !== undefined && entry.key !== uid) ||
+      (provider !== undefined && !entry.key?.startsWith(provider + ':'));
     if (navHistory.every(keep)) return;
     const previous = navHistory.slice(0, navIndex).filter(keep);
     const current = navHistory[navIndex];

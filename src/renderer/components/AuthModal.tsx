@@ -1,3 +1,4 @@
+import { ONLINE_PROVIDERS, getProviderDescriptor } from '@shared/providers';
 import { useEffect, useRef, useState } from 'react';
 import {
   Check,
@@ -28,12 +29,20 @@ export function AuthModal() {
   const updateStatus = useAuthStore((s) => s.updateStatus);
   const logout = useAuthStore((s) => s.logout);
 
-  // 网易云扫码状态
+  const provider = authModalProvider ?? ONLINE_PROVIDERS[0];
+  const descriptor = getProviderDescriptor(provider);
+  const { name, capabilities: { auth } } = descriptor;
+  const [channel, setChannel] = useState('');
+  const variant = auth.qrVariants?.find(v => v.id === channel) ?? auth.qrVariants?.[0];
+  const openAuthModal = useUiStore(s => s.openAuthModal);
+  const activeStatus = statuses[provider];
+
   const [qrSession, setQrSession] = useState<QrLoginSession | null>(null);
   const [qrState, setQrState] = useState<'idle' | 'loading' | 'waiting' | 'scanned' | 'expired' | 'error'>('idle');
+  const [checking, setChecking] = useState(false);
   const [qrError, setQrError] = useState<string>('');
   const [qrReloadSeq, setQrReloadSeq] = useState(0);
-  const [forceNeteaseQr, setForceNeteaseQr] = useState(false);
+  const [forceQr, setForceQr] = useState(false);
 
   // 手动 Cookie 兜底
   const [showManualCookie, setShowManualCookie] = useState(false);
@@ -42,42 +51,56 @@ export function AuthModal() {
   const { rendered, visible } = usePresence(Boolean(authModalProvider), MODAL_CLOSE_MS);
   const modalOpenRef = useRef(Boolean(authModalProvider));
   modalOpenRef.current = Boolean(authModalProvider);
+  const manualAttemptRef = useRef(0);
 
-  const isNeteaseHealthy = statuses.netease.loggedIn && !statuses.netease.expired;
-  const shouldRunNeteaseQr =
-    authModalProvider === 'netease' && (!isNeteaseHealthy || forceNeteaseQr);
+  const isHealthy = activeStatus.loggedIn && !activeStatus.expired;
+  const shouldRunQr =
+    !!authModalProvider && auth.qr && (!isHealthy || forceQr);
 
   // 切换 Tab 或关闭弹窗时重置临时表单状态
   useEffect(() => {
+    manualAttemptRef.current++;
     setShowManualCookie(false);
     setCookieInput('');
     setQrError('');
-    if (authModalProvider !== 'netease') {
-      setForceNeteaseQr(false);
-    }
+    setForceQr(false);
+    setSubmittingCookie(false);
+    setChannel('');
   }, [authModalProvider]);
 
-  // 网易云二维码生成 + 2s 轮询（卸载/切换/关闭时严格清理定时器）
+  // 二维码生成 + 2s 轮询（卸载/切换/关闭时严格清理定时器并通知主进程取消旧会话）
   useEffect(() => {
-    if (!shouldRunNeteaseQr) {
+    if (!shouldRunQr) {
       setQrSession(null);
       setQrState('idle');
       return;
     }
 
     let cancelled = false;
+    let confirmed = false;
+    let activeKey: string | null = null;
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    let checkingTimer: ReturnType<typeof setTimeout> | undefined;
+    setChecking(false);
     let consecutiveErrors = 0;
     const pollStartedAt = Date.now();
 
+    const fail = (message: string) => {
+      setQrSession(null);
+      setQrState('error');
+      setQrError(message);
+    };
     const startAndPoll = async () => {
       setQrState('loading');
       setQrError('');
       setQrSession(null);
 
       try {
-        const startRes = await window.qianliAPI.startNeteaseQrLogin();
-        if (cancelled) return;
+        const startRes = await window.qianliAPI.startQrLogin(provider, variant?.id);
+        if (cancelled) {
+          if (startRes.data?.key) void window.qianliAPI.cancelQrLogin?.(provider, startRes.data.key);
+          return;
+        }
         if (!startRes.ok || !startRes.data) {
           setQrState('error');
           setQrError(startRes.error?.message ?? '获取二维码失败，请重试');
@@ -85,6 +108,7 @@ export function AuthModal() {
         }
 
         const session = startRes.data;
+        activeKey = session.key;
         setQrSession(session);
         setQrState('waiting');
 
@@ -114,16 +138,27 @@ export function AuthModal() {
             return;
           }
           try {
-            const pollRes = await window.qianliAPI.pollNeteaseQrLogin(session.key);
+            if (provider === 'qq' && variant?.id === 'qq') {
+              checkingTimer = setTimeout(() => { if (!cancelled) setChecking(true); }, 900);
+            }
+            const pollRes = await window.qianliAPI.pollQrLogin(provider, session.key);
             if (cancelled) return;
 
             if (!pollRes.ok || !pollRes.data) {
+              if (pollRes.error && pollRes.error.code !== 'NETWORK_ERROR') {
+                fail(pollRes.error.message || '登录未完成，请刷新二维码');
+                return;
+              }
               handlePollFailure(pollRes.error?.message);
               return;
             }
 
             consecutiveErrors = 0;
             const { status, authStatus } = pollRes.data;
+            if (status === 'cancelled') {
+              fail('扫码登录已取消，请刷新二维码重试');
+              return;
+            }
             if (status === 'expired') {
               setQrState('expired');
               return;
@@ -134,14 +169,19 @@ export function AuthModal() {
               return;
             }
             if (status === 'confirmed') {
-              if (!authStatus?.loggedIn) {
+              if (!authStatus?.loggedIn || authStatus.superseded) {
                 setQrState('error');
                 setQrError('登录凭证校验失败，请刷新二维码重新扫码');
                 return;
               }
+              confirmed = true;
               updateStatus(authStatus);
-              showToast('网易云音乐登录成功');
-              setForceNeteaseQr(false);
+              showToast(
+                authStatus.persistence === 'memory-only' || authStatus.persistence === 'failed'
+                  ? name + '已登录（仅当前会话生效，未能持久保存本地凭据）'
+                  : name + '登录成功'
+              );
+              setForceQr(false);
               closeAuthModal();
               return;
             }
@@ -151,6 +191,9 @@ export function AuthModal() {
             if (!cancelled) {
               handlePollFailure();
             }
+          } finally {
+            clearTimeout(checkingTimer);
+            if (!cancelled) setChecking(false);
           }
         };
 
@@ -158,7 +201,7 @@ export function AuthModal() {
       } catch {
         if (!cancelled) {
           setQrState('error');
-          setQrError('无法连接网易云登录服务');
+          setQrError('无法连接' + name + '登录服务');
         }
       }
     };
@@ -167,27 +210,37 @@ export function AuthModal() {
 
     return () => {
       cancelled = true;
+      clearTimeout(checkingTimer);
       if (pollTimer) clearTimeout(pollTimer);
+      if (!confirmed && activeKey) {
+        void window.qianliAPI.cancelQrLogin?.(provider, activeKey);
+      }
     };
-  }, [shouldRunNeteaseQr, qrReloadSeq, updateStatus, showToast, closeAuthModal]);
+  }, [provider, variant, shouldRunQr, qrReloadSeq, updateStatus, showToast, closeAuthModal]);
 
   if (!rendered) return null;
 
   const stateAttr = visible ? 'open' : 'closed';
 
-  const activeStatus = statuses.netease;
-  const isHealthy = isNeteaseHealthy;
+
 
   const handleSubmitCookie = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = cookieInput.trim();
     if (!trimmed) return;
+    const attempt = ++manualAttemptRef.current;
     setSubmittingCookie(true);
     try {
-      const res = await window.qianliAPI.setManualCookie('netease', trimmed);
+      const res = await window.qianliAPI.setManualCookie(provider, trimmed);
+      if (attempt !== manualAttemptRef.current) return;
+      if (res.ok && res.data?.superseded) return;
       if (res.ok && res.data?.loggedIn) {
         updateStatus(res.data);
-        showToast('网易云音乐 Cookie 验证成功');
+        showToast(
+          res.data.persistence === 'memory-only' || res.data.persistence === 'failed'
+            ? name + ' Cookie 已生效（仅当前会话，未能持久保存本地凭据）'
+            : name + ' Cookie 验证成功'
+        );
         setCookieInput('');
         if (modalOpenRef.current) {
           closeAuthModal();
@@ -196,20 +249,33 @@ export function AuthModal() {
         showToast(res.error?.message ?? 'Cookie 无效或已失效，请检查后重试');
       }
     } catch {
-      showToast('保存 Cookie 失败');
+      if (attempt === manualAttemptRef.current) {
+        showToast('保存 Cookie 失败');
+      }
     } finally {
-      setSubmittingCookie(false);
+      if (attempt === manualAttemptRef.current) {
+        setSubmittingCookie(false);
+      }
     }
   };
 
   const handleLogout = async () => {
-    const ok = await logout('netease');
-    if (ok) {
-      setForceNeteaseQr(false);
-      showToast('已退出网易云音乐账号');
-    } else {
+    manualAttemptRef.current++;
+    const status = await logout(provider);
+    if (!status) {
       showToast('退出登录失败，请稍后重试');
+      return;
     }
+    setForceQr(false);
+    if (status.pendingDiskClear || (status.persistence && status.persistence !== 'persisted')) {
+      showToast(
+        status.logoutMarkerWritten
+          ? '当前会话已退出并阻止下次自动登录，但本地旧凭据清理失败，请重试'
+          : '当前会话已退出，但本地旧凭据未能清除，重启后可能恢复旧账号，请重试'
+      );
+      return;
+    }
+    showToast('已退出' + name + '账号');
   };
 
   return (
@@ -221,7 +287,7 @@ export function AuthModal() {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="网易云音乐账号授权"
+        aria-label={name + '账号授权'}
         data-state={stateAttr}
         onClick={(e) => e.stopPropagation()}
         className="qianli-modal-panel w-full max-w-[430px] max-h-[calc(100vh-32px)] flex flex-col rounded-2xl overflow-hidden backdrop-blur-2xl"
@@ -237,7 +303,7 @@ export function AuthModal() {
           style={{ borderBottom: '1px solid var(--divider)' }}
         >
           <span className="text-[13.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-            网易云音乐账号
+            {name}账号
           </span>
 
           <button
@@ -253,6 +319,18 @@ export function AuthModal() {
 
         {/* 主体内容 */}
         <div className="p-5 space-y-4 overflow-y-auto thin-scroll">
+          {ONLINE_PROVIDERS.length > 1 && (
+            <div className="flex rounded-xl p-1 bg-[var(--surface-1)]">
+              {ONLINE_PROVIDERS.map(id => (
+                <button key={id} type="button" aria-pressed={id === provider}
+                  onClick={() => openAuthModal(id)}
+                  className="flex-1 rounded-lg py-2 text-xs font-medium cursor-pointer"
+                  style={id === provider ? { background: getProviderDescriptor(id).badgeBg, color: getProviderDescriptor(id).badgeText } : {color:'var(--text-secondary)'}}>
+                  {getProviderDescriptor(id).name}
+                </button>
+              ))}
+            </div>
+          )}
           {/* 已连接账号卡片 */}
           {isHealthy && (
             <div
@@ -273,11 +351,11 @@ export function AuthModal() {
                   <div
                     className="w-10 h-10 rounded-full flex items-center justify-center text-[13px] font-semibold shrink-0"
                     style={{
-                      background: 'var(--badge-netease-bg)',
-                      color: 'var(--badge-netease-text)'
+                      background: descriptor.badgeBg,
+                      color: descriptor.badgeText
                     }}
                   >
-                    云
+                    {descriptor.shortName}
                   </div>
                 )}
                 <div className="min-w-0">
@@ -294,7 +372,10 @@ export function AuthModal() {
                     </span>
                   </div>
                   <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                    {activeStatus.vipLabel ? `${activeStatus.vipLabel} · ` : ''}凭证已加密保存在本机
+                    {activeStatus.vipLabel ? `${activeStatus.vipLabel} · ` : ''}
+                    {activeStatus.persistence === 'memory-only' || activeStatus.persistence === 'failed'
+                      ? '仅当前会话生效，未能持久保存本地凭据'
+                      : '凭证已加密保存在本机'}
                   </div>
                 </div>
               </div>
@@ -310,12 +391,49 @@ export function AuthModal() {
             </div>
           )}
 
-          {/* 网易云实时二维码登录 */}
-          <div className="space-y-3">
-            {isNeteaseHealthy && !forceNeteaseQr ? (
+          {!isHealthy && activeStatus.pendingDiskClear && (
+            <div
+              className="p-3 rounded-xl flex items-center justify-between gap-3 text-[12px]"
+              style={{
+                background: 'var(--surface-1)',
+                border: '1px solid var(--divider)',
+                color: 'var(--text-primary)'
+              }}
+            >
+              <span className="min-w-0 leading-relaxed">
+                {activeStatus.logoutMarkerWritten
+                  ? '已退出并阻止自动登录，本地旧凭据清理尚未完成。'
+                  : '当前会话已退出，但本地旧凭据未清除，重启后可能恢复旧账号。'}
+              </span>
               <button
                 type="button"
-                onClick={() => setForceNeteaseQr(true)}
+                onClick={() => void handleLogout()}
+                className="qianli-press qianli-ripple h-7 px-2.5 rounded-lg text-[11.5px] font-medium shrink-0 cursor-pointer"
+                style={{
+                  background: 'var(--surface-2)',
+                  color: 'var(--text-primary)',
+                  border: '1px solid var(--divider)'
+                }}
+              >
+                重试清除本地凭据
+              </button>
+            </div>
+          )}
+
+          {auth.qr && <div className="space-y-3">
+            {shouldRunQr && auth.qrVariants && (
+              <div className="flex justify-center gap-2">
+                {auth.qrVariants.map(v => <button type="button" key={v.id}
+                  aria-pressed={v.id === variant?.id} onClick={() => v.id === variant?.id ? setQrReloadSeq(n => n + 1) : setChannel(v.id)}
+                  className="rounded-full px-3 py-1 text-xs cursor-pointer aria-pressed:bg-[var(--surface-2)] aria-pressed:text-[var(--am-accent-text)]">
+                  {v.label}扫码
+                </button>)}
+              </div>
+            )}
+            {isHealthy && !forceQr ? (
+              <button
+                type="button"
+                onClick={() => setForceQr(true)}
                 className="qianli-press qianli-ripple w-full h-9 rounded-xl text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 style={{
                   background: 'var(--surface-2)',
@@ -334,10 +452,10 @@ export function AuthModal() {
                   ) : qrSession?.qrImageDataUrl ? (
                     <img
                       src={qrSession.qrImageDataUrl}
-                      alt="网易云音乐扫码登录二维码"
+                      alt={name + '扫码登录二维码'}
                       className="w-full h-full object-contain"
                     />
-                  ) : (
+                  ) : qrState === 'error' ? null : (
                     <div className="text-[12px] text-slate-500 px-2">
                       {qrError || '二维码加载失败'}
                     </div>
@@ -346,7 +464,7 @@ export function AuthModal() {
                   {(qrState === 'expired' || qrState === 'error') && (
                     <div className="absolute inset-0 bg-slate-900/75 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2 text-white">
                       <span className="text-[12px] font-medium">
-                        {qrState === 'expired' ? '二维码已过期' : '加载失败'}
+                        {qrState === 'expired' ? '二维码已过期' : '登录未完成'}
                       </span>
                       <button
                         type="button"
@@ -361,22 +479,24 @@ export function AuthModal() {
                   )}
                 </div>
 
-                <p className="text-[12.5px] mt-3 font-medium" style={{ color: 'var(--text-primary)' }}>
-                  {qrState === 'scanned'
-                    ? '已扫码，请在网易云音乐 App 上确认'
+                <p role="status" className="text-[12.5px] mt-3 font-medium" style={{ color: 'var(--text-primary)' }}>
+                  {checking ? '正在核对手机确认结果，请稍候…' : qrState === 'scanned'
+                    ? '已扫码，请在' + (variant?.label ?? name) + ' App 上确认'
                     : qrState === 'expired'
                       ? '请点击上方刷新按钮重新获取二维码'
-                      : '请使用手机「网易云音乐」扫码登录'}
+                      : qrState === 'loading' ? '正在获取二维码…' : qrState === 'error' ? qrError : '请使用手机「' + (variant?.label ?? name) + '」扫码登录'}
                 </p>
+                {qrState === 'waiting' && <button type="button" onClick={() => setQrReloadSeq(n => n + 1)}
+                  className="mt-2 text-xs cursor-pointer text-[var(--am-accent-text)]">刷新二维码</button>}
                 <p className="text-[11px] mt-1" style={{ color: 'var(--text-muted)' }}>
                   登录凭证通过 Windows safeStorage 加密保存，不接触明文密码
                 </p>
               </div>
             )}
-          </div>
+          </div>}
 
           {/* 可折叠手动 Cookie 兜底表单 */}
-          <div style={{ borderTop: '1px solid var(--divider)' }} className="pt-3">
+          {auth.manualCookie && <div style={{ borderTop: '1px solid var(--divider)' }} className="pt-3">
             <button
               type="button"
               onClick={() => setShowManualCookie((v) => !v)}
@@ -400,7 +520,7 @@ export function AuthModal() {
                   rows={3}
                   value={cookieInput}
                   onChange={(e) => setCookieInput(e.target.value)}
-                  placeholder="粘贴包含 MUSIC_U=... 的网易云 Cookie 字符串"
+                  placeholder={descriptor.cookiePlaceholder}
                   className="w-full rounded-xl p-2.5 text-[12px] outline-none resize-none"
                   style={{
                     background: 'var(--surface-1)',
@@ -423,7 +543,7 @@ export function AuthModal() {
                 </button>
               </form>
             )}
-          </div>
+          </div>}
         </div>
       </div>
     </div>

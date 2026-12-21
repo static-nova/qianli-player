@@ -384,6 +384,108 @@ describe('NeteaseProvider', () => {
       await expect(provider.pollQrLogin('k1')).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
     });
 
+    it('Item 01: propagates credential persistence failure on logout and manual login', async () => {
+      const fakeStore = {
+        getCookie: () => 'MUSIC_U=saved',
+        setCookie: vi.fn(() => ({ persistence: 'failed', reason: 'disk-error' })),
+        clearCookie: vi.fn(() => ({ persistence: 'failed', reason: 'disk-error', logoutMarkerWritten: false }))
+      } as unknown as CredentialStore;
+      const provider = new NeteaseProvider(fakeStore);
+      const logoutStatus = await provider.logout();
+      expect(logoutStatus).toMatchObject({
+        provider: 'netease',
+        loggedIn: false,
+        persistence: 'failed',
+        persistenceReason: 'disk-error',
+        pendingDiskClear: true,
+        logoutMarkerWritten: false
+      });
+
+      ncmMocks.user_account.mockResolvedValueOnce({
+        status: 200,
+        body: { code: 200, profile: { userId: 12, nickname: '内存用户' } }
+      });
+      const loginStatus = await provider.setManualCookie('MUSIC_U=new_mem');
+      expect(loginStatus).toMatchObject({
+        provider: 'netease',
+        loggedIn: true,
+        persistence: 'failed',
+        persistenceReason: 'disk-error'
+      });
+    });
+
+    it('Item 02: prevents stale QR poll, manual login, QR refresh, and delayed vip_info from overriding latest auth state', async () => {
+      const store = createCredentialStore('');
+      const provider = new NeteaseProvider(store);
+
+      // A2: 旧扫码轮询晚于手动登录完成，绝不能覆盖新账号
+      let resolveQr!: (v: unknown) => void;
+      ncmMocks.login_qr_check.mockImplementationOnce(
+        () => new Promise((resolve) => { resolveQr = resolve; })
+      );
+      ncmMocks.user_account.mockImplementation(async (params: { cookie?: string }) => ({
+        status: 200,
+        body: {
+          code: 200,
+          profile: {
+            userId: params.cookie?.includes('second') ? 2 : 1,
+            nickname: params.cookie?.includes('second') ? '账号2' : '账号1'
+          }
+        }
+      }));
+      const pendingQr = provider.pollQrLogin('old-qr');
+      const manualRes = await provider.setManualCookie('MUSIC_U=second');
+      expect(manualRes.accountId).toBe('2');
+      resolveQr({ status: 200, body: { code: 803, cookie: 'MUSIC_U=first' } });
+      const qrRes = await pendingQr;
+      expect(qrRes.status).toBe('cancelled');
+      expect(store.getCookie('netease')).toBe('MUSIC_U=second');
+
+      // A3: 手动登录晚于退出完成，绝不能撤销退出
+      let resolveVerify!: (v: unknown) => void;
+      ncmMocks.user_account.mockImplementationOnce(
+        () => new Promise((resolve) => { resolveVerify = resolve; })
+      );
+      const pendingManual = provider.setManualCookie('MUSIC_U=pending');
+      await provider.logout();
+      resolveVerify({ status: 200, body: { code: 200, profile: { userId: 9, nickname: '幽灵账号' } } });
+      const lateManual = await pendingManual;
+      expect(lateManual.loggedIn).toBe(false);
+      expect(lateManual.superseded).toBe(true);
+      expect(store.getCookie('netease')).toBe('');
+
+      // 刷新二维码后，旧 key 立即失效
+      ncmMocks.login_qr_key
+        .mockResolvedValueOnce({ status: 200, body: { data: { unikey: 'qr-v1' } } })
+        .mockResolvedValueOnce({ status: 200, body: { data: { unikey: 'qr-v2' } } });
+      ncmMocks.login_qr_create
+        .mockResolvedValueOnce({ status: 200, body: { data: { qrimg: 'data:image/png;base64,1' } } })
+        .mockResolvedValueOnce({ status: 200, body: { data: { qrimg: 'data:image/png;base64,2' } } });
+      await provider.startQrLogin();
+      await provider.startQrLogin();
+      expect(await provider.pollQrLogin('qr-v1')).toEqual({ status: 'cancelled' });
+      expect(ncmMocks.login_qr_check).toHaveBeenCalledTimes(1);
+
+      // getAuthStatus 在 vip_info 等待期间被 logout，不得返回旧账号
+      ncmMocks.vip_info.mockClear();
+      store.setCookie('netease', 'MUSIC_U=vip_user');
+      let resolveVip!: (v: unknown) => void;
+      ncmMocks.user_account.mockResolvedValueOnce({
+        status: 200,
+        body: { code: 200, profile: { userId: 88, nickname: 'VIP用户' } }
+      });
+      ncmMocks.vip_info.mockImplementationOnce(
+        () => new Promise((resolve) => { resolveVip = resolve; })
+      );
+      const statusPromise = provider.getAuthStatus();
+      await vi.waitFor(() => expect(ncmMocks.vip_info).toHaveBeenCalledTimes(1));
+      await provider.logout();
+      resolveVip({ status: 200, body: { data: { associator: { expireTime: Date.now() + 86_400_000 } } } });
+      const statusAfterLogout = await statusPromise;
+      expect(statusAfterLogout.loggedIn).toBe(false);
+      expect(store.getCookie('netease')).toBe('');
+    });
+
     it('删除前的详情迟到，不会覆盖新一轮分页的 ID 快照', async () => {
       const provider = new NeteaseProvider(createCredentialStore('MUSIC_U=valid'));
       const detail = (ids: number[]) => ({ body: { playlist: { trackIds: ids.map(id => ({ id })) } } });
@@ -1518,6 +1620,108 @@ describe('NeteaseProvider', () => {
       expect(ncmMocks.playlist_subscribe).toHaveBeenCalledWith(
         expect.objectContaining({ t: 2, id: '88001' })
       );
+    });
+
+    it('Item 07: requires explicit business code 200 on all 6 write ops and rejects empty/message/conflicting responses', async () => {
+      const provider = new NeteaseProvider(createCredentialStore('MUSIC_U=ok'));
+      const flatOps = [
+        { api: ncmMocks.like, run: () => provider.toggleLikeTrack('1001', true) },
+        { api: ncmMocks.playlist_name_update, run: () => provider.renamePlaylist('55001', '新名') },
+        { api: ncmMocks.playlist_delete, run: () => provider.deletePlaylist('55001') },
+        { api: ncmMocks.playlist_subscribe, run: () => provider.toggleSubscribePlaylist('55001', true) }
+      ];
+      for (const { api, run } of flatOps) {
+        api.mockResolvedValueOnce({ status: 200, body: {} });
+        await expect(run()).rejects.toMatchObject({ code: 'WRITE_UNCONFIRMED' });
+
+        api.mockResolvedValueOnce({ status: 200, body: { message: 'not applied' } });
+        await expect(run()).rejects.toMatchObject({ code: 'WRITE_UNCONFIRMED' });
+
+        api.mockResolvedValueOnce({ status: 200, body: { code: 200, body: { code: 500, message: 'conflict' } } });
+        await expect(run()).rejects.toMatchObject({ code: 'UNKNOWN_ERROR' });
+
+        api.mockResolvedValueOnce({ status: 200, body: { code: 500, message: 'failed' } });
+        await expect(run()).rejects.toMatchObject({ code: 'UNKNOWN_ERROR' });
+
+        api.mockResolvedValueOnce({ status: 200, body: { code: 200 } });
+        expect(await run()).toBe(true);
+      }
+
+      const nestedOps = [
+        () => provider.addTrackToPlaylist('55001', '1001'),
+        () => provider.removeTrackFromPlaylist('55001', '1001')
+      ];
+      for (const run of nestedOps) {
+        ncmMocks.playlist_tracks.mockResolvedValueOnce({ status: 200, body: {} });
+        await expect(run()).rejects.toMatchObject({ code: 'WRITE_UNCONFIRMED' });
+
+        ncmMocks.playlist_tracks.mockResolvedValueOnce({ status: 200, body: { message: 'not applied' } });
+        await expect(run()).rejects.toMatchObject({ code: 'WRITE_UNCONFIRMED' });
+
+        // 外层 200 但内层缺少 code，绝不能回退外层 200
+        ncmMocks.playlist_tracks.mockResolvedValueOnce({ status: 200, body: { code: 200, body: { message: 'missing' } } });
+        await expect(run()).rejects.toMatchObject({ code: 'WRITE_UNCONFIRMED' });
+
+        // 内外层冲突：外层 500 内层 200
+        ncmMocks.playlist_tracks.mockResolvedValueOnce({ status: 200, body: { code: 500, body: { code: 200 } } });
+        await expect(run()).rejects.toMatchObject({ code: 'WRITE_UNCONFIRMED' });
+
+        ncmMocks.playlist_tracks.mockResolvedValueOnce({ status: 200, body: { code: 200, body: { code: 400, message: 'bad' } } });
+        await expect(run()).rejects.toMatchObject({ code: 'UNKNOWN_ERROR' });
+
+        ncmMocks.playlist_tracks.mockResolvedValueOnce({ status: 200, body: { code: 200, body: { code: 200 } } });
+        expect(await run()).toBe(true);
+      }
+    });
+
+    it('Item 09: distinguishes duplicate track 502 from transport/rate-limit/unknown 502 in playlist_tracks', async () => {
+      const provider = new NeteaseProvider(createCredentialStore('MUSIC_U=ok'));
+
+      ncmMocks.playlist_tracks.mockResolvedValueOnce({
+        status: 200,
+        body: { code: 502, message: '歌单内歌曲重复' }
+      });
+      await expect(provider.addTrackToPlaylist('55001', '1')).rejects.toMatchObject({ code: 'ALREADY_EXISTS' });
+
+      ncmMocks.playlist_tracks.mockResolvedValueOnce({
+        status: 200,
+        body: { code: 502, msg: 'Network Error' }
+      });
+      await expect(provider.addTrackToPlaylist('55001', '2')).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+
+      ncmMocks.playlist_tracks.mockResolvedValueOnce({
+        status: 200,
+        body: { code: 502, msg: 'Request failed with status code 429' }
+      });
+      await expect(provider.addTrackToPlaylist('55001', '3')).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+
+      ncmMocks.playlist_tracks.mockResolvedValueOnce({
+        status: 200,
+        body: { code: 502, message: '服务器繁忙' }
+      });
+      await expect(provider.addTrackToPlaylist('55001', '4')).rejects.toMatchObject({ code: 'UNKNOWN_ERROR' });
+
+      // 无 msg 的空 502 不得误判为重复
+      ncmMocks.playlist_tracks.mockResolvedValueOnce({ status: 200, body: { code: 502 } });
+      await expect(provider.addTrackToPlaylist('55001', '5')).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+
+      // removeTrackFromPlaylist 也不得吞掉包装 502 网络错误
+      ncmMocks.playlist_tracks.mockResolvedValueOnce({ status: 200, body: { code: 502, msg: 'socket hang up' } });
+      await expect(provider.removeTrackFromPlaylist('55001', '6')).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+    });
+
+    it('Item 19: searchComposite returns raw nextOffset across all 4 non-blank search types', async () => {
+      const provider = new NeteaseProvider(createCredentialStore(''));
+      ncmMocks.cloudsearch
+        .mockResolvedValueOnce({ status: 200, body: { result: { songCount: 61, songs: [{ id: 1, name: 's1', ar: [{ name: 'a' }] }, { id: 2, name: 's2', ar: [{ name: 'a' }] }] } } })
+        .mockResolvedValueOnce({ status: 200, body: { result: { playlistCount: 10, playlists: [{ id: 1, name: 'p1', creator: {} }] } } })
+        .mockResolvedValueOnce({ status: 200, body: { result: { albumCount: 10, albums: [{ id: 1, name: 'al1', artist: { name: 'a' } }] } } })
+        .mockResolvedValueOnce({ status: 200, body: { result: { artistCount: 10, artists: [{ id: 1, name: 'ar1' }] } } });
+
+      expect((await provider.searchComposite('k', 'song', 2, 30)).nextOffset).toBe(32);
+      expect((await provider.searchComposite('k', 'playlist', 1, 10)).nextOffset).toBe(11);
+      expect((await provider.searchComposite('k', 'album', 1, 5)).nextOffset).toBe(6);
+      expect((await provider.searchComposite('k', 'artist', 1, 8)).nextOffset).toBe(9);
     });
   });
 });

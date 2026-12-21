@@ -1,7 +1,8 @@
+import { hasProviderCapability, PROVIDER_META } from '@shared/providers';
 import { memo, useState, type MouseEvent } from 'react';
 import { FolderPlus, Heart, Music2, Play, Plus } from 'lucide-react';
 import type { UnifiedTrack } from '@shared/types';
-import { useLibraryStore } from '@renderer/stores/library-store';
+import { canOpenDetail, useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 
 interface TrackRowProps {
@@ -48,10 +49,10 @@ export const TrackRow = memo(function TrackRow({
 }: TrackRowProps) {
   const [brokenCoverUrl, setBrokenCoverUrl] = useState<string | null>(null);
   const showCover = Boolean(track.coverUrl) && brokenCoverUrl !== track.coverUrl;
-  const isLocal = track.provider === 'local';
+  const meta = PROVIDER_META[track.provider];
   const albumName = track.album?.trim() ?? '';
-  const albumId = !isLocal ? track.albumId?.trim() ?? '' : '';
-  const canOpenAlbum = Boolean(albumName && albumId && albumId !== '0');
+  const albumId = track.albumId?.trim() ?? '';
+  const canOpenAlbum = albumName && canOpenDetail(track.provider, 'album', albumId);
   const isAlbumClickable = canOpenAlbum && selected === undefined;
 
   const handleAlbumClick = (e: MouseEvent<HTMLButtonElement>) => {
@@ -63,7 +64,7 @@ export const TrackRow = memo(function TrackRow({
       onOpenAlbum(track);
       return;
     }
-    void useLibraryStore.getState().openAlbum(albumId);
+    void useLibraryStore.getState().openAlbum(albumId, track.provider);
   };
 
   return (
@@ -187,17 +188,15 @@ export const TrackRow = memo(function TrackRow({
             {track.title}
           </span>
 
-          {isLocal && (
-            <span
+          <span
               className="text-[9.5px] px-1.5 py-[1px] rounded-[5px] font-medium shrink-0"
               style={{
-                background: 'var(--badge-local-bg)',
-                color: 'var(--badge-local-text)'
+                background: meta.badgeBg,
+                color: meta.badgeText
               }}
             >
-              本地
+              {meta.shortName}
             </span>
-          )}
 
           {track.isPreviewOnly && (
             <span
@@ -278,7 +277,7 @@ export const TrackRow = memo(function TrackRow({
 
       {/* 行内操作区：红心喜欢、收藏到歌单（仅在线曲目）、加入播放队列 */}
       <div className="flex items-center gap-0.5 shrink-0">
-        {!isLocal && onToggleLike && (
+        {hasProviderCapability(track.provider, 'library.toggleLike') && onToggleLike && (
           <button
             type="button"
             onClick={(e) => {
@@ -300,7 +299,7 @@ export const TrackRow = memo(function TrackRow({
           </button>
         )}
 
-        {!isLocal && onCollect && (
+        {hasProviderCapability(track.provider, 'library.addToPlaylist') && onCollect && (
           <button
             type="button"
             onClick={(e) => {

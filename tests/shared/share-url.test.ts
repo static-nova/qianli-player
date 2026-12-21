@@ -85,3 +85,11 @@ describe('detectShareTarget', () => {
     expect(detectShareTarget('https://music.163.com:8080/#/song?id=186016')).toBeNull();
   });
 });
+
+it('QQ 音乐分享地址限定主机、路径与实体 ID', () => {
+  expect(detectShareTarget('听 https://y.qq.com/n/ryqq/songDetail/00aBC01?from=share')).toMatchObject({provider:'qq',kind:'track',id:'00aBC01'});
+  expect(detectShareTarget('https://y.qq.com/n/ryqq/playlist/7788')).toMatchObject({provider:'qq',kind:'playlist',id:'7788'});
+  expect(detectShareTarget('https://i.y.qq.com/v8/playsong.html?songmid=ab01')).toMatchObject({provider:'qq',kind:'track',id:'ab01'});
+  expect(detectShareTarget('http://c6.y.qq.com/base/fcgi-bin/u?x=42')).toMatchObject({provider:'qq',kind:'shortlink',url:'https://c6.y.qq.com/base/fcgi-bin/u?x=42'});
+  for (const url of ['https://y.qq.com.evil.test/n/ryqq/playlist/42','https://y.qq.com/n/ryqq/playlist/42extra','https://u:p@c6.y.qq.com/u']) expect(detectShareTarget(url)).toBeNull();
+});

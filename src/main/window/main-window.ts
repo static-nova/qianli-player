@@ -1,7 +1,7 @@
 import { IPC_CHANNELS } from '@shared/ipc-channels';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BrowserWindow, dialog, nativeTheme, shell } from 'electron';
+import { BrowserWindow, app, dialog, nativeTheme, shell } from 'electron';
 import { sanitizeThemePreference, sanitizeWindowMaterial } from '@shared/settings';
 import type { ThemeMode, ThemePreference, WindowMaterial } from '@shared/types';
 import { sanitizeThemeMode } from '@main/storage/state-store';
@@ -49,12 +49,78 @@ function ensureMaterialForReveal(win: BrowserWindow): void {
   applyWindowMaterial(win, currentWindowMaterial, getCurrentEffectiveTheme(), { force: true });
 }
 
+export type AppWindowRole = 'main' | 'desktop-lyrics' | 'tray-menu';
+
 export interface AllowedNavigationOptions {
   rendererUrl?: string;
   rendererDir?: string;
+  isPackaged?: boolean;
+  windowRole?: AppWindowRole;
 }
 
-/** 校验导航或 IPC 来源帧 URL 是否属于本应用受信任的渲染器源。 */
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+/** 仅在未打包开发模式且 URL 为无凭据本机回环 HTTP 地址时信任开发服务器。 */
+export function resolveTrustedDevRendererUrl(options?: {
+  isPackaged?: boolean;
+  rendererUrl?: string;
+}): URL | null {
+  const packaged = options?.isPackaged ?? Boolean(app?.isPackaged);
+  if (packaged) return null;
+  const raw = options?.rendererUrl !== undefined ? options.rendererUrl : process.env.ELECTRON_RENDERER_URL;
+  if (!raw || typeof raw !== 'string') return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' || parsed.username || parsed.password) return null;
+  if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+  return parsed;
+}
+
+export type WindowEntryTarget =
+  | { mode: 'url'; url: string }
+  | { mode: 'file'; filePath: string; hash?: string };
+
+/** 统一主窗口、桌面歌词与托盘弹窗的入口解析规则，打包态强制使用应用内 index.html。 */
+export function resolveWindowEntryTarget(
+  role: AppWindowRole,
+  options?: { isPackaged?: boolean; rendererUrl?: string; indexHtmlPath?: string }
+): WindowEntryTarget {
+  const trustedDev = resolveTrustedDevRendererUrl({
+    isPackaged: options?.isPackaged,
+    rendererUrl: options?.rendererUrl
+  });
+  if (trustedDev) {
+    const rawBase = (options?.rendererUrl !== undefined ? options.rendererUrl : process.env.ELECTRON_RENDERER_URL) ?? trustedDev.origin;
+    const base = rawBase.replace(/#.*$/, '');
+    return {
+      mode: 'url',
+      url: role === 'main' ? base : `${base}#/${role}`
+    };
+  }
+  const filePath = options?.indexHtmlPath ?? path.join(__dirname, '../renderer/index.html');
+  return role === 'main'
+    ? { mode: 'file', filePath }
+    : { mode: 'file', filePath, hash: `/${role}` };
+}
+
+function isAllowedWindowHash(hash: string, role?: AppWindowRole): boolean {
+  if (role === 'main') return hash === '' || hash === '#' || hash === '#/';
+  if (role === 'desktop-lyrics') return hash === '#/desktop-lyrics';
+  if (role === 'tray-menu') return hash === '#/tray-menu';
+  return (
+    hash === '' ||
+    hash === '#' ||
+    hash === '#/' ||
+    hash === '#/desktop-lyrics' ||
+    hash === '#/tray-menu'
+  );
+}
+
+/** 校验导航或 IPC 来源帧 URL 是否属于本应用受信任的渲染器入口与对应窗口路由。 */
 export function isAllowedAppNavigation(
   targetUrl: string,
   options?: AllowedNavigationOptions
@@ -68,23 +134,29 @@ export function isAllowedAppNavigation(
     return false;
   }
 
-  const devRendererUrl = options?.rendererUrl ?? process.env.ELECTRON_RENDERER_URL;
-  if (devRendererUrl) {
-    try {
-      const allowedOrigin = new URL(devRendererUrl).origin;
-      return parsed.origin === allowedOrigin;
-    } catch {
-      return false;
-    }
+  if (!isAllowedWindowHash(parsed.hash, options?.windowRole)) return false;
+
+  const trustedDev = resolveTrustedDevRendererUrl({
+    isPackaged: options?.isPackaged,
+    rendererUrl: options?.rendererUrl
+  });
+  if (trustedDev) {
+    return (
+      parsed.origin === trustedDev.origin &&
+      (parsed.pathname === '/' || parsed.pathname === '/index.html')
+    );
   }
 
   if (parsed.protocol !== 'file:') return false;
 
   try {
     const rendererDir = path.resolve(options?.rendererDir ?? path.join(__dirname, '../renderer'));
+    const expectedIndex = path.resolve(rendererDir, 'index.html');
     const targetPath = path.resolve(fileURLToPath(parsed));
-    const rel = path.relative(rendererDir, targetPath);
-    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+    if (process.platform === 'win32') {
+      return targetPath.toLowerCase() === expectedIndex.toLowerCase();
+    }
+    return targetPath === expectedIndex;
   } catch {
     return false;
   }
@@ -221,6 +293,7 @@ export function createMainWindow(
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       additionalArguments: [
+        '--qianli-window=main',
         ...(opts.localCoverPort ? [`--qianli-cover-port=${opts.localCoverPort}`] : []),
         `--qianli-theme=${effectiveTheme}`,
         `--qianli-material=${safeMaterial}`
@@ -311,7 +384,7 @@ export function createMainWindow(
 
   // 拦截任意非应用源的顶层导航与重定向，防止拖拽文件/外部链接接管 preload 上下文
   win.webContents.on('will-navigate', (event, url) => {
-    if (!isAllowedAppNavigation(url)) {
+    if (!isAllowedAppNavigation(url, { windowRole: 'main' })) {
       event.preventDefault();
       const safeUrl = normalizeSafeExternalUrl(url);
       if (safeUrl) {
@@ -321,16 +394,17 @@ export function createMainWindow(
   });
 
   win.webContents.on('will-redirect', (event, url) => {
-    if (!isAllowedAppNavigation(url)) {
+    if (!isAllowedAppNavigation(url, { windowRole: 'main' })) {
       event.preventDefault();
     }
   });
 
   const loadRenderer = (): Promise<void> => {
-    if (process.env.ELECTRON_RENDERER_URL) {
-      return win.loadURL(process.env.ELECTRON_RENDERER_URL);
+    const target = resolveWindowEntryTarget('main');
+    if (target.mode === 'url') {
+      return win.loadURL(target.url);
     }
-    return win.loadFile(path.join(__dirname, '../renderer/index.html'));
+    return win.loadFile(target.filePath);
   };
 
   let failLoadNotified = false;

@@ -1,8 +1,9 @@
+import { PROVIDER_META } from '@shared/providers';
 import { useCallback, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Disc3, Loader2, UserRound } from 'lucide-react';
 import { PlayIcon, ShuffleIcon } from './PlaybackIcons';
 import type { UnifiedTrack } from '@shared/types';
-import { useLibraryStore } from '@renderer/stores/library-store';
+import { canOpenDetail, useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { openTrackContextMenu } from './TrackContextMenu';
@@ -32,11 +33,8 @@ export function AlbumView() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const activeAlbum = useLibraryStore((s) => s.activeAlbum);
   const loadingAlbum = useLibraryStore((s) => s.loadingAlbum);
-  const likedIds = useLibraryStore((s) => s.likedIds.netease);
   const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
   const openArtist = useLibraryStore((s) => s.openArtist);
-  const setSearchKeyword = useLibraryStore((s) => s.setSearchKeyword);
-  const executeSearch = useLibraryStore((s) => s.executeSearch);
 
   const currentTrackUid = usePlayerStore((s) =>
     s.currentIndex >= 0 ? s.queue[s.currentIndex]?.uid ?? null : null
@@ -44,13 +42,11 @@ export function AlbumView() {
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const playTrack = usePlayerStore((s) => s.playTrack);
   const addToQueue = usePlayerStore((s) => s.addToQueue);
-  const setActiveView = useUiStore((s) => s.setActiveView);
   const showToast = useUiStore((s) => s.showToast);
 
   const [brokenUid, setBrokenUid] = useState<string | null>(null);
   const [descExpanded, setDescExpanded] = useState(false);
 
-  const likedIdSet = useMemo(() => new Set(likedIds), [likedIds]);
   const tracks = activeAlbum?.tracks ?? [];
   const playableTracks = useMemo(() => tracks.filter((t) => t.playable), [tracks]);
 
@@ -116,17 +112,7 @@ export function AlbumView() {
   const showCover = Boolean(album.coverUrl) && brokenUid !== album.uid;
   const publishDate = formatPublishDate(album.publishTime);
 
-  const handleOpenArtist = () => {
-    if (album.artistId) {
-      void openArtist(album.artistId);
-      return;
-    }
-    if (album.artist) {
-      setSearchKeyword(album.artist);
-      setActiveView('search');
-      void executeSearch(album.artist, 'artist');
-    }
-  };
+  const canOpenArtist = canOpenDetail(album.provider, 'artist', album.artistId);
 
   const handlePlayAll = () => {
     const list = playableTracks.length > 0 ? playableTracks : tracks;
@@ -173,20 +159,20 @@ export function AlbumView() {
               {album.name}
             </h1>
 
-            {album.artist && (
+            {album.artist && (canOpenArtist ? (
               <button
                 type="button"
-                onClick={handleOpenArtist}
+                onClick={() => void openArtist(album.artistId!, album.provider)}
                 className="qianli-press mt-1 inline-flex items-center gap-1.5 text-[16px] font-medium hover:underline cursor-pointer"
                 style={{ color: 'var(--am-accent-text)' }}
               >
                 <UserRound className="w-4 h-4 shrink-0" />
                 <span>{album.artist}</span>
               </button>
-            )}
+            ) : <span>{album.artist}</span>)}
 
             <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[12px]" style={{ color: 'var(--text-muted)' }}>
-              <span>网易云专辑</span>
+              <span>{PROVIDER_META[album.provider].shortName}专辑</span>
               {publishDate && (
                 <>
                   <span>·</span>
@@ -252,7 +238,6 @@ export function AlbumView() {
               scrollContainerRef={scrollRef}
               currentTrackUid={currentTrackUid}
               isPlaying={isPlaying}
-              likedIdSet={likedIdSet}
               hideAlbumColumn
               onPlayTrack={handlePlayRow}
               onEnqueueTrack={handleEnqueueRow}

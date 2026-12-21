@@ -1,4 +1,4 @@
-export type OnlineProviderId = 'netease';
+export type OnlineProviderId = (typeof import('./providers').ONLINE_PROVIDERS)[number];
 export type ProviderId = OnlineProviderId | 'local';
 export type PlayMode = 'list' | 'shuffle' | 'repeat-one';
 export type ThemeMode = 'dark' | 'light';
@@ -160,6 +160,7 @@ export interface SystemSettingsPayload {
 export interface SystemSettingsResult {
   effectiveTheme: ThemeMode;
   launchAtLogin: boolean;
+  launchAtLoginError?: string;
 }
 export type AudioQuality =
   | 'standard'
@@ -220,14 +221,16 @@ export interface SearchPageResult {
   artists: UnifiedArtist[];
   total: number;
   hasMore: boolean;
+  /** 服务端原始记录的下一页偏移，包含重复项。 */
+  nextOffset?: number;
 }
 
 export interface SearchSuggestResult {
   keywords: string[];
-  songs: Array<{ id: string; name: string; artist: string }>;
-  artists: Array<{ id: string; name: string }>;
-  albums: Array<{ id: string; name: string; artist: string }>;
-  playlists: Array<{ id: string; name: string }>;
+  songs: Array<{ provider?: OnlineProviderId; id: string; name: string; artist: string }>;
+  artists: Array<{ provider?: OnlineProviderId; id: string; name: string }>;
+  albums: Array<{ provider?: OnlineProviderId; id: string; name: string; artist: string }>;
+  playlists: Array<{ provider?: OnlineProviderId; id: string; name: string }>;
 }
 
 export interface HotSearchItem {
@@ -321,8 +324,12 @@ export interface StreamResolution {
   previewEndMs?: number;
   bitrate?: number;
   quality?: AudioQuality;
+  fromCache?: boolean;
   expiresAt: number;
 }
+
+export type CredentialPersistenceState = 'persisted' | 'memory-only' | 'failed';
+export type CredentialPersistenceReason = 'vault-locked' | 'encryption-unavailable' | 'disk-error';
 
 export interface AuthStatus {
   accountId?: string;
@@ -333,9 +340,16 @@ export interface AuthStatus {
   nickname?: string;
   avatarUrl?: string;
   vipLabel?: string;
+  sessionRevision?: number;
+  superseded?: boolean;
+  persistence?: CredentialPersistenceState;
+  persistenceReason?: CredentialPersistenceReason;
+  pendingDiskClear?: boolean;
+  logoutMarkerWritten?: boolean;
 }
 
 export type ProviderErrorCode =
+  | 'UNSUPPORTED_CAPABILITY'
   | 'AUTH_REQUIRED'
   | 'AUTH_EXPIRED'
   | 'VIP_PREVIEW_ONLY'
@@ -343,6 +357,8 @@ export type ProviderErrorCode =
   | 'NETWORK_ERROR'
   | 'RATE_LIMITED'
   | 'INVALID_SHARE_URL'
+  | 'ALREADY_EXISTS'
+  | 'WRITE_UNCONFIRMED'
   | 'UNKNOWN_ERROR';
 
 export interface AppError {
@@ -363,7 +379,7 @@ export interface QrLoginSession {
 }
 
 export interface QrLoginPollResult {
-  status: 'expired' | 'waiting' | 'scanned' | 'confirmed';
+  status: 'expired' | 'waiting' | 'scanned' | 'confirmed' | 'cancelled';
   authStatus?: AuthStatus;
 }
 
@@ -385,4 +401,15 @@ export interface PersistedPlayerState {
   audioQuality?: AudioQuality;
   resumeTimeMs?: number;
   settings?: AppSettings;
+}
+
+export interface PersistedPlayerMetaState
+  extends Omit<PersistedPlayerState, 'queue' | 'shuffleOrder'> {
+  queueVersion: number;
+}
+
+export interface StateSaveMetaResult {
+  saved: boolean;
+  needsFullQueue?: boolean;
+  queueVersion?: number;
 }
