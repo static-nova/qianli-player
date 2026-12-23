@@ -1,4 +1,4 @@
-import type { AudioQuality, OnlineProviderId } from './types';
+import type { AudioQuality, OnlineProviderId, ProviderId } from './types';
 
 export interface AudioQualityOption {
   value: AudioQuality;
@@ -29,8 +29,15 @@ export function parseAudioQuality(raw: unknown): AudioQuality | undefined {
   return QUALITY_SET.has(normalized) ? (normalized as AudioQuality) : undefined;
 }
 
-export function getAudioQualityMeta(quality: AudioQuality): AudioQualityOption {
-  return AUDIO_QUALITY_OPTIONS.find((q) => q.value === quality) ?? AUDIO_QUALITY_OPTIONS[6];
+export function getAudioQualityMeta(quality: AudioQuality, provider?: ProviderId): AudioQualityOption {
+  const base = AUDIO_QUALITY_OPTIONS.find((q) => q.value === quality) ?? AUDIO_QUALITY_OPTIONS[6];
+  return provider === 'qq' ? getProviderQualityMeta(provider, quality) : base;
+}
+
+export function resolveQualityPreferences(raw: unknown, legacy?: unknown): Record<OnlineProviderId, AudioQuality> {
+  const fallback = parseAudioQuality(legacy) ?? 'exhigh';
+  const prefs = sanitizeProviderQualities(raw);
+  return { netease: prefs.netease ?? fallback, qq: prefs.qq ?? clampQualityForProvider('qq', fallback) };
 }
 
 const NETEASE_FALLBACK_ORDER: Record<AudioQuality, readonly AudioQuality[]> = {
@@ -62,7 +69,44 @@ export function getNeteaseQualityFallbackOrder(quality: AudioQuality): readonly 
   return NETEASE_FALLBACK_ORDER[quality] ?? NETEASE_FALLBACK_ORDER.exhigh;
 }
 
+export const QQ_QUALITY_OPTIONS: readonly AudioQualityOption[] = [
+  { value: 'hires', short: 'Hi-Res', label: 'Hi-Res 品质', desc: '高解析度无损音频', premium: true },
+  { value: 'lossless', short: 'SQ', label: 'SQ 无损', desc: 'FLAC · CD 级无损细节', premium: true },
+  { value: 'exhigh', short: 'HQ', label: 'HQ 高品质', desc: '320 kbps · 均衡清晰' },
+  { value: 'higher', short: '标准', label: '标准 MP3 (128k)', desc: '128 kbps · MP3' },
+  { value: 'standard', short: '流畅', label: '流畅 M4A (96k)', desc: '96 kbps · M4A' }
+];
+
 export const QQ_QUALITIES: readonly AudioQuality[] = ['hires', 'lossless', 'exhigh', 'higher', 'standard'];
+
+export function getProviderQualityOptions(provider: OnlineProviderId): readonly AudioQualityOption[] {
+  return provider === 'qq' ? QQ_QUALITY_OPTIONS : AUDIO_QUALITY_OPTIONS;
+}
+
+export function clampQualityForProvider(provider: OnlineProviderId, quality: AudioQuality): AudioQuality {
+  if (provider !== 'qq') return quality;
+  return QQ_QUALITIES.includes(quality) ? quality : 'hires';
+}
+
+export function getProviderQualityMeta(provider: OnlineProviderId, quality: AudioQuality): AudioQualityOption {
+  const options = getProviderQualityOptions(provider);
+  const effective = clampQualityForProvider(provider, quality);
+  return options.find((q) => q.value === effective) ?? options[0];
+}
+
+/** 清洗按平台保存的音质偏好（显式白名单校验，避免与 providers.ts 形成循环依赖）。 */
+export function sanitizeProviderQualities(raw: unknown): Partial<Record<OnlineProviderId, AudioQuality>> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Partial<Record<OnlineProviderId, AudioQuality>> = {};
+  for (const key of ['netease', 'qq'] as const) {
+    if (!Object.prototype.hasOwnProperty.call(raw, key)) continue;
+    const parsed = parseAudioQuality((raw as Record<string, unknown>)[key]);
+    if (parsed) {
+      result[key] = clampQualityForProvider(key, parsed);
+    }
+  }
+  return result;
+}
 
 export function getQualityFallbackOrder(provider: OnlineProviderId, quality: AudioQuality): readonly AudioQuality[] {
   if (provider === 'qq') return QQ_QUALITIES.slice(Math.max(0, QQ_QUALITIES.indexOf(quality)));

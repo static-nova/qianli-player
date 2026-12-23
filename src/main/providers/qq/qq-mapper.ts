@@ -48,9 +48,13 @@ function singers(item: QQData): UnifiedArtist[] {
   return rows(item.singer_list ?? item.singerList ?? item.singer).map(mapQQArtist).filter(a => a.name);
 }
 
-export function mapQQTrack(raw: unknown): UnifiedTrack {
+export function qqSongRecord(raw: unknown): QQData {
   const source = record(raw);
-  const item = record(source.songInfo ?? source.track ?? source);
+  return record(source.songInfo ?? source.Track ?? source.track ?? source);
+}
+
+export function mapQQTrack(raw: unknown): UnifiedTrack {
+  const item = qqSongRecord(raw);
   const id = entityId(item.mid ?? item.songmid);
   const artists = singers(item);
   const album = record(item.album);
@@ -74,11 +78,14 @@ export function mapQQTrack(raw: unknown): UnifiedTrack {
 export function mapQQPlaylist(raw: unknown, mine = false): UnifiedPlaylist {
   const p = record(raw);
   const id = entityId(p.tid ?? p.dissid ?? p.id, 'playlist');
+  const coverObj = record(p.cover);
   return {
     provider: 'qq', id, uid: 'qq:' + id,
     name: text(p.title ?? p.dirName ?? p.dissname ?? p.name) || '未命名歌单',
     description: text(p.desc ?? p.description),
-    coverUrl: httpsImage(p.picurl ?? p.logo ?? p.picUrl ?? p.imgurl ?? p.cover ?? p.albumPicUrl),
+    coverUrl: httpsImage(
+      p.picurl ?? p.logo ?? p.picUrl ?? p.imgurl ?? coverObj.big_url ?? coverObj.default_url ?? p.cover ?? p.albumPicUrl
+    ),
     trackCount: count(p.songnum ?? p.songNum ?? p.song_cnt ?? p.song_count),
     playCount: count(p.play_cnt ?? p.listennum ?? p.listenCnt),
     isLiked: mine && count(p.dirId ?? p.dirid) === 201, isMine: mine

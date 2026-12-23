@@ -13,6 +13,7 @@ export function useActiveQueue() {
   const activePlaylist = useLibraryStore((s) => s.activePlaylist);
   const searchFilter = useLibraryStore((s) => s.searchFilter);
   const activeView = useUiStore((s) => s.activeView);
+  const uiActiveProvider = useUiStore((s) => s.activeProvider);
   const statuses = useAuthStore((s) => s.statuses);
 
   const currentTrack = currentIndex >= 0 ? queue[currentIndex] ?? null : null;
@@ -20,6 +21,7 @@ export function useActiveQueue() {
   const activeProvider = useMemo(() => {
     const loggedInProviders = ONLINE_PROVIDERS.filter((p) => statuses[p].loggedIn);
     return resolveActiveQueueProvider({
+      activeProvider: uiActiveProvider,
       currentTrack,
       activePlaylistProvider: activePlaylist?.provider ?? null,
       activeView,
@@ -28,6 +30,7 @@ export function useActiveQueue() {
       queue
     });
   }, [
+    uiActiveProvider,
     currentTrack,
     activePlaylist?.provider,
     activeView,

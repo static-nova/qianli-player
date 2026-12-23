@@ -251,15 +251,16 @@ const ImmersiveProgressBar = memo(function ImmersiveProgressBar({
     >
       <div className="relative h-4 flex items-center">
         <div
-          className="am-capsule-track pointer-events-none relative w-full h-[5px] rounded-full overflow-hidden transition-all duration-200"
+          className="am-capsule-track pointer-events-none relative w-full h-[5px] rounded-full overflow-hidden transition-transform duration-200"
           style={{
             background: isDark ? 'rgba(255,255,255,0.20)' : 'rgba(15,23,42,0.14)'
           }}
         >
           <div
-            className={`h-full rounded-full ${draggingMs === null ? 'transition-[width] duration-150 ease-linear' : ''}`}
+            className={`h-full rounded-full ${draggingMs === null ? 'transition-transform duration-150 ease-linear' : ''}`}
             style={{
-              width: `${progressPct}%`,
+              transformOrigin: 'left center',
+              transform: `scaleX(${progressPct / 100})`,
               background: 'var(--text-primary)'
             }}
           />
@@ -836,7 +837,7 @@ const ImmersiveLyricsStage = memo(function ImmersiveLyricsStage({
                         className={`am-lyric-text ${sizeClasses.trans} mt-2 font-semibold tracking-[-0.012em] leading-[1.32] text-pretty`}
                         style={{
                           color: inkSub,
-                          opacity: isActive ? 0.90 : 0.74
+                          opacity: isActive ? 0.88 : 0.74
                         }}
                       >
                         {line.translation}
@@ -1066,25 +1067,27 @@ const ImmersiveQueuePane = memo(function ImmersiveQueuePane({
                     </div>
 
                     {/* 时长与移除按钮 */}
-                    <span
-                      className="text-[11px] tabular-nums shrink-0 group-hover:hidden"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      {formatTime(track.durationMs)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        removeFromQueue(track.uid);
-                      }}
-                      title="从列表移除"
-                      aria-label={`从列表移除 ${track.title}`}
-                      className="qianli-press-icon qianli-ripple w-7 h-7 rounded-lg hidden group-hover:flex items-center justify-center acrylic-hover shrink-0 cursor-pointer"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="glaze-hover-swap shrink-0">
+                      <span
+                        className="text-[11px] tabular-nums shrink-0"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {formatTime(track.durationMs)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removeFromQueue(track.uid);
+                        }}
+                        title="从列表移除"
+                        aria-label={`从列表移除 ${track.title}`}
+                        className="qianli-press-icon qianli-ripple w-7 h-7 rounded-lg flex items-center justify-center acrylic-hover shrink-0 cursor-pointer"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 );
               })}
@@ -1097,12 +1100,13 @@ const ImmersiveQueuePane = memo(function ImmersiveQueuePane({
 });
 
 interface ImmersiveLyricToolbarProps {
+  visible: boolean;
   isDark: boolean;
 }
 
 /** 独立订阅翻译开关的右下角紧凑工具条 */
 const ImmersiveLyricToolbar = memo(function ImmersiveLyricToolbar({
-  isDark
+  isDark, visible
 }: ImmersiveLyricToolbarProps) {
   const settings = useUiStore((s) => s.settings);
   const updateSettings = useUiStore((s) => s.updateSettings);
@@ -1115,7 +1119,7 @@ const ImmersiveLyricToolbar = memo(function ImmersiveLyricToolbar({
   const pillActiveBg = isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(15, 23, 42, 0.10)';
 
   return (
-    <div className="fixed bottom-5 right-6 z-20 flex items-center gap-1.5 max-w-[calc(100vw-340px)] flex-wrap justify-end">
+    <div data-visible={visible} inert={!visible} className="glaze-lyric-tools fixed bottom-5 right-6 z-20 flex items-center gap-1.5 max-w-[calc(100vw-340px)] flex-wrap justify-end">
       <button
         type="button"
         onClick={() =>
@@ -1353,9 +1357,9 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
       {/* 主体：大窗/小窗统一的高饱满左右双栏比例 */}
       <div className="flex-1 min-h-0 w-full max-w-[1640px] mx-auto px-[clamp(32px,5.5vw,104px)] pb-5 xl:pb-8 pt-1 flex items-center gap-[clamp(44px,6vw,116px)] relative z-10">
         {/* 左侧：封面与播控 */}
-        <div className="w-[clamp(260px,min(33vw,44vh),470px)] shrink-0 flex flex-col">
-          {/* 专辑封面：播放 1.0 / 暂停 0.90 苹果式弹性缩放 */}
-          <div className="relative w-full">
+        <div className="glaze-stage-cover w-[clamp(260px,min(33vw,44vh),470px)] shrink-0 flex flex-col">
+          {/* 专辑封面：播放 1.0 / 暂停 0.88 苹果式弹性缩放 */}
+          <div className="am-cover-spring relative w-full" style={{ transform: isPlaying ? 'scale(1)' : 'scale(0.88)' }}>
             <div
               className="pointer-events-none absolute inset-4 rounded-[34px] blur-3xl transition-opacity duration-700"
               style={{
@@ -1364,20 +1368,24 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
               }}
             />
             <div
-              className="am-cover-spring relative w-full aspect-square rounded-[22px] overflow-hidden flex items-center justify-center"
+              className="pointer-events-none absolute inset-0 rounded-[22px] transition-opacity duration-500"
+              style={{
+                opacity: isPlaying ? 1 : 0,
+                boxShadow: isDark
+                  ? `0 30px 70px rgba(0, 0, 0, 0.56), 0 12px 36px ${ambientColors[0]}33, inset 0 1px 0 rgba(255, 255, 255, 0.22)`
+                  : `0 26px 56px rgba(15, 23, 42, 0.18), 0 10px 28px ${ambientColors[0]}26`
+              }}
+            />
+            <div
+              className="relative w-full aspect-square rounded-[22px] overflow-hidden flex items-center justify-center"
               style={{
                 background: 'var(--surface-2)',
                 border: isDark
                   ? '1px solid rgba(255, 255, 255, 0.16)'
                   : '1px solid rgba(255, 255, 255, 0.92)',
-                transform: isPlaying ? 'scale(1)' : 'scale(0.88)',
-                boxShadow: isPlaying
-                  ? isDark
-                    ? `0 30px 70px rgba(0, 0, 0, 0.56), 0 12px 36px ${ambientColors[0]}33, inset 0 1px 0 rgba(255, 255, 255, 0.22)`
-                    : `0 26px 56px rgba(15, 23, 42, 0.18), 0 10px 28px ${ambientColors[0]}26`
-                  : isDark
-                    ? '0 14px 32px rgba(0, 0, 0, 0.34)'
-                    : '0 12px 26px rgba(15, 23, 42, 0.10)'
+                boxShadow: isDark
+                  ? '0 14px 32px rgba(0, 0, 0, 0.34)'
+                  : '0 12px 26px rgba(15, 23, 42, 0.10)'
               }}
             >
               {showCover ? (
@@ -1473,16 +1481,19 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
               onClick={cyclePlayMode}
               title={playModeTitle}
               aria-label={playModeTitle}
-              className="qianli-press-icon qianli-ripple w-9 h-9 rounded-full flex items-center justify-center acrylic-hover cursor-pointer"
+              className="qianli-press-icon qianli-ripple relative w-9 h-9 rounded-full flex items-center justify-center acrylic-hover cursor-pointer"
               style={{ color: 'var(--text-secondary)' }}
             >
-              {playMode === 'shuffle' ? (
-                <Shuffle className="w-4 h-4" />
-              ) : playMode === 'repeat-one' ? (
-                <Repeat1 className="w-4 h-4" />
-              ) : (
-                <Repeat className="w-4 h-4" />
-              )}
+              <span key={playMode} className="glaze-mode-enter">
+                {playMode === 'shuffle' ? (
+                  <Shuffle className="w-4 h-4" />
+                ) : playMode === 'repeat-one' ? (
+                  <Repeat1 className="w-4 h-4" />
+                ) : (
+                  <Repeat className="w-4 h-4" />
+                )}
+              </span>
+              <span className="glaze-active-dot absolute bottom-0.5 w-1 h-1 rounded-full bg-[var(--am-accent)]" data-active={playMode !== 'list'} />
             </button>
 
             <button
@@ -1510,10 +1521,11 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
             >
               {isLoadingStream ? (
                 <Loader2 className="w-5 h-5 xl:w-6 xl:h-6 animate-spin" />
-              ) : isPlaying ? (
-                <Pause className="w-5 h-5 xl:w-6 xl:h-6 fill-current" />
               ) : (
-                <Play className="w-5 h-5 xl:w-6 xl:h-6 fill-current ml-0.5" />
+                <span className="glaze-play-icons" aria-hidden="true">
+                  <span data-visible={isPlaying}><Pause className="w-5 h-5 xl:w-6 xl:h-6 fill-current" /></span>
+                  <span data-visible={!isPlaying}><Play className="w-5 h-5 xl:w-6 xl:h-6 fill-current ml-0.5" /></span>
+                </span>
               )}
             </button>
 
@@ -1534,7 +1546,7 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
               title={lyricsQueueOpen ? '返回歌词' : '展开播放列表'}
               aria-label={lyricsQueueOpen ? '返回歌词' : '展开播放列表'}
               aria-pressed={lyricsQueueOpen}
-              className="qianli-press-icon qianli-ripple w-9 h-9 rounded-full flex items-center justify-center acrylic-hover cursor-pointer"
+              className="qianli-press-icon qianli-ripple relative w-9 h-9 rounded-full flex items-center justify-center acrylic-hover cursor-pointer"
               style={{
                 background: lyricsQueueOpen ? 'var(--pill-active-bg)' : 'transparent',
                 color: lyricsQueueOpen ? 'var(--pill-active-text)' : 'var(--text-secondary)'
@@ -1559,7 +1571,7 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
         </div>
 
         {/* 右侧：双态舞台（波浪级联歌词 ↔ 按需挂载的播放列表） */}
-        <div className="flex-1 min-w-0 h-full relative overflow-hidden">
+        <div className="glaze-stage-lines flex-1 min-w-0 h-full relative overflow-hidden">
           <ImmersiveLyricsStage
             trackUid={currentTrack.uid}
             isDark={isDark}
@@ -1582,7 +1594,7 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
       </div>
 
       {/* 右下角紧凑歌词工具条：翻译开关 */}
-      {!lyricsQueueOpen && <ImmersiveLyricToolbar isDark={isDark} />}
+      <ImmersiveLyricToolbar isDark={isDark} visible={!lyricsQueueOpen} />
     </>
   );
 });

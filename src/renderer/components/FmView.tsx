@@ -1,3 +1,5 @@
+import { CrossfadeImage } from './CrossfadeImage';
+import { prefersReducedMotion } from '@renderer/utils/view-transition';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Disc3,
@@ -10,20 +12,36 @@ import {
   SkipForward,
   ThumbsDown
 } from 'lucide-react';
+import { getProviderDescriptor, hasProviderCapability } from '@shared/providers';
 import { useAuthStore } from '@renderer/stores/auth-store';
-import { beginListPlayback, useLibraryStore } from '@renderer/stores/library-store';
+import { beginListPlayback, canOpenDetail, useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { openTrackContextMenu } from './TrackContextMenu';
 
-export function FmView() {
-  const neteaseStatus = useAuthStore((s) => s.statuses.netease);
-  const neteaseHealthy = neteaseStatus.loggedIn && !neteaseStatus.expired;
+const EMPTY_IDS: string[] = [];
 
-  const fmTracks = useLibraryStore((s) => s.fmTracks);
-  const accountEpoch = useLibraryStore((s) => s.providerEpochs.netease);
-  const loadingFm = useLibraryStore((s) => s.loadingFm);
-  const likedIds = useLibraryStore((s) => s.likedIds.netease);
+export function FmView() {
+  const activeProvider = useUiStore((s) => s.activeProvider);
+  const providerMeta = getProviderDescriptor(activeProvider);
+  const isQq = activeProvider === 'qq';
+  const featureName = isQq ? '私人雷达' : '私人 FM';
+  const providerStatus = useAuthStore((s) => s.statuses[activeProvider]);
+  const providerHealthy = providerStatus.loggedIn && !providerStatus.expired;
+  const requiresLogin = activeProvider === 'netease' && !providerHealthy;
+
+  const fmTracks = useLibraryStore((s) =>
+    s.fmTracksByProvider[activeProvider].length > 0
+      ? s.fmTracksByProvider[activeProvider]
+      : s.fmProvider === activeProvider
+        ? s.fmTracks
+        : s.fmTracksByProvider[activeProvider]
+  );
+  const accountEpoch = useLibraryStore((s) => s.providerEpochs[activeProvider]);
+  const loadingFm = useLibraryStore(
+    (s) => s.loadingFmByProvider[activeProvider] || (s.fmProvider === activeProvider && s.loadingFm)
+  );
+  const likedIds = useLibraryStore((s) => s.likedIds[activeProvider]) ?? EMPTY_IDS;
   const fetchPersonalFm = useLibraryStore((s) => s.fetchPersonalFm);
   const trashFmTrack = useLibraryStore((s) => s.trashFmTrack);
   const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
@@ -33,6 +51,7 @@ export function FmView() {
   const queue = usePlayerStore((s) => s.queue);
   const currentIndex = usePlayerStore((s) => s.currentIndex);
   const isFmQueue = usePlayerStore((s) => s.isFmQueue);
+  const fmQueueProvider = usePlayerStore((s) => s.fmQueueProvider);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const playTrack = usePlayerStore((s) => s.playTrack);
   const togglePlay = usePlayerStore((s) => s.togglePlay);
@@ -41,14 +60,24 @@ export function FmView() {
   const setLyricsOpen = useUiStore((s) => s.setLyricsOpen);
 
   const [brokenCoverUid, setBrokenCoverUid] = useState<string | null>(null);
+  const coverRef = useRef<HTMLButtonElement>(null);
   const lastPrefetchLenRef = useRef<number>(-1);
 
   useEffect(() => {
     const library = useLibraryStore.getState();
-    if (neteaseHealthy && library.fmTracks.length === 0 && !library.loadingFm) {
-      void fetchPersonalFm(false);
+    const list =
+      library.fmTracksByProvider[activeProvider].length > 0
+        ? library.fmTracksByProvider[activeProvider]
+        : library.fmProvider === activeProvider
+          ? library.fmTracks
+          : [];
+    const busy =
+      library.loadingFmByProvider[activeProvider] ||
+      (library.fmProvider === activeProvider && library.loadingFm);
+    if (!requiresLogin && list.length === 0 && !busy) {
+      void fetchPersonalFm(false, activeProvider);
     }
-  }, [neteaseHealthy, accountEpoch, fetchPersonalFm]);
+  }, [activeProvider, requiresLogin, accountEpoch, fetchPersonalFm]);
 
   const currentTrack = currentIndex >= 0 ? (queue[currentIndex] ?? null) : null;
   const activeFmIndex = useMemo(() => {
@@ -57,28 +86,30 @@ export function FmView() {
     return idx >= 0 ? idx : 0;
   }, [currentTrack, fmTracks]);
 
+  const matchesActiveFmQueue = isFmQueue && (fmQueueProvider ?? 'netease') === activeProvider;
   const displayTrack = fmTracks[activeFmIndex] ?? null;
   const isCurrentFmPlaying = Boolean(
-    displayTrack && isFmQueue && currentTrack?.uid === displayTrack.uid && isPlaying
+    displayTrack && matchesActiveFmQueue && currentTrack?.uid === displayTrack.uid && isPlaying
   );
   const isCurrentFmSelected = Boolean(
-    displayTrack && isFmQueue && currentTrack?.uid === displayTrack.uid
+    displayTrack && matchesActiveFmQueue && currentTrack?.uid === displayTrack.uid
   );
-  const isLiked = Boolean(displayTrack && likedIds.includes(displayTrack.id));
+  const canLike = Boolean(displayTrack && hasProviderCapability(displayTrack.provider, 'library.toggleLike'));
+  const isLiked = Boolean(canLike && displayTrack && likedIds.includes(displayTrack.id));
 
-  // 当 FM 列表剩余 <= 2 首时自动静默续拉
+  // 当列表剩余 <= 2 首时自动静默续拉
   useEffect(() => {
-    if (!neteaseHealthy || loadingFm || fmTracks.length === 0) return;
+    if (requiresLogin || loadingFm || fmTracks.length === 0) return;
     const remaining = fmTracks.length - activeFmIndex - 1;
     if (remaining <= 2 && lastPrefetchLenRef.current !== fmTracks.length) {
       lastPrefetchLenRef.current = fmTracks.length;
-      void fetchPersonalFm(true);
+      void fetchPersonalFm(true, activeProvider);
     } else if (remaining > 2) {
       lastPrefetchLenRef.current = -1;
     }
-  }, [neteaseHealthy, loadingFm, fmTracks.length, activeFmIndex, fetchPersonalFm]);
+  }, [activeProvider, requiresLogin, loadingFm, fmTracks.length, activeFmIndex, fetchPersonalFm]);
 
-  if (!neteaseHealthy) {
+  if (requiresLogin) {
     return (
       <div className="h-full overflow-y-auto thin-scroll flex flex-col items-center justify-center px-8 pb-8 text-center animate-fade-soft">
         <div
@@ -120,9 +151,10 @@ export function FmView() {
   const handleNextFm = async () => {
     const current = beginListPlayback();
     if (fmTracks.length === 0) {
-      await fetchPersonalFm(false);
+      await fetchPersonalFm(false, activeProvider);
       if (!current()) return;
-      const refreshed = useLibraryStore.getState().fmTracks;
+      const lib = useLibraryStore.getState();
+      const refreshed = lib.fmTracksByProvider[activeProvider] ?? [];
       if (refreshed[0]) {
         void playTrack(refreshed[0], refreshed, { isFmQueue: true });
       }
@@ -133,9 +165,10 @@ export function FmView() {
       void playTrack(nextTrack, fmTracks, { isFmQueue: true });
     } else {
       const prevLen = fmTracks.length;
-      await fetchPersonalFm(true);
+      await fetchPersonalFm(true, activeProvider);
       if (!current()) return;
-      const latestFm = useLibraryStore.getState().fmTracks;
+      const lib = useLibraryStore.getState();
+      const latestFm = lib.fmTracksByProvider[activeProvider] ?? [];
       const fetchedNext = latestFm[prevLen] ?? latestFm[activeFmIndex + 1] ?? latestFm[0];
       if (fetchedNext) {
         void playTrack(fetchedNext, latestFm, { isFmQueue: true });
@@ -145,13 +178,26 @@ export function FmView() {
 
   const handleTrashFm = () => {
     if (!displayTrack) return;
-    void trashFmTrack(displayTrack.id);
+    if (!prefersReducedMotion()) {
+      coverRef.current?.animate?.([
+        { transform: 'translateX(0)', opacity: 1 },
+        { transform: 'translateX(-14px) rotate(-2deg)', opacity: 0.4, offset: 0.45 },
+        { transform: 'translateX(0)', opacity: 1 }
+      ], { duration: 300, easing: 'ease-out' });
+    }
+    void trashFmTrack(displayTrack.id, activeProvider);
   };
 
   const upcomingTracks = fmTracks.slice(activeFmIndex + 1, activeFmIndex + 3);
   const showCover = Boolean(displayTrack?.coverUrl) && brokenCoverUid !== displayTrack?.uid;
+  const displayArtistId = displayTrack?.artistIds?.[0]?.trim() ?? '';
+  const canOpenDisplayArtist = Boolean(
+    displayTrack && canOpenDetail(displayTrack.provider, 'artist', displayArtistId)
+  );
   const displayAlbumId = displayTrack?.albumId?.trim() ?? '';
-  const canOpenDisplayAlbum = Boolean(displayAlbumId && displayAlbumId !== '0');
+  const canOpenDisplayAlbum = Boolean(
+    displayTrack && canOpenDetail(displayTrack.provider, 'album', displayAlbumId)
+  );
 
   return (
     <div className="h-full overflow-y-auto thin-scroll px-6 xl:px-10 pt-4 pb-7">
@@ -169,31 +215,50 @@ export function FmView() {
               </span>
               <span style={{ color: 'var(--text-muted)' }}>·</span>
               <span style={{ color: 'var(--text-muted)' }}>
-                根据你的网易云听歌偏好实时调音
+                {isQq
+                  ? providerHealthy
+                    ? `根据你的${providerMeta.name}口味持续推荐`
+                    : `${providerMeta.name}匿名雷达 · 登录可获取个性化推荐`
+                  : `根据你的${providerMeta.name}听歌偏好实时调音`}
               </span>
             </div>
             <h1
               className="am-display-title text-[26px] xl:text-[30px] font-bold leading-tight"
               style={{ color: 'var(--text-primary)' }}
             >
-              私人 FM
+              {featureName}
             </h1>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void fetchPersonalFm(false)}
-            disabled={loadingFm}
-            className="qianli-press qianli-ripple h-8 px-3 rounded-[9px] text-[12px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-50 cursor-pointer"
-            style={{
-              background: 'var(--surface-1)',
-              border: '1px solid var(--divider)',
-              color: 'var(--text-secondary)'
-            }}
-          >
-            {loadingFm ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-            <span>换一批</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {isQq && !providerHealthy && (
+              <button
+                type="button"
+                onClick={() => openAuthModal('qq')}
+                className="qianli-press qianli-ripple h-8 px-3 rounded-[9px] text-[12px] font-medium cursor-pointer"
+                style={{
+                  background: 'var(--am-accent-soft)',
+                  color: 'var(--am-accent-text)'
+                }}
+              >
+                登录 QQ 音乐
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void fetchPersonalFm(false, activeProvider)}
+              disabled={loadingFm}
+              className="qianli-press qianli-ripple h-8 px-3 rounded-[9px] text-[12px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-50 cursor-pointer"
+              style={{
+                background: 'var(--surface-1)',
+                border: '1px solid var(--divider)',
+                color: 'var(--text-secondary)'
+              }}
+            >
+              {loadingFm ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+              <span>换一批</span>
+            </button>
+          </div>
         </div>
 
         {/* 主漫游卡片 */}
@@ -220,11 +285,11 @@ export function FmView() {
             }}
           >
             <p className="text-[14px] font-medium" style={{ color: 'var(--text-primary)' }}>
-              暂未获取到私人 FM 曲目
+              暂未获取到{featureName}曲目
             </p>
             <button
               type="button"
-              onClick={() => void fetchPersonalFm(false)}
+              onClick={() => void fetchPersonalFm(false, activeProvider)}
               className="qianli-press qianli-ripple h-9 px-4 rounded-xl text-[12.5px] font-medium cursor-pointer"
               style={{
                 background: 'var(--accent-btn-bg)',
@@ -260,17 +325,19 @@ export function FmView() {
                 setLyricsOpen(true);
               }}
               title="点击展开沉浸歌词"
+              ref={coverRef}
               className="qianli-press am-artwork-hero relative w-[188px] h-[188px] xl:w-[220px] xl:h-[220px] rounded-[12px] overflow-hidden shrink-0 flex items-center justify-center cursor-pointer group"
               style={{
                 background: 'var(--surface-2)'
               }}
             >
               {showCover ? (
-                <img
+                <CrossfadeImage
+                  durationMs={400}
                   src={displayTrack.coverUrl}
                   alt={displayTrack.title}
                   onError={() => setBrokenCoverUid(displayTrack.uid)}
-                  className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
+                  className="relative w-full h-full transition-transform duration-500 group-hover:scale-[1.03]"
                 />
               ) : (
                 <Disc3 className="w-16 h-16 opacity-35" style={{ color: 'var(--text-secondary)' }} />
@@ -283,43 +350,45 @@ export function FmView() {
                 {isCurrentFmPlaying ? '正在漫游播放' : '准备就绪 · 点击播放'}
               </div>
 
-              <h2
-                className="text-[22px] xl:text-[26px] font-bold tracking-tight truncate"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                {displayTrack.title}
-              </h2>
-
-              <div
-                className="mt-1.5 flex flex-wrap items-center justify-center sm:justify-start gap-x-2 gap-y-1 text-[13.5px]"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                <button
-                  type="button"
-                  disabled={!displayTrack.artistIds?.[0]}
-                  onClick={() => {
-                    if (displayTrack.artistIds?.[0]) void openArtist(displayTrack.artistIds[0]);
-                  }}
-                  className={displayTrack.artistIds?.[0] ? 'hover:underline cursor-pointer' : ''}
+              <div key={displayTrack.uid} className="am-track-meta-enter">
+                <h2
+                  className="text-[22px] xl:text-[26px] font-bold tracking-tight truncate"
+                  style={{ color: 'var(--text-primary)' }}
                 >
-                  {displayTrack.artists.join(' / ') || '未知歌手'}
-                </button>
-                {displayTrack.album && (
-                  <>
-                    <span style={{ color: 'var(--text-muted)' }}>·</span>
-                    <button
-                      type="button"
-                      disabled={!canOpenDisplayAlbum}
-                      onClick={() => {
-                        if (canOpenDisplayAlbum) void openAlbum(displayAlbumId);
-                      }}
-                      title={canOpenDisplayAlbum ? `打开专辑 · ${displayTrack.album}` : displayTrack.album}
-                      className={canOpenDisplayAlbum ? 'hover:underline cursor-pointer truncate max-w-[260px]' : 'truncate max-w-[260px]'}
-                    >
-                      {displayTrack.album}
-                    </button>
-                  </>
-                )}
+                  {displayTrack.title}
+                </h2>
+
+                <div
+                  className="mt-1.5 flex flex-wrap items-center justify-center sm:justify-start gap-x-2 gap-y-1 text-[13.5px]"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  <button
+                    type="button"
+                    disabled={!canOpenDisplayArtist}
+                    onClick={() => {
+                      if (displayTrack && canOpenDisplayArtist) void openArtist(displayArtistId, displayTrack.provider);
+                    }}
+                    className={canOpenDisplayArtist ? 'hover:underline cursor-pointer' : ''}
+                  >
+                    {displayTrack.artists.join(' / ') || '未知歌手'}
+                  </button>
+                  {displayTrack.album && (
+                    <>
+                      <span style={{ color: 'var(--text-muted)' }}>·</span>
+                      <button
+                        type="button"
+                        disabled={!canOpenDisplayAlbum}
+                        onClick={() => {
+                          if (displayTrack && canOpenDisplayAlbum) void openAlbum(displayAlbumId, displayTrack.provider);
+                        }}
+                        title={canOpenDisplayAlbum ? `打开专辑 · ${displayTrack.album}` : displayTrack.album}
+                        className={canOpenDisplayAlbum ? 'hover:underline cursor-pointer truncate max-w-[260px]' : 'truncate max-w-[260px]'}
+                      >
+                        {displayTrack.album}
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
 
               {/* 控制按钮组 */}
@@ -343,26 +412,28 @@ export function FmView() {
                   )}
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => void toggleLikeTrack(displayTrack)}
-                  title={isLiked ? '取消喜欢' : '喜欢'}
-                  aria-label={isLiked ? '取消喜欢' : '喜欢'}
-                  aria-pressed={isLiked}
-                  className="qianli-press-icon qianli-ripple w-10 h-10 rounded-[10px] flex items-center justify-center acrylic-hover cursor-pointer"
-                  style={{
-                    background: isLiked ? 'var(--heart-red-soft)' : 'var(--surface-2)',
-                    border: isLiked ? '1px solid var(--heart-red-border)' : '1px solid var(--divider)',
-                    color: isLiked ? 'var(--heart-red)' : 'var(--text-primary)'
-                  }}
-                >
-                  <Heart className={`w-4 h-4 ${isLiked ? 'fill-current qianli-heart-pop' : ''}`} />
-                </button>
+                {canLike && (
+                  <button
+                    type="button"
+                    onClick={() => void toggleLikeTrack(displayTrack)}
+                    title={isLiked ? '取消喜欢' : '喜欢'}
+                    aria-label={isLiked ? '取消喜欢' : '喜欢'}
+                    aria-pressed={isLiked}
+                    className="qianli-press-icon qianli-ripple w-10 h-10 rounded-[10px] flex items-center justify-center acrylic-hover cursor-pointer"
+                    style={{
+                      background: isLiked ? 'var(--heart-red-soft)' : 'var(--surface-2)',
+                      border: isLiked ? '1px solid var(--heart-red-border)' : '1px solid var(--divider)',
+                      color: isLiked ? 'var(--heart-red)' : 'var(--text-primary)'
+                    }}
+                  >
+                    <Heart className={`w-4 h-4 ${isLiked ? 'fill-current qianli-heart-pop' : ''}`} />
+                  </button>
+                )}
 
                 <button
                   type="button"
                   onClick={handleTrashFm}
-                  title="不喜欢，跳过并移入垃圾桶"
+                  title={isQq ? '不喜欢，换一首（本次会话不再推送）' : '不喜欢，跳过并移入垃圾桶'}
                   aria-label="不喜欢并跳过"
                   className="qianli-press-icon qianli-ripple w-10 h-10 rounded-[10px] flex items-center justify-center acrylic-hover cursor-pointer"
                   style={{

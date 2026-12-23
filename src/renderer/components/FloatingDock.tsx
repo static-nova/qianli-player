@@ -37,7 +37,7 @@ const DockTopProgressBar = memo(function DockTopProgressBar({
   const seek = usePlayerStore((s) => s.seek);
 
   const [draggingMs, setDraggingMs] = useState<number | null>(null);
-  const [hoverInfo, setHoverInfo] = useState<{ pct: number; ms: number } | null>(null);
+  const [hoverInfo, setHoverInfo] = useState<{ pct: number; ms: number; visible: boolean } | null>(null);
   const isPointerDraggingRef = useRef(false);
   const latestDragMsRef = useRef<number | null>(null);
 
@@ -71,6 +71,7 @@ const DockTopProgressBar = memo(function DockTopProgressBar({
       : hoverInfo
         ? Math.min(97, Math.max(3, hoverInfo.pct))
         : null;
+  const tipVisible = canSeek && (draggingMs !== null || Boolean(hoverInfo?.visible));
   const tooltipTimeMs = draggingMs !== null ? draggingMs : hoverInfo?.ms ?? null;
 
   return (
@@ -83,31 +84,32 @@ const DockTopProgressBar = memo(function DockTopProgressBar({
         const rect = e.currentTarget.getBoundingClientRect();
         if (rect.width <= 0) return;
         const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-        setHoverInfo({ pct: ratio * 100, ms: Math.round(ratio * effectiveDuration) });
+        setHoverInfo({ visible: true, pct: ratio * 100, ms: Math.round(ratio * effectiveDuration) });
       }}
       onPointerLeave={() => {
-        setHoverInfo(null);
+        setHoverInfo((previous) => previous && { ...previous, visible: false });
       }}
     >
-      {canSeek && tooltipPct !== null && tooltipTimeMs !== null && (
-        <div
-          className="pointer-events-none absolute bottom-full mb-1.5 -translate-x-1/2 px-2 py-0.5 rounded-md text-[10.5px] font-medium tabular-nums backdrop-blur-xl shadow-md"
-          style={{
-            left: `${tooltipPct}%`,
-            background: 'var(--modal-bg)',
-            color: 'var(--text-primary)',
-            border: '1px solid var(--dock-border)'
-          }}
-        >
-          {formatTime(tooltipTimeMs)}
-        </div>
-      )}
+      <div
+        aria-hidden={!tipVisible}
+        data-visible={tipVisible}
+        className="pointer-events-none glaze-seek-tip absolute bottom-full mb-1.5 -translate-x-1/2 px-2 py-0.5 rounded-md text-[10.5px] font-medium tabular-nums backdrop-blur-xl shadow-md"
+        style={{
+          left: `${tooltipPct ?? progressPct}%`,
+          background: 'var(--modal-bg)',
+          color: 'var(--text-primary)',
+          border: '1px solid var(--dock-border)'
+        }}
+      >
+        {formatTime(tooltipTimeMs ?? displayTimeMs)}
+      </div>
 
-      <div className="dock-top-track pointer-events-none relative w-full h-[2.5px] rounded-full transition-all duration-200">
+      <div className="dock-top-track pointer-events-none relative w-full h-[2.5px] rounded-full transition-transform duration-200">
         <div
-          className={`h-full rounded-full relative ${draggingMs === null ? 'transition-[width] duration-150 ease-linear' : ''}`}
+          className={`h-full rounded-full relative ${draggingMs === null ? 'transition-transform duration-150 ease-linear' : ''}`}
           style={{
-            width: `${hasTrack ? progressPct : 0}%`,
+            transformOrigin: 'left center',
+            transform: `scaleX(${hasTrack ? progressPct / 100 : 0})`,
             background: isDark
               ? `linear-gradient(90deg, rgba(255,255,255,0.72), rgba(255,255,255,0.96))`
               : `linear-gradient(90deg, rgba(28,28,30,0.68), rgba(28,28,30,0.92))`,
@@ -117,19 +119,19 @@ const DockTopProgressBar = memo(function DockTopProgressBar({
                 : 'none'
               : 'none'
           }}
-        >
-          {canSeek && (
-            <span
-              className="dock-top-thumb transition-all duration-150 absolute right-0 top-1/2 w-2.5 h-2.5 rounded-full"
-              style={{
-                background: isDark ? '#ffffff' : '#1c1c1e',
-                boxShadow: isDark
-                  ? '0 1px 6px rgba(0,0,0,0.45)'
-                  : '0 1px 4px rgba(0,0,0,0.24)'
-              }}
-            />
-          )}
-        </div>
+        />
+        {canSeek && (
+          <span
+            className="dock-top-thumb transition-[opacity,transform] duration-150 absolute top-1/2 w-2.5 h-2.5 rounded-full"
+            style={{
+              left: `${progressPct}%`,
+              background: isDark ? '#ffffff' : '#1c1c1e',
+              boxShadow: isDark
+                ? '0 1px 6px rgba(0,0,0,0.45)'
+                : '0 1px 4px rgba(0,0,0,0.24)'
+            }}
+          />
+        )}
       </div>
 
       <input
@@ -395,6 +397,7 @@ export function FloatingDock() {
 
   return (
     <div
+      style={{ viewTransitionName: 'glaze-chrome-dock' }}
       data-lyrics-open={lyricsOpen && Boolean(currentTrack) ? 'true' : 'false'}
       onClick={handleDockClick}
       title={currentTrack ? '点击底栏展开沉浸歌词' : undefined}
@@ -597,10 +600,11 @@ export function FloatingDock() {
             >
               {isLoadingStream ? (
                 <Loader2 className="w-[17px] h-[17px] animate-spin" />
-              ) : isPlaying ? (
-                <PauseIcon />
               ) : (
-                <PlayIcon />
+                <span className="glaze-play-icons" aria-hidden="true">
+                  <span data-visible={isPlaying}><PauseIcon /></span>
+                  <span data-visible={!isPlaying}><PlayIcon /></span>
+                </span>
               )}
             </button>
 
@@ -646,19 +650,19 @@ export function FloatingDock() {
                 color: isSpecialPlayMode ? 'var(--am-accent-text)' : 'var(--text-secondary)'
               }}
             >
-              {playMode === 'shuffle' ? (
-                <DockShuffleIcon />
-              ) : playMode === 'repeat-one' ? (
-                <DockRepeatIcon single />
-              ) : (
-                <DockRepeatIcon />
-              )}
-              {isSpecialPlayMode && (
-                <span
-                  className="w-[3.5px] h-[3.5px] rounded-full absolute bottom-[2.5px]"
-                  style={{ background: 'var(--am-accent)' }}
-                />
-              )}
+              <span key={playMode} className="glaze-mode-enter">
+                {playMode === 'shuffle' ? (
+                  <DockShuffleIcon />
+                ) : playMode === 'repeat-one' ? (
+                  <DockRepeatIcon single />
+                ) : (
+                  <DockRepeatIcon />
+                )}
+              </span>
+              <span data-active={isSpecialPlayMode}
+                className="glaze-active-dot w-[3.5px] h-[3.5px] rounded-full absolute bottom-[2.5px]"
+                style={{ background: 'var(--am-accent)' }}
+              />
             </button>
 
             <button
@@ -673,15 +677,13 @@ export function FloatingDock() {
               }}
             >
               <DockLyricsBubbleIcon active={desktopLyricsEnabled} />
-              {desktopLyricsEnabled && (
-                <span
-                  className="w-[3.5px] h-[3.5px] rounded-full absolute bottom-[2.5px]"
-                  style={{
-                    background: desktopLyricsLocked ? 'var(--status-warning)' : 'var(--am-accent)'
-                  }}
-                  aria-hidden="true"
-                />
-              )}
+              <span data-active={desktopLyricsEnabled}
+                className="glaze-active-dot w-[3.5px] h-[3.5px] rounded-full absolute bottom-[2.5px]"
+                style={{
+                  background: desktopLyricsLocked ? 'var(--status-warning)' : 'var(--am-accent)'
+                }}
+                aria-hidden="true"
+              />
             </button>
 
             <AudioEffectsPopover isDark={isDark} />

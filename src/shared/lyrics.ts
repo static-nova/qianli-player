@@ -348,6 +348,57 @@ const GAP_MIN_DURATION_MS = 10_000;
 const GAP_LEAD_IN_MS = 4500;
 const GAP_TAIL_OUT_MS = 1200;
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+/** 仅用于播放展示。保留原生逐字时间，普通歌词按可见字素分配句内进度。 */
+export function preparePlaybackLyrics(lines: LyricLine[], durationMs: number): LyricLine[] {
+  if (!lines.length) return lines;
+  const plain = lines.every(line => line.timeMs === 0 && !line.words?.length && !line.endMs);
+  const step = durationMs > 0 ? durationMs / lines.length : GAP_LEAD_IN_MS;
+  const timed = plain
+    ? lines.map((line, i) => ({ ...line, timeMs: Math.round(i * step) }))
+    : lines;
+
+  let next = 0;
+  return timed.map((line, i) => {
+    if (line.words?.some(word => word.durationMs > 0) || !line.text.trim()) return line;
+    const { timeMs, text } = line;
+    next = Math.max(next, i + 1);
+    while (next < timed.length && timed[next].timeMs === timeMs) next++;
+    const limit = timed[next]?.timeMs ?? (durationMs > timeMs ? durationMs : timeMs + GAP_LEAD_IN_MS);
+    // 长间奏和尾奏不应把最后几个字拖到音乐结束。
+    const endMs = line.endMs && line.endMs > timeMs
+      ? Math.min(line.endMs, limit)
+      : limit - timeMs >= GAP_MIN_DURATION_MS ? timeMs + GAP_LEAD_IN_MS : limit;
+    // 拉丁字母按词扫色，避免分割连字。空格跟随前一个词，不单独占用时间。
+    const parts: { text: string; weight: number }[] = [];
+    let total = 0;
+    for (const { segment } of graphemes.segment(text)) {
+      const prev = parts.at(-1);
+      if (prev && /^\s+$/.test(segment)) {
+        prev.text += segment;
+        continue;
+      }
+      if (prev && /[a-zA-Z'’]$/.test(prev.text) && /^[a-zA-Z'’]$/.test(segment)) {
+        prev.text += segment;
+        prev.weight++;
+      } else {
+        parts.push({ text: segment, weight: 1 });
+      }
+      total++;
+    }
+    let consumed = 0;
+    let cursor = timeMs;
+    const words = parts.map(({ text, weight }) => {
+      const startMs = cursor;
+      consumed += weight;
+      cursor = timeMs + Math.round((endMs - timeMs) * consumed / total);
+      return { text, startMs, durationMs: cursor - startMs };
+    });
+    return { ...line, endMs, words };
+  });
+}
+
 /**
  * 判断当前是否处于前奏或长间奏阶段，用于渲染 Apple Music 风格三点呼吸律动。
  */

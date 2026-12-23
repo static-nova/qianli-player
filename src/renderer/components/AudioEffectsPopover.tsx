@@ -1,3 +1,4 @@
+import { SlidingPill } from './SlidingIndicator';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Gauge, RotateCcw, SlidersHorizontal, Speaker, Timer, Volume2 } from 'lucide-react';
 import {
@@ -169,7 +170,9 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
   const buttonTitle =
     summaryParts.length > 0 ? `音效与工具（${summaryParts.join(' · ')}）` : '音效与工具';
 
+  const [manualBand, setManualBand] = useState<number | null>(null);
   const handleSelectPreset = (presetId: EqPresetId) => {
+    setManualBand(null);
     const bands = getEqPresetBands(presetId);
     updateSettings({
       eqPreset: presetId,
@@ -179,6 +182,7 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
   };
 
   const handleBandChange = (index: number, nextDb: number) => {
+    setManualBand(index);
     const nextBands = [...settings.eqBands];
     nextBands[index] = nextDb;
     updateSettings({
@@ -189,6 +193,7 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
   };
 
   const handleResetEq = () => {
+    setManualBand(null);
     updateSettings({
       eqPreset: 'flat',
       eqBands: getEqPresetBands('flat')
@@ -210,13 +215,12 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
         }}
       >
         <DockEqIcon />
-        {hasActiveEffects && (
-          <span
-            className="w-[3.5px] h-[3.5px] rounded-full absolute bottom-[2.5px]"
-            style={{ background: 'var(--am-accent)' }}
-            aria-hidden="true"
-          />
-        )}
+        <span
+          data-active={hasActiveEffects}
+          className="glaze-active-dot w-[3.5px] h-[3.5px] rounded-full absolute bottom-[2.5px]"
+          style={{ background: 'var(--am-accent)' }}
+          aria-hidden="true"
+        />
       </button>
 
       {popoverRendered && (
@@ -299,12 +303,13 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
 
               {/* 6 档预设胶囊 */}
               <div
-                className="grid grid-cols-6 gap-0.5 p-[3px] rounded-[9px] mb-3"
+                className="relative isolate grid grid-cols-6 gap-0.5 p-[3px] rounded-[9px] mb-3"
                 style={{
                   background: 'var(--surface-1)',
                   border: '1px solid var(--divider)'
                 }}
               >
+                <SlidingPill />
                 {EQ_PRESETS.map((preset) => {
                   const active = settings.eqPreset === preset.id;
                   return (
@@ -360,6 +365,7 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
                           <div
                             className="absolute inset-x-0 rounded-full"
                             style={{
+                              transition: manualBand === idx ? 'none' : 'bottom 260ms var(--spring-gentle), height 260ms var(--spring-gentle)',
                               bottom: `${barBottom}%`,
                               height: `${barHeight}%`,
                               background: settings.eqEnabled
@@ -370,6 +376,7 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
                           <span
                             className="absolute left-1/2 -translate-x-1/2 translate-y-1/2 w-2.5 h-2.5 rounded-full shadow-sm"
                             style={{
+                              transition: manualBand === idx ? 'none' : 'bottom 260ms var(--spring-gentle)',
                               bottom: `${pct}%`,
                               background: settings.eqEnabled ? 'var(--text-primary)' : 'var(--text-secondary)'
                             }}
@@ -378,6 +385,7 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
 
                         <input
                           type="range"
+                          onPointerDown={() => setManualBand(idx)}
                           min={EQ_MIN_DB}
                           max={EQ_MAX_DB}
                           step={0.5}
@@ -414,12 +422,13 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
                 </span>
               </div>
               <div
-                className="grid grid-cols-6 gap-0.5 p-[3px] rounded-[9px]"
+                className="relative isolate grid grid-cols-6 gap-0.5 p-[3px] rounded-[9px]"
                 style={{
                   background: 'var(--surface-1)',
                   border: '1px solid var(--divider)'
                 }}
               >
+                <SlidingPill />
                 {PLAYBACK_RATE_OPTIONS.map((rate) => {
                   const active = Math.abs(settings.playbackRate - rate) < 0.001;
                   return (
@@ -461,12 +470,13 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
                 </span>
               </div>
               <div
-                className="grid grid-cols-5 gap-0.5 p-[3px] rounded-[9px]"
+                className="relative isolate grid grid-cols-5 gap-0.5 p-[3px] rounded-[9px]"
                 style={{
                   background: 'var(--surface-1)',
                   border: '1px solid var(--divider)'
                 }}
               >
+                <SlidingPill />
                 {SLEEP_TIMER_OPTIONS.map((opt) => {
                   const active =
                     opt.minutes === null
@@ -486,7 +496,8 @@ export function AudioEffectsPopover({ isDark }: { isDark: boolean }) {
                   );
                 })}
               </div>
-              <div className="flex gap-2 text-xs">
+              <div className="relative isolate flex gap-2 text-xs">
+                <SlidingPill />
                 {(['track', 'queue'] as const).map((mode) => {
                   const disabled = currentIndex < 0 || (mode === 'queue' && isFmQueue);
                   const disabledReason =

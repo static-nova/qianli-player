@@ -21,6 +21,7 @@ import { useAuthStore } from '@renderer/stores/auth-store';
 import { canOpenDetail, useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
+import { usePresence } from '@renderer/utils/use-presence';
 import { copyTextToClipboard } from '@renderer/utils/clipboard';
 
 export interface TrackContextMenuPayload {
@@ -74,7 +75,12 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
   const closeStoreMenu = useTrackContextMenuStore((s) => s.closeMenu);
 
   const isControlled = payload !== undefined;
-  const activeMenu = isControlled ? payload : storeMenu;
+  const currentMenu = isControlled ? payload : storeMenu;
+  const lastMenu = useRef(currentMenu);
+  const presence = usePresence(Boolean(currentMenu), 140);
+  useLayoutEffect(() => {
+    if (currentMenu || !presence.rendered) lastMenu.current = currentMenu;
+  }, [currentMenu, presence.rendered]);
   const handleClose = isControlled ? (onClose ?? (() => {})) : closeStoreMenu;
 
   const authStatuses = useAuthStore((s) => s.statuses);
@@ -101,36 +107,38 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
   const [submenuFlipUp, setSubmenuFlipUp] = useState(false);
   const [brokenCovers, setBrokenCovers] = useState<Record<string, boolean>>({});
 
+  const submenu = usePresence(Boolean(currentMenu && submenuOpen), 130);
+
   useEffect(() => {
     setSubmenuOpen(false);
-  }, [activeMenu]);
+  }, [currentMenu]);
 
   // 动态防溢出窗口边缘定位
   useLayoutEffect(() => {
-    if (!activeMenu) return;
+    if (!currentMenu) return;
     const el = menuRef.current;
-    const width = el?.offsetWidth || (activeMenu.mode === 'collect' ? 236 : 212);
-    const height = el?.offsetHeight || (activeMenu.mode === 'collect' ? 240 : 340);
+    const width = el?.offsetWidth || (currentMenu.mode === 'collect' ? 236 : 212);
+    const height = el?.offsetHeight || (currentMenu.mode === 'collect' ? 240 : 340);
     const vw = window.innerWidth;
     const vh = window.innerHeight;
 
     const clampedLeft = Math.max(
       VIEWPORT_PADDING,
-      Math.min(activeMenu.x, vw - width - VIEWPORT_PADDING)
+      Math.min(currentMenu.x, vw - width - VIEWPORT_PADDING)
     );
     const clampedTop = Math.max(
       VIEWPORT_PADDING,
-      Math.min(activeMenu.y, vh - height - VIEWPORT_PADDING)
+      Math.min(currentMenu.y, vh - height - VIEWPORT_PADDING)
     );
 
     setPosition({ left: clampedLeft, top: clampedTop });
     setSubmenuFlipLeft(clampedLeft + width + SUBMENU_WIDTH + 14 > vw);
     setSubmenuFlipUp(clampedTop + height / 2 > vh / 2);
-  }, [activeMenu]);
+  }, [currentMenu, presence.rendered]);
 
   // 点击外部、滚动、窗口失焦/缩放或 Escape 时自动关闭
   useEffect(() => {
-    if (!activeMenu) return;
+    if (!currentMenu) return;
 
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
@@ -171,9 +179,15 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
         submenuCloseTimerRef.current = null;
       }
     };
-  }, [activeMenu, handleClose]);
+  }, [currentMenu, handleClose]);
 
-  if (!activeMenu) return null;
+  const activeMenu = currentMenu ?? lastMenu.current;
+  if (!presence.rendered || !activeMenu) return null;
+  const origin = {
+    '--menu-ox': `${activeMenu.x - position.left}px`,
+    '--menu-oy': `${activeMenu.y - position.top}px`
+  };
+
 
   const { track } = activeMenu;
   const isLocal = track.provider === 'local';
@@ -349,12 +363,14 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
     return (
       <div
         ref={menuRef}
+        inert={!currentMenu}
+        data-state={presence.stateAttr}
         role="menu"
         aria-label={`收藏 ${track.title} 到歌单`}
         onContextMenu={(e) => e.preventDefault()}
-        className="fixed z-[60] w-[236px] rounded-[13px] overflow-hidden am-glass-vibrancy animate-fade-soft"
+        className="fixed z-[60] w-[236px] rounded-[13px] overflow-hidden am-glass-vibrancy glaze-menu-panel"
         style={{
-          left: position.left,
+          ...origin, left: position.left,
           top: position.top,
           background: 'var(--modal-bg)',
           border: '1px solid var(--dock-border)',
@@ -387,12 +403,14 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
   return (
     <div
       ref={menuRef}
+      inert={!currentMenu}
+      data-state={presence.stateAttr}
       role="menu"
       aria-label={`${track.title} 操作菜单`}
       onContextMenu={(e) => e.preventDefault()}
-      className="fixed z-[60] w-[214px] rounded-[13px] p-1.5 am-glass-vibrancy animate-fade-soft"
+      className="fixed z-[60] w-[214px] rounded-[13px] p-1.5 am-glass-vibrancy glaze-menu-panel"
       style={{
-        left: position.left,
+        ...origin, left: position.left,
         top: position.top,
         background: 'var(--modal-bg)',
         border: '1px solid var(--dock-border)',
@@ -491,16 +509,20 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
                     <ChevronRight className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
                   </button>
 
-                  {submenuOpen && (
+                  {submenu.rendered && (
                     <div
                       role="menu"
                       aria-label="选择目标歌单"
+                      inert={!submenuOpen || !currentMenu}
+                      data-state={submenu.stateAttr}
+                      data-side={submenuFlipLeft ? 'left' : 'right'}
                       onMouseEnter={openSubmenu}
                       onMouseLeave={scheduleCloseSubmenu}
-                      className={`absolute w-[228px] rounded-[13px] overflow-hidden am-glass-vibrancy animate-fade-soft ${
+                      className={`absolute w-[228px] rounded-[13px] overflow-hidden am-glass-vibrancy glaze-menu-panel ${
                         submenuFlipUp ? 'bottom-0' : 'top-0'
                       } ${submenuFlipLeft ? 'right-full mr-1.5' : 'left-full ml-1.5'}`}
                       style={{
+                        transformOrigin: `${submenuFlipLeft ? 'right' : 'left'} ${submenuFlipUp ? 'bottom' : 'top'}`,
                         background: 'var(--modal-bg)',
                         border: '1px solid var(--dock-border)',
                         boxShadow: 'var(--shadow-dock), inset 0 1px 0 var(--dock-specular)'

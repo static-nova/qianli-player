@@ -1,3 +1,4 @@
+import { createResilientFetch } from './system/resilient-fetch';
 import createScanWorker from './local/scan-worker?nodeWorker';
 import path from 'node:path';
 import { app, BrowserWindow, globalShortcut, nativeTheme, session, type Tray } from 'electron';
@@ -261,12 +262,13 @@ if (!gotLock) {
         path.join(app.getPath('userData'), 'audio-cache'),
         initialSettings.audioCacheMaxMb * 1024 * 1024
       );
-      audioProxy = new AudioProxyServer({ diskCache: audioCache });
+      const fetchImpl = createResilientFetch();
+      audioProxy = new AudioProxyServer({ diskCache: audioCache, fetchImpl });
       await audioProxy.start();
       configureSessionSecurity(audioProxy.getPort());
 
-      const netease = new NeteaseProvider(credentialStore);
-      const qq = new QQProvider(credentialStore);
+      const netease = new NeteaseProvider(credentialStore, { fetchImpl });
+      const qq = new QQProvider(credentialStore, fetchImpl);
       const registry = new ProviderRegistry([netease, qq]);
       const localLibrary = new LocalLibrary(
         app.getPath('userData'), undefined, createScanWorker, 'http://127.0.0.1:' + audioProxy.getPort() + '/cover/'

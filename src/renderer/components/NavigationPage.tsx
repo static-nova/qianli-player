@@ -1,5 +1,13 @@
-import { useLayoutEffect, useRef, type ReactNode } from 'react';
-import type { NavigationEntry } from '@renderer/stores/ui-store';
+import { createContext, useContext, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { useUiStore, type NavigationEntry } from '@renderer/stores/ui-store';
+
+// Keep outgoing views bound to their own history entry until React commits the next page.
+const DisplayedEntry = createContext<NavigationEntry | null>(null);
+
+export function useDisplayedEntry(): NavigationEntry {
+  const displayed = useContext(DisplayedEntry);
+  return useUiStore((s) => displayed ?? s.navHistory[s.navIndex]);
+}
 
 export function NavigationPage({ entry, children }: { entry: NavigationEntry; children: ReactNode }) {
   const host = useRef<HTMLDivElement>(null);
@@ -35,7 +43,7 @@ export function NavigationPage({ entry, children }: { entry: NavigationEntry; ch
         entry.scrollTop = el.scrollTop;
       }
     }}>
-      {children}
+      <DisplayedEntry value={entry}>{children}</DisplayedEntry>
     </div>
   );
 }

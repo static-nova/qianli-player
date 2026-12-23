@@ -385,10 +385,10 @@ export function DesktopLyricsApp() {
       {/* 非锁定态悬停磨砂底衬与四角缩放视觉提示；不使用 -webkit-app-region: drag 以保留 Windows 原生 :hover */}
       {!locked && (
         <div
-          className={`desktop-lyrics-hover-bg pointer-events-none absolute inset-0.5 rounded-xl transition-opacity duration-150 ${
+          className={`desktop-lyrics-hover-bg pointer-events-none absolute inset-0.5 rounded-xl transition-[opacity,translate] duration-150 ${
             isInteracting
               ? 'opacity-100'
-              : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+              : 'opacity-0 -translate-y-[3px] group-hover:translate-y-0 group-focus-within:translate-y-0 group-hover:opacity-100 group-focus-within:opacity-100'
           }`}
           style={{
             background: isDark ? 'rgba(14, 18, 28, 0.56)' : 'rgba(248, 250, 254, 0.70)',
@@ -460,10 +460,10 @@ export function DesktopLyricsApp() {
       {!locked && (
         <div
           data-no-drag="true"
-          className={`absolute top-1.5 right-2 z-40 flex items-center gap-0.5 px-1 py-0.5 rounded-full transition-opacity duration-150 ${
+          className={`absolute top-1.5 right-2 z-40 flex items-center gap-0.5 px-1 py-0.5 rounded-full transition-[opacity,translate] duration-150 ${
             isInteracting
               ? 'opacity-100'
-              : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+              : 'opacity-0 -translate-y-[3px] group-hover:translate-y-0 group-focus-within:translate-y-0 group-hover:opacity-100 group-focus-within:opacity-100'
           }`}
           style={{
             background: isDark ? 'rgba(24, 29, 44, 0.82)' : 'rgba(255, 255, 255, 0.88)',
@@ -558,7 +558,8 @@ export function DesktopLyricsApp() {
         style={{ opacity }}
       >
         <div
-          className="desktop-lyrics-primary-text w-full font-bold leading-snug tracking-tight truncate"
+          key={primaryText}
+          className="glaze-desktop-line-enter desktop-lyrics-primary-text w-full font-bold leading-snug tracking-tight truncate"
           style={{ fontSize: `${fontSize}px` }}
         >
           {hasWords && words ? (
@@ -576,7 +577,8 @@ export function DesktopLyricsApp() {
 
         {secondaryText && (
           <div
-            className="desktop-lyrics-secondary-text w-full font-medium leading-snug truncate mt-0.5"
+            key={`secondary-${secondaryText}`}
+            className="glaze-desktop-line-enter desktop-lyrics-secondary-text w-full font-medium leading-snug truncate mt-0.5"
             style={{ fontSize: `${secondaryFontSize}px` }}
           >
             {secondaryText}

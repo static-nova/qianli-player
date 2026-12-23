@@ -1,7 +1,8 @@
 import { ONLINE_PROVIDERS, hasProviderCapability, isOnlineProviderId } from '@shared/providers';
 import { NavigationPage } from '@renderer/components/NavigationPage';
 import { closeOverlay, installNavigation } from '@renderer/utils/navigation';
-import { useCallback, useEffect, useState } from 'react';
+import { prefersReducedMotion, SafeViewTransition as ViewTransition } from '@renderer/utils/view-transition';
+import { addTransitionType, startTransition, useCallback, useEffect, useState } from 'react';
 import { DISPLAY_TEXT_LIMITS, truncateDisplayText } from '@shared/display-text';
 import { findActiveLyricIndex } from '@shared/lyrics';
 import type { DesktopLyricsPayload } from '@shared/types';
@@ -36,14 +37,36 @@ import { useUiStore } from '@renderer/stores/ui-store';
 import { installClickFeedback } from '@renderer/utils/click-feedback';
 import { resolveAppShortcutAction } from '@renderer/utils/keyboard-shortcuts';
 
+const navigationClasses = {
+  default: 'none',
+  'nav-lateral': 'glaze-nav-lateral',
+  'nav-forward': 'glaze-nav-forward',
+  'nav-back': 'glaze-nav-back'
+};
+
 export function App() {
   useEffect(installNavigation, []);
-  const theme = useUiStore((s) => s.theme);
-  const windowMaterial = useUiStore((s) => s.settings.windowMaterial);
   const ambientGlow = useUiStore((s) => s.settings.ambientGlow);
   const desktopLyricsEnabled = useUiStore((s) => s.settings.desktopLyricsEnabled);
-  const entry = useUiStore((s) => s.navHistory[s.navIndex]);
-  const activeView = useUiStore((s) => s.activeView);
+  const currentEntry = useUiStore((s) => s.navHistory[s.navIndex]);
+  const provider = useUiStore((s) => s.activeProvider);
+  const navSeq = useUiStore((s) => s.navSeq);
+  const direction = useUiStore((s) => s.navTransitionType);
+  const [displayedRoute, setDisplayedRoute] = useState({ entry: currentEntry, provider, navSeq });
+  useEffect(() => {
+    if (displayedRoute.entry === currentEntry && displayedRoute.provider === provider && displayedRoute.navSeq === navSeq) return;
+    const next = { entry: currentEntry, provider, navSeq };
+    if (prefersReducedMotion() || typeof document.startViewTransition !== 'function') {
+      setDisplayedRoute(next);
+      return;
+    }
+    startTransition(() => {
+      addTransitionType(displayedRoute.navSeq === navSeq ? 'nav-lateral' : direction);
+      setDisplayedRoute(next);
+    });
+  }, [currentEntry, provider, navSeq, direction, displayedRoute]);
+  const { entry, provider: activeProvider } = displayedRoute;
+  const activeView = entry.view;
   const lyricsOpen = useUiStore((s) => s.lyricsOpen);
   const ambientColors = useUiStore((s) => s.ambientColors);
   const windowFocused = useUiStore((s) => s.windowFocused);
@@ -65,12 +88,6 @@ export function App() {
     setSearchFocusSeq((n) => n + 1);
   }, [setActiveView]);
 
-  // 同步 HTML 根节点主题与窗口材质属性
-  useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-    document.documentElement.setAttribute('data-material', windowMaterial);
-  }, [theme, windowMaterial]);
-
   // 全局委托式非阻塞点击高光反馈
   useEffect(() => {
     return installClickFeedback(document);
@@ -88,8 +105,22 @@ export function App() {
         if (!active) return;
 
         const { statuses } = useAuthStore.getState();
-        const { fetchPlaylists, fetchLikedIds, fetchHomeDiscover } = useLibraryStore.getState();
-        void fetchHomeDiscover(true);
+        const uiState = useUiStore.getState();
+        let initialProvider = uiState.activeProvider;
+        if (
+          !uiState.hasExplicitActiveProvider &&
+          statuses.qq.loggedIn &&
+          !statuses.netease.loggedIn
+        ) {
+          initialProvider = 'qq';
+          uiState.setActiveProvider('qq', false);
+        }
+        usePlayerStore.getState().syncActiveProviderQuality(initialProvider);
+        const library = useLibraryStore.getState();
+        library.syncActiveProvider(initialProvider);
+        const { fetchPlaylists, fetchLikedIds, fetchHomeDiscover, fetchToplists } = library;
+        void fetchHomeDiscover(true, initialProvider);
+        void fetchToplists(false, initialProvider);
         for (const provider of ONLINE_PROVIDERS) {
           if (!statuses[provider]?.loggedIn || statuses[provider].expired) continue;
           if (hasProviderCapability(provider, 'library.userPlaylists')) void fetchPlaylists(provider);
@@ -119,7 +150,7 @@ export function App() {
             if (hasProviderCapability(provider, 'library.userPlaylists')) void fetchPlaylists(provider);
             if (hasProviderCapability(provider, 'library.likedList')) void fetchLikedIds(provider);
           }
-          void fetchHomeDiscover(true);
+          void fetchHomeDiscover(true, useUiStore.getState().activeProvider);
         } catch {
           // 忽略弱网恢复重试异常
         }
@@ -192,7 +223,7 @@ export function App() {
         auth.updateStatus(status);
       }
       if (hasProviderCapability(status.provider, 'discover.home')) {
-        void library.fetchHomeDiscover(true);
+        void library.fetchHomeDiscover(true, status.provider);
       }
     });
 
@@ -557,31 +588,39 @@ export function App() {
           <ExpiredAuthBanner />
 
           <main className="flex-1 min-h-0 overflow-hidden relative">
-            <NavigationPage key={JSON.stringify([activeView, entry.key, entry.submitted?.keyword])} entry={entry}>
-              {activeView === 'home' ? (
-                <HomeView />
-              ) : activeView === 'daily' ? (
-                <DailyView />
-              ) : activeView === 'fm' ? (
-                <FmView />
-              ) : activeView === 'toplist' ? (
-                <ToplistView />
-              ) : activeView === 'cloud' ? (
-                <CloudView />
-              ) : activeView === 'recent' ? (
-                <RecentView />
-              ) : activeView === 'local' ? (
-                <LocalMusicView />
-              ) : activeView === 'artist' ? (
-                <ArtistView />
-              ) : activeView === 'album' ? (
-                <AlbumView />
-              ) : activeView === 'search' ? (
-                <SearchView focusSeq={searchFocusSeq} />
-              ) : (
-                <PlaylistView />
-              )}
-            </NavigationPage>
+            <ViewTransition default="none" enter={navigationClasses} exit={navigationClasses}
+              key={
+                ['home', 'daily', 'fm', 'toplist', 'recent'].includes(activeView)
+                  ? JSON.stringify([activeView, activeProvider, entry.key, entry.submitted?.keyword])
+                  : JSON.stringify([activeView, entry.key, entry.submitted?.keyword])
+              }
+            >
+              <NavigationPage entry={entry}>
+                {activeView === 'home' ? (
+                  <HomeView />
+                ) : activeView === 'daily' ? (
+                  <DailyView />
+                ) : activeView === 'fm' ? (
+                  <FmView />
+                ) : activeView === 'toplist' ? (
+                  <ToplistView />
+                ) : activeView === 'cloud' ? (
+                  <CloudView />
+                ) : activeView === 'recent' ? (
+                  <RecentView />
+                ) : activeView === 'local' ? (
+                  <LocalMusicView />
+                ) : activeView === 'artist' ? (
+                  <ArtistView />
+                ) : activeView === 'album' ? (
+                  <AlbumView />
+                ) : activeView === 'search' ? (
+                  <SearchView focusSeq={searchFocusSeq} />
+                ) : (
+                  <PlaylistView />
+                )}
+              </NavigationPage>
+            </ViewTransition>
           </main>
 
           {/* 悬浮播控栏随右侧内容区居中 */}

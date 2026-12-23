@@ -20,6 +20,10 @@ function toSafeEntityId(value: unknown): string {
 export function mapNeteaseTrack(raw: Record<string, any> | null | undefined): UnifiedTrack {
   const item = raw && typeof raw === 'object' ? raw : {};
   const id = item.id != null ? String(item.id) : '';
+  const pc = item.pc && typeof item.pc === 'object' ? item.pc : null;
+  const cloudTitle = typeof pc?.sn === 'string' ? pc.sn.trim() : '';
+  const cloudArtist = typeof pc?.ar === 'string' ? pc.ar.trim() : '';
+  const cloudAlbum = typeof pc?.alb === 'string' ? pc.alb.trim() : '';
   const artistsRaw = Array.isArray(item.ar) ? item.ar : Array.isArray(item.artists) ? item.artists : [];
   const albumRaw = (
     item.al && typeof item.al === 'object'
@@ -52,13 +56,14 @@ export function mapNeteaseTrack(raw: Record<string, any> | null | undefined): Un
   return {
     uid: `netease:${id}`,
     id,
+    ...(pc && id ? { cloudSongId: id } : {}),
     provider: 'netease',
-    title: typeof item.name === 'string' && item.name.trim() ? item.name : String(item.name ?? '未知歌曲'),
-    artists: artistsRaw
+    title: cloudTitle || String(item.name ?? '未知歌曲'),
+    artists: cloudArtist ? [cloudArtist] : artistsRaw
       .map((a: Record<string, any> | null | undefined) => (a && typeof a === 'object' ? String(a.name ?? '') : ''))
       .filter(Boolean),
     ...(artistIds.length > 0 ? { artistIds } : {}),
-    album: typeof albumRaw.name === 'string' ? albumRaw.name : String(albumRaw.name ?? ''),
+    album: cloudAlbum || String(albumRaw.name ?? ''),
     ...(albumId ? { albumId } : {}),
     coverUrl: toHttpsCover(albumRaw.picUrl),
     durationMs: toSafeNonNegNumber(item.dt ?? item.duration),

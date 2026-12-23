@@ -70,6 +70,8 @@ const TAIL_MONITOR_WINDOW_MS = 22_000;
 const INCOMING_READY_TIMEOUT_MS = 900;
 const CURVE_START_LEAD_SEC = 0.005;
 const LOUDNESS_SAMPLE_INTERVAL_MS = 250;
+const LOUDNESS_WARMUP_SAMPLES = 8000 / LOUDNESS_SAMPLE_INTERVAL_MS;
+const LOUDNESS_STEP_DB = 0.25 * LOUDNESS_SAMPLE_INTERVAL_MS / 1000;
 const LOUDNESS_TARGET_DBFS = -16;
 const LOUDNESS_MIN_GAIN_DB = -6;
 const LOUDNESS_MAX_GAIN_DB = 4;
@@ -136,7 +138,9 @@ export class AudioEngine {
   private loudnessNormEnabled = false;
   private loudnessTimer: ReturnType<typeof setInterval> | null = null;
   private loudnessTimeDomainBuf: Float32Array<ArrayBuffer> | null = null;
-  private loudnessSmoothedDb: number | null = null;
+  private loudnessPowerSum = 0;
+  private loudnessSamples = 0;
+  private loudnessCorrectionDb = 0;
   private playbackRate = 1;
   private outputDeviceId = '';
 
@@ -555,7 +559,11 @@ export class AudioEngine {
       clearInterval(this.loudnessTimer);
       this.loudnessTimer = null;
     }
-    this.loudnessSmoothedDb = null;
+    // 暂停时保留本曲的测量值和增益，恢复播放时继续累计。
+    if (!resetGain) return;
+    this.loudnessPowerSum = 0;
+    this.loudnessSamples = 0;
+    this.loudnessCorrectionDb = 0;
     if (resetGain && this.loudnessGain && this.audioCtx && !this.webAudioFailed) {
       this.applySmoothParam(this.loudnessGain.gain, 1, 0.08);
     }
@@ -581,6 +589,7 @@ export class AudioEngine {
       return;
     }
 
+    if (this.isCrossfading || this.outgoingAudio || this.isFadingOut) return;
     const activeDeckAnalyser = this.audio ? (this.deckNodes.get(this.audio)?.analyser ?? null) : null;
     const analyser = this.loudnessAnalyser ?? activeDeckAnalyser;
     if (!analyser || typeof analyser.getFloatTimeDomainData !== 'function') return;
@@ -597,18 +606,20 @@ export class AudioEngine {
       return;
     }
 
-    this.loudnessSmoothedDb =
-      this.loudnessSmoothedDb === null
-        ? instantDb
-        : 0.25 * instantDb + 0.75 * this.loudnessSmoothedDb;
-
-    const deltaDb = Math.min(
+    // 累计线性功率，避免短时弱音和鼓点反复推高、压低整曲音量。
+    this.loudnessPowerSum += 10 ** (instantDb / 10);
+    if (++this.loudnessSamples < LOUDNESS_WARMUP_SAMPLES) return;
+    const trackDb = 10 * Math.log10(this.loudnessPowerSum / this.loudnessSamples);
+    const desiredDb = Math.min(
       LOUDNESS_MAX_GAIN_DB,
-      Math.max(LOUDNESS_MIN_GAIN_DB, LOUDNESS_TARGET_DBFS - this.loudnessSmoothedDb)
+      Math.max(LOUDNESS_MIN_GAIN_DB, LOUDNESS_TARGET_DBFS - trackDb)
     );
+    const difference = desiredDb - this.loudnessCorrectionDb;
+    if (Math.abs(difference) < LOUDNESS_STEP_DB) return;
+    this.loudnessCorrectionDb += Math.sign(difference) * LOUDNESS_STEP_DB;
     const linearGain = Math.min(
       LOUDNESS_MAX_LINEAR_GAIN,
-      Math.max(LOUDNESS_MIN_LINEAR_GAIN, Math.pow(10, deltaDb / 20))
+      Math.max(LOUDNESS_MIN_LINEAR_GAIN, Math.pow(10, this.loudnessCorrectionDb / 20))
     );
     this.applySmoothParam(this.loudnessGain.gain, linearGain, 0.25);
   }
@@ -988,7 +999,7 @@ export class AudioEngine {
       if (el !== this.audio || !this.hasActiveSource) return;
       this.isFadingOut = false;
       this.stopTailMonitor();
-      this.stopLoudnessMonitor(true);
+      this.stopLoudnessMonitor(false);
       this.setMediaSessionPlaybackState('paused');
       this.syncMediaSessionPosition(true);
       this.callbacks?.onPlayingChange(false);
@@ -1636,7 +1647,7 @@ export class AudioEngine {
     this.playIntentSeq++;
     this.userPausedDuringRecovery = true;
     this.stopTailMonitor();
-    this.stopLoudnessMonitor(true);
+    this.stopLoudnessMonitor(false);
     this.stopAndRecycleOutgoing();
     if (!immediate && this.fadeEnabled && this.audio && !this.audio.paused) {
       const currentGain = this.sampleDeckState(this.audio).gain;

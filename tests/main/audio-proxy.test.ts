@@ -3,7 +3,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AudioDiskCache } from '@main/proxy/audio-cache';
 import { AudioProxyServer } from '@main/proxy/audio-proxy';
 
@@ -836,4 +836,42 @@ describe('AudioProxyServer', () => {
       fs.rmSync(cacheDir, { recursive: true, force: true });
     }
   });
+});
+
+it.each([403, 404, 503, 0])('switches upstream after %i and caches only successful audio', async status => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qianli-mirror-'));
+  const diskCache = new AudioDiskCache(dir, 1024 * 1024);
+  const fetchImpl = vi.fn<typeof fetch>().mockImplementationOnce(async () => {
+    if (!status) throw new TypeError('disconnected');
+    return new Response('denied', { status });
+  }).mockResolvedValueOnce(new Response('music', { headers: { 'content-type': 'audio/mpeg', 'content-length': '5' } }));
+  const server = new AudioProxyServer({ diskCache, fetchImpl });
+  await server.start();
+  try {
+    const main = 'https://main.example/song';
+    const backup = 'https://backup.example/song';
+    const cacheKey = 'qq:1:exhigh';
+    const { streamUrl } = server.registerStream(main, { Cookie: 'private', Authorization: 'private' },
+      60000, { cacheKey, fallbackUrls: [main, backup, backup] });
+    expect(await (await fetch(streamUrl)).text()).toBe('music');
+    await vi.waitFor(() => expect(diskCache.get(cacheKey)).not.toBeNull());
+    expect(await (await fetch(streamUrl)).text()).toBe('music');
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const [url, init] = fetchImpl.mock.calls[1];
+    expect(String(url)).toBe(backup);
+    expect(new Headers(init?.headers).has('cookie')).toBe(false);
+    expect(new Headers(init?.headers).has('authorization')).toBe(false);
+  } finally {
+    await server.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each(['http://127.0.0.1', 'http://10.0.0.1', 'http://[::1]', 'file:///test'])('rejects unsafe mirror %s', async url => {
+  const server = new AudioProxyServer();
+  await server.start();
+  try {
+    expect(() => server.registerStream('https://example.com/song', {}, 1000, { fallbackUrls: [url] }))
+      .toThrow(/Blocked upstream|Unsupported stream/);
+  } finally { await server.stop(); }
 });

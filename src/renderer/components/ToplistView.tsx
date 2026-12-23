@@ -1,8 +1,9 @@
-import { getProvidersWithCapability, PROVIDER_META } from '@shared/providers';
-import { ProviderTabs } from './ProviderTabs';
+import { artworkName, SafeViewTransition as ViewTransition } from '@renderer/utils/view-transition';
+import { PROVIDER_META } from '@shared/providers';
 import { useEffect, useMemo, useState } from 'react';
 import { Disc3, Loader2, Play, RefreshCw, Trophy } from 'lucide-react';
 import { useLibraryStore } from '@renderer/stores/library-store';
+import { useUiStore } from '@renderer/stores/ui-store';
 
 function formatPlayCount(count?: number): string {
   if (!count || count <= 0) return '';
@@ -11,13 +12,21 @@ function formatPlayCount(count?: number): string {
   return String(count);
 }
 
-const sources = getProvidersWithCapability('discover.toplist');
-
 export function ToplistView() {
-  const provider = useLibraryStore(s => s.toplistProvider);
+  const morph = useUiStore((s) => s.morphArtwork);
+  const setMorphArtwork = useUiStore((s) => s.setMorphArtwork);
+  const provider = useUiStore((s) => s.activeProvider);
   const meta = PROVIDER_META[provider];
-  const toplists = useLibraryStore((s) => s.toplists);
-  const loadingToplists = useLibraryStore((s) => s.loadingToplists);
+  const toplists = useLibraryStore((s) =>
+    s.toplistsByProvider[provider].length > 0
+      ? s.toplistsByProvider[provider]
+      : s.toplistProvider === provider
+        ? s.toplists
+        : s.toplistsByProvider[provider]
+  );
+  const loadingToplists = useLibraryStore(
+    (s) => s.loadingToplistsByProvider[provider] || (s.toplistProvider === provider && s.loadingToplists)
+  );
   const fetchToplists = useLibraryStore((s) => s.fetchToplists);
   const selectPlaylist = useLibraryStore((s) => s.selectPlaylist);
   const playPlaylistDirect = useLibraryStore((s) => s.playPlaylistDirect);
@@ -28,8 +37,8 @@ export function ToplistView() {
   };
 
   useEffect(() => {
-    void fetchToplists();
-  }, [fetchToplists]);
+    void fetchToplists(false, provider);
+  }, [fetchToplists, provider]);
 
   const officialCharts = useMemo(
     () => toplists.filter((item) => item.previewTracks.length > 0),
@@ -58,15 +67,9 @@ export function ToplistView() {
             </h1>
           </div>
 
-          <ProviderTabs
-            label="榜单来源"
-            options={sources}
-            selected={provider}
-            onSelect={id => void fetchToplists(false, id)}
-          />
           <button
             type="button"
-            onClick={() => void fetchToplists(true)}
+            onClick={() => void fetchToplists(true, provider)}
             disabled={loadingToplists}
             className="qianli-press qianli-ripple h-8 px-3 rounded-[9px] text-[12px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-50 cursor-pointer shrink-0"
             style={{
@@ -81,18 +84,18 @@ export function ToplistView() {
         </div>
 
         {loadingToplists && toplists.length === 0 ? (
-          <div className="py-20 flex flex-col items-center justify-center gap-2.5">
-            <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--text-secondary)' }} />
-            <span className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
-              正在同步{meta.name}排行榜…
-            </span>
+          <div role="status" className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+            <span className="sr-only">正在同步{meta.name}排行榜…</span>
+            {Array.from({ length: 6 }, (_, i) => (
+              <div className="glaze-skeleton h-[134px] rounded-2xl" key={i} />
+            ))}
           </div>
         ) : toplists.length === 0 ? (
           <div className="py-20 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
             暂未获取到排行榜数据，请点击右上角「刷新」重试
           </div>
         ) : (
-          <div className="space-y-7">
+          <div className="glaze-reveal space-y-7">
             {/* 官方榜 */}
             {officialCharts.length > 0 && (
               <section>
@@ -100,13 +103,17 @@ export function ToplistView() {
                   官方榜
                 </h2>
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-                  {officialCharts.map((item) => {
+                  {officialCharts.map((item, index) => {
+                    const slot = `official-${index}`;
                     const pl = item.playlist;
                     const showImg = Boolean(pl.coverUrl) && !brokenCovers[pl.uid];
                     return (
                       <div
                         key={pl.uid}
-                        onClick={() => void selectPlaylist(pl)}
+                        onClick={() => {
+                          setMorphArtwork({ uid: pl.uid, slot });
+                          void selectPlaylist(pl);
+                        }}
                         className="qianli-card-lift group p-3.5 rounded-2xl flex items-center gap-4 cursor-pointer acrylic-hover min-w-0"
                         style={{
                           background: 'var(--surface-1)',
@@ -120,13 +127,15 @@ export function ToplistView() {
                           }}
                         >
                           {showImg ? (
-                            <img
-                              src={pl.coverUrl}
-                              alt={pl.name}
-                              loading="lazy"
-                              onError={() => markBroken(pl.uid)}
-                              className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
-                            />
+                            <ViewTransition name={artworkName(morph, pl.uid, slot)} default="none" share="glaze-art-morph">
+                              <img
+                                src={pl.coverUrl}
+                                alt={pl.name}
+                                loading="lazy"
+                                onError={() => markBroken(pl.uid)}
+                                className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
+                              />
+                            </ViewTransition>
                           ) : (
                             <Disc3 className="w-8 h-8 opacity-35" style={{ color: 'var(--text-secondary)' }} />
                           )}
@@ -201,14 +210,18 @@ export function ToplistView() {
                   {officialCharts.length > 0 ? '全球榜与特色榜' : '全部榜单'}
                 </h2>
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
-                  {globalCharts.map((item) => {
+                  {globalCharts.map((item, index) => {
+                    const slot = `global-${index}`;
                     const pl = item.playlist;
                     const showImg = Boolean(pl.coverUrl) && !brokenCovers[pl.uid];
                     const badgeText = item.updateFrequency || formatPlayCount(pl.playCount);
                     return (
                       <div
                         key={pl.uid}
-                        onClick={() => void selectPlaylist(pl)}
+                        onClick={() => {
+                          setMorphArtwork({ uid: pl.uid, slot });
+                          void selectPlaylist(pl);
+                        }}
                         className="qianli-card-lift group cursor-pointer min-w-0"
                       >
                         <div
@@ -218,13 +231,15 @@ export function ToplistView() {
                           }}
                         >
                           {showImg ? (
-                            <img
-                              src={pl.coverUrl}
-                              alt={pl.name}
-                              loading="lazy"
-                              onError={() => markBroken(pl.uid)}
-                              className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
-                            />
+                            <ViewTransition name={artworkName(morph, pl.uid, slot)} default="none" share="glaze-art-morph">
+                              <img
+                                src={pl.coverUrl}
+                                alt={pl.name}
+                                loading="lazy"
+                                onError={() => markBroken(pl.uid)}
+                                className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
+                              />
+                            </ViewTransition>
                           ) : (
                             <Disc3 className="w-9 h-9 opacity-35" style={{ color: 'var(--text-secondary)' }} />
                           )}

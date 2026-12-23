@@ -1,6 +1,9 @@
+import { runThemeOrMaterialTransition, type MorphArtworkRef, type NavTransitionType } from '@renderer/utils/view-transition';
 import { create } from 'zustand';
+import { isOnlineProviderId } from '@shared/providers';
 import {
   DEFAULT_APP_SETTINGS,
+  sanitizeActiveProvider,
   sanitizeAppSettings,
   sanitizeDesktopLyricsFontSize
 } from '@shared/settings';
@@ -46,8 +49,14 @@ interface ToastState {
 
 interface UiStore {
   theme: ThemeMode;
+  activeProvider: OnlineProviderId;
+  hasExplicitActiveProvider: boolean;
   settings: AppSettings;
   activeView: ActiveView;
+  navTransitionType: NavTransitionType;
+  navSeq: number;
+  morphArtwork: MorphArtworkRef;
+  setMorphArtwork(value: MorphArtworkRef): void;
   sidebarCollapsed: boolean;
   navHistory: NavigationEntry[];
   navIndex: number;
@@ -67,9 +76,11 @@ interface UiStore {
   updateSettings(patch: Partial<AppSettings>): void;
   updateSettingsAsync(patch: Partial<AppSettings>): Promise<{ ok: boolean; failedItems: string[]; errors: string[] }>;
   syncDesktopLyricsFromMain(patch: DesktopLyricsSettingsPatch): void;
-  hydrateSettings(settings: AppSettings, fallbackTheme?: ThemeMode): void;
+  hydrateSettings(settings: AppSettings, fallbackTheme?: ThemeMode, explicitActiveProvider?: boolean): void;
+  setActiveProvider(provider: OnlineProviderId, explicit?: boolean): void;
+  pruneNavForProviderSwitch(nextProvider: OnlineProviderId, ctx?: { activePlaylistProvider?: OnlineProviderId | null; activeArtistProvider?: OnlineProviderId | null; activeAlbumProvider?: OnlineProviderId | null }): void;
   applyResolvedSystemTheme(effectiveTheme: ThemeMode): void;
-  setActiveView(view: ActiveView, key?: string, restore?: () => void): void;
+  setActiveView(view: ActiveView, key?: string, restore?: () => void, options?: { navType?: NavTransitionType; morphArtwork?: MorphArtworkRef }): void;
   pushSearch(): void;
   forgetPlaylists(uid?: string, provider?: OnlineProviderId): void;
   goBack(): void;
@@ -134,12 +145,18 @@ let systemSettingsSeq = 0;
 
 export const useUiStore = create<UiStore>((set, get) => ({
   theme: initialAppearance.theme,
+  activeProvider: DEFAULT_APP_SETTINGS.activeProvider,
+  hasExplicitActiveProvider: false,
   settings: {
     ...DEFAULT_APP_SETTINGS,
     eqBands: [...DEFAULT_APP_SETTINGS.eqBands],
     themePreference: initialAppearance.theme,
     windowMaterial: initialAppearance.windowMaterial
   },
+  navTransitionType: 'nav-lateral',
+  navSeq: 0,
+  morphArtwork: null,
+  setMorphArtwork: (morphArtwork) => set({ morphArtwork }),
   activeView: 'home',
   sidebarCollapsed: readInitialSidebarCollapsed(),
   navHistory: [{ view: 'home' }],
@@ -160,8 +177,9 @@ export const useUiStore = create<UiStore>((set, get) => ({
       ...get().settings,
       themePreference: theme
     };
+    const changed = theme !== get().theme;
     set({ theme, settings: nextSettings });
-    syncDomAppearance(theme, nextSettings.windowMaterial);
+    if (changed) runThemeOrMaterialTransition(() => syncDomAppearance(get().theme, get().settings.windowMaterial));
     if (typeof window !== 'undefined') {
       void window.qianliAPI?.setTheme(theme);
     }
@@ -180,8 +198,9 @@ export const useUiStore = create<UiStore>((set, get) => ({
     const next = sanitizeAppSettings({ ...prev, ...patch }, get().theme);
     const nextTheme = resolveOptimisticTheme(next.themePreference, get().theme);
 
+    const changed = nextTheme !== get().theme || prev.windowMaterial !== next.windowMaterial;
     set({ settings: next, theme: nextTheme });
-    syncDomAppearance(nextTheme, next.windowMaterial);
+    if (changed) runThemeOrMaterialTransition(() => syncDomAppearance(get().theme, get().settings.windowMaterial));
 
     const failedItems: string[] = [];
     const errors: string[] = [];
@@ -209,8 +228,10 @@ export const useUiStore = create<UiStore>((set, get) => ({
           if (res?.ok && res.data) {
             if (get().settings.themePreference === next.themePreference) {
               const authoritativeTheme = res.data.effectiveTheme;
-              set({ theme: authoritativeTheme });
-              syncDomAppearance(authoritativeTheme, get().settings.windowMaterial);
+              if (get().theme !== authoritativeTheme) {
+                set({ theme: authoritativeTheme });
+                syncDomAppearance(authoritativeTheme, get().settings.windowMaterial);
+              }
             }
             const actualLaunch = res.data.launchAtLogin;
             if (typeof actualLaunch === 'boolean' && get().settings.launchAtLogin !== actualLaunch) {
@@ -312,10 +333,19 @@ export const useUiStore = create<UiStore>((set, get) => ({
     set({ settings: next });
   },
 
-  hydrateSettings(settings, fallbackTheme = 'dark') {
+  hydrateSettings(settings, fallbackTheme = 'dark', explicitActiveProvider) {
     const clean = sanitizeAppSettings(settings, fallbackTheme);
     const nextTheme = resolveOptimisticTheme(clean.themePreference, fallbackTheme);
-    set({ settings: clean, theme: nextTheme });
+    const isExplicit =
+      typeof explicitActiveProvider === 'boolean'
+        ? explicitActiveProvider
+        : isOnlineProviderId((settings as Partial<AppSettings> | undefined)?.activeProvider);
+    set({
+      settings: clean,
+      theme: nextTheme,
+      activeProvider: clean.activeProvider,
+      hasExplicitActiveProvider: isExplicit
+    });
     syncDomAppearance(nextTheme, clean.windowMaterial);
 
     if (typeof window !== 'undefined' && window.qianliAPI?.applySystemSettings) {
@@ -351,6 +381,41 @@ export const useUiStore = create<UiStore>((set, get) => ({
     }
   },
 
+  setActiveProvider(provider, explicit = true) {
+    const clean = sanitizeActiveProvider(provider);
+    set((s) => ({
+      activeProvider: clean,
+      hasExplicitActiveProvider: explicit ? true : s.hasExplicitActiveProvider,
+      settings: s.settings.activeProvider === clean ? s.settings : { ...s.settings, activeProvider: clean }
+    }));
+  },
+
+  pruneNavForProviderSwitch(nextProvider, ctx) {
+    const { navHistory, navIndex, activeView } = get();
+    const isOtherOnline = (key?: string, fallbackProvider?: OnlineProviderId | null) => {
+      const prefix = key?.split(':')[0];
+      const p = isOnlineProviderId(prefix) ? prefix : fallbackProvider;
+      return Boolean(p && p !== nextProvider);
+    };
+    const isIncompatible = (entry: NavigationEntry) => {
+      if (entry.view === 'cloud' && nextProvider !== 'netease') return true;
+      if (entry.view === 'playlist' && isOtherOnline(entry.key, ctx?.activePlaylistProvider)) return true;
+      if (entry.view === 'artist' && isOtherOnline(entry.key, ctx?.activeArtistProvider)) return true;
+      if (entry.view === 'album' && isOtherOnline(entry.key, ctx?.activeAlbumProvider)) return true;
+      return false;
+    };
+    const current = navHistory[navIndex];
+    if (!current || !isIncompatible(current)) return;
+    set({
+      navTransitionType: 'nav-lateral', navSeq: get().navSeq + 1, morphArtwork: null,
+      activeView: 'home',
+      navHistory: [{ view: 'home' }],
+      navIndex: 0,
+      lyricsOpen: activeView === 'home' ? get().lyricsOpen : false,
+      lyricsQueueOpen: false
+    });
+  },
+
   applyResolvedSystemTheme(effectiveTheme) {
     if (get().settings.themePreference !== 'system') return;
     set({ theme: effectiveTheme });
@@ -362,7 +427,10 @@ export const useUiStore = create<UiStore>((set, get) => ({
     const history: NavigationEntry[] = navHistory.slice(0, navIndex + 1);
     history.push({ view: 'search' });
     const trimmed = history.slice(-20);
-    set({ activeView: 'search', navHistory: trimmed, navIndex: trimmed.length - 1 });
+    set({
+      navTransitionType: 'nav-lateral', navSeq: get().navSeq + 1, morphArtwork: null,
+      activeView: 'search', navHistory: trimmed, navIndex: trimmed.length - 1
+    });
   },
 
   forgetPlaylists(uid, provider) {
@@ -382,16 +450,23 @@ export const useUiStore = create<UiStore>((set, get) => ({
     });
   },
 
-  setActiveView(activeView, key, restore) {
+  setActiveView(activeView, key, restore, options) {
     const { navHistory, navIndex } = get();
     const current = navHistory[navIndex];
     if (current?.view === activeView && current.key === key) {
       set({ activeView, lyricsOpen: false, lyricsQueueOpen: false });
       return;
     }
+    const detail = ['playlist', 'artist', 'album'].includes(activeView);
+    const morphArtwork = options?.morphArtwork !== undefined
+      ? options.morphArtwork
+      : detail ? get().morphArtwork : null;
     const nextHistory = [...navHistory.slice(0, navIndex + 1), { view: activeView, key, restore }].slice(-20);
     set({
       activeView,
+      navTransitionType: options?.navType ?? (detail ? 'nav-forward' : 'nav-lateral'),
+      navSeq: get().navSeq + 1,
+      morphArtwork,
       navHistory: nextHistory,
       navIndex: nextHistory.length - 1,
       lyricsOpen: false,
@@ -404,6 +479,7 @@ export const useUiStore = create<UiStore>((set, get) => ({
     if (navIndex <= 0) return;
     const nextIdx = navIndex - 1;
     set({
+      navTransitionType: 'nav-back', navSeq: get().navSeq + 1,
       activeView: navHistory[nextIdx].view,
       navIndex: nextIdx,
       lyricsOpen: false,
@@ -418,6 +494,7 @@ export const useUiStore = create<UiStore>((set, get) => ({
     if (navIndex >= navHistory.length - 1) return;
     const nextIdx = navIndex + 1;
     set({
+      navTransitionType: 'nav-forward', navSeq: get().navSeq + 1,
       activeView: navHistory[nextIdx].view,
       navIndex: nextIdx,
       lyricsOpen: false,
@@ -429,6 +506,7 @@ export const useUiStore = create<UiStore>((set, get) => ({
 
   goHome() {
     set({
+      navTransitionType: 'nav-lateral', navSeq: get().navSeq + 1, morphArtwork: null,
       activeView: 'home',
       navHistory: [{ view: 'home' }],
       navIndex: 0,

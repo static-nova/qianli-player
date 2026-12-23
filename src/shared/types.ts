@@ -71,6 +71,7 @@ export interface InitialWindowAppearance {
 }
 
 export interface AppSettings {
+  activeProvider: OnlineProviderId;
   themePreference: ThemePreference;
   windowMaterial: WindowMaterial;
   ambientGlow: boolean;
@@ -176,6 +177,7 @@ export type AudioQuality =
 export interface UnifiedTrack {
   uid: string;
   id: string;
+  cloudSongId?: string;
   provider: ProviderId;
   title: string;
   artists: string[];
@@ -399,6 +401,8 @@ export interface PersistedPlayerState {
   volume: number;
   theme: ThemeMode;
   audioQuality?: AudioQuality;
+  audioQualityByProvider?: Partial<Record<OnlineProviderId, AudioQuality>>;
+  audioQualities?: Partial<Record<OnlineProviderId, AudioQuality>>;
   resumeTimeMs?: number;
   settings?: AppSettings;
 }

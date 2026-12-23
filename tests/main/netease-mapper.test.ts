@@ -9,6 +9,16 @@ import {
 } from '@main/providers/netease/netease-mapper';
 
 describe('netease-mapper', () => {
+  it('云盘 pc 优先还原真实标签，空字段沿用原曲信息', () => {
+    const song = { id: 12, name: '原曲', ar: [{ name: '甲' }], al: { name: '原专辑' } };
+    expect(mapNeteaseTrack({ ...song, pc: { sn: '录音', ar: '乙', alb: '自制' } })).toMatchObject({
+      id: '12', cloudSongId: '12', title: '录音', artists: ['乙'], album: '自制'
+    });
+    expect(mapNeteaseTrack({ ...song, pc: { sn: ' ', ar: '', alb: null } })).toMatchObject({
+      title: '原曲', artists: ['甲'], album: '原专辑'
+    });
+  });
+
   it('将网易云原始歌曲映射为 UnifiedTrack 并识别 VIP/无版权状态', () => {
     const track = mapNeteaseTrack({
       id: 186016,

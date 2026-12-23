@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { getProviderDescriptor } from '@shared/providers';
 import { CalendarDays, Loader2, RefreshCw } from 'lucide-react';
 import { PlayIcon, ShuffleIcon } from './PlaybackIcons';
 import type { UnifiedTrack } from '@shared/types';
@@ -25,9 +26,15 @@ function getTodayLabel(): string {
 
 export function DailyView() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const neteaseLoggedIn = useAuthStore((s) => s.statuses.netease.loggedIn);
-  const homeDiscover = useLibraryStore((s) => s.homeDiscover);
-  const loadingHome = useLibraryStore((s) => s.loadingHome);
+  const activeProvider = useUiStore((s) => s.activeProvider);
+  const providerMeta = getProviderDescriptor(activeProvider);
+  const providerLoggedIn = useAuthStore((s) => s.statuses[activeProvider].loggedIn);
+  const homeDiscover = useLibraryStore(
+    (s) => s.homeDiscoverByProvider[activeProvider] ?? (s.homeProvider === activeProvider ? s.homeDiscover : null)
+  );
+  const loadingHome = useLibraryStore(
+    (s) => s.loadingHomeByProvider[activeProvider] || (s.homeProvider === activeProvider && s.loadingHome)
+  );
   const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
   const fetchHomeDiscover = useLibraryStore((s) => s.fetchHomeDiscover);
 
@@ -54,6 +61,12 @@ export function DailyView() {
       window.removeEventListener('focus', syncDate);
     };
   }, []);
+
+  useEffect(() => {
+    if (!homeDiscover && !loadingHome) {
+      void fetchHomeDiscover(false, activeProvider);
+    }
+  }, [activeProvider, homeDiscover, loadingHome, fetchHomeDiscover]);
 
   const handlePlayAll = () => {
     const list = playableTracks.length > 0 ? playableTracks : tracks;
@@ -131,7 +144,9 @@ export function DailyView() {
             </h1>
             <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[12.5px]">
               <span className="font-semibold" style={{ color: 'var(--am-accent-text)' }}>
-                {homeDiscover?.dailyIsPersonalized ? '网易云私人日推' : '网易云新歌精选'}
+                {homeDiscover?.dailyIsPersonalized
+                  ? `${providerMeta.shortName}私人日推`
+                  : `${providerMeta.shortName}新歌精选`}
               </span>
               <span style={{ color: 'var(--text-muted)' }}>·</span>
               <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
@@ -140,8 +155,10 @@ export function DailyView() {
             </div>
             <p className="text-[12.5px] mt-1.5" style={{ color: 'var(--text-secondary)' }}>
               {homeDiscover?.dailyIsPersonalized
-                ? '根据你的音乐口味生成，每天 6:00 更新'
-                : '登录网易云账号后即可切换为你的专属个性化每日推荐'}
+                ? activeProvider === 'qq'
+                  ? `基于你的${providerMeta.name}口味每日更新`
+                  : '根据你的音乐口味生成，每天 6:00 更新'
+                : `登录${providerMeta.shortName}账号后即可切换为你的专属个性化每日推荐`}
             </p>
 
             <div className="flex flex-wrap items-center gap-2.5 mt-5">
@@ -168,7 +185,7 @@ export function DailyView() {
 
               <button
                 type="button"
-                onClick={() => void fetchHomeDiscover(true)}
+                onClick={() => void fetchHomeDiscover(true, activeProvider)}
                 disabled={loadingHome}
                 className="qianli-press qianli-ripple h-9 px-3.5 rounded-[10px] text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-40 cursor-pointer"
                 style={{
@@ -185,17 +202,17 @@ export function DailyView() {
                 <span>刷新</span>
               </button>
 
-              {!neteaseLoggedIn && (
+              {!providerLoggedIn && (
                 <button
                   type="button"
-                  onClick={() => openAuthModal('netease')}
+                  onClick={() => openAuthModal(activeProvider)}
                   className="qianli-press qianli-ripple h-9 px-3.5 rounded-[10px] text-[12px] font-medium cursor-pointer"
                   style={{
                     background: 'var(--am-accent-soft)',
                     color: 'var(--am-accent-text)'
                   }}
                 >
-                  扫码登录网易云解锁私人日推
+                  扫码登录{providerMeta.shortName}解锁私人日推
                 </button>
               )}
             </div>

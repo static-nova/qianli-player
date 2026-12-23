@@ -1,9 +1,12 @@
+import { usePresence } from '@renderer/utils/use-presence';
+import { SlidingPill } from './SlidingIndicator';
 import { getProvidersWithCapability, hasProviderCapability, PROVIDER_META } from '@shared/providers';
 import { ProviderTabs } from './ProviderTabs';
 import { useUiStore } from '@renderer/stores/ui-store';
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -324,6 +327,13 @@ export function SearchView({ focusSeq }: SearchViewProps) {
   const showSuggestDropdown =
     suggestOpen && Boolean(searchKeyword.trim()) && !detectedShare && flatSuggestions.length > 0;
 
+  const suggestionPresence = usePresence(showSuggestDropdown, 140);
+  const lastSuggestions = useRef(flatSuggestions);
+  useLayoutEffect(() => {
+    if (showSuggestDropdown) lastSuggestions.current = flatSuggestions;
+  }, [showSuggestDropdown, flatSuggestions]);
+  const visibleSuggestions = showSuggestDropdown ? flatSuggestions : lastSuggestions.current;
+
   const triggerKeywordSearch = useCallback(
     (word: string, targetType?: SearchType) => {
       setSuggestOpen(false);
@@ -506,7 +516,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
           <div ref={searchBoxRef} className="relative">
             <form onSubmit={handleSubmit}>
               <div
-                className="h-11 pl-3.5 pr-1.5 rounded-[12px] flex items-center gap-2.5 transition-all min-w-0"
+                className="h-11 pl-3.5 pr-1.5 rounded-[12px] flex items-center gap-2.5 transition-[background-color,border-color,box-shadow] min-w-0"
                 style={{
                   background: inputFocused ? 'var(--surface-2)' : 'var(--surface-1)',
                   border: inputFocused
@@ -575,18 +585,20 @@ export function SearchView({ focusSeq }: SearchViewProps) {
             </form>
 
             {/* 联想建议浮层 */}
-            {showSuggestDropdown && (
+            {suggestionPresence.rendered && (
               <div
                 role="listbox"
+                inert={!showSuggestDropdown}
+                data-state={suggestionPresence.stateAttr}
                 aria-label="搜索联想建议"
-                className="am-glass-vibrancy absolute left-0 right-0 top-[calc(100%+8px)] z-30 rounded-[14px] py-1.5 overflow-hidden animate-fade-soft"
+                className="am-glass-vibrancy absolute left-0 right-0 top-[calc(100%+8px)] z-30 rounded-[14px] py-1.5 overflow-hidden glaze-suggest"
                 style={{
                   background: 'var(--modal-bg)',
                   border: '1px solid var(--dock-border)',
                   boxShadow: 'var(--shadow-dock), inset 0 1px 0 var(--dock-specular)'
                 }}
               >
-                {flatSuggestions.map((item, idx) => {
+                {visibleSuggestions.map((item, idx) => {
                   const isActive = idx === activeSuggestIdx;
                   return (
                     <button
@@ -646,7 +658,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
           {/* 分享链接实时识别横幅 */}
           {detectedShare && !resolvedShare && (
             <div
-              className="px-4 py-3 rounded-2xl flex items-center justify-between gap-3 animate-fade-soft"
+              className="px-4 py-3 rounded-2xl flex items-center justify-between gap-3 glaze-share-enter"
               style={{
                 background: 'var(--surface-2)',
                 border: '1px solid var(--divider)'
@@ -702,7 +714,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                   onPlay: handlePlayRow
                 });
               }}
-              className="p-4 rounded-2xl flex items-center justify-between gap-4 animate-fade-soft"
+              className="p-4 rounded-2xl flex items-center justify-between gap-4 glaze-share-enter"
               style={{
                 background: 'var(--surface-2)',
                 border: '1px solid var(--border-subtle)'
@@ -838,12 +850,13 @@ export function SearchView({ focusSeq }: SearchViewProps) {
               <div
                 role="tablist"
                 aria-label="搜索结果分类"
-                className="inline-flex items-center gap-0.5 p-[3px] rounded-[10px]"
+                className="relative isolate glaze-tabs inline-flex items-center gap-0.5 p-[3px] rounded-[10px]"
                 style={{
                   background: 'var(--surface-1)',
                   border: '1px solid var(--divider)'
                 }}
               >
+                <SlidingPill className="rounded-[7px]" />
                 {SEARCH_TABS.filter(tab => supportsSearch(searchFilter, tab.key)).map((tab) => {
                   const active = searchType === tab.key;
                   return (

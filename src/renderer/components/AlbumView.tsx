@@ -1,3 +1,5 @@
+import { useDisplayedEntry } from './NavigationPage';
+import { artworkName, SafeViewTransition as ViewTransition } from '@renderer/utils/view-transition';
 import { PROVIDER_META } from '@shared/providers';
 import { useCallback, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Disc3, Loader2, UserRound } from 'lucide-react';
@@ -30,7 +32,16 @@ function formatPublishDate(publishTime?: number): string {
 }
 
 export function AlbumView() {
+  const morph = useUiStore((s) => s.morphArtwork);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  // 首次请求尚未完成时，沿用歌手页已缓存的封面作为转场目标。
+  const routeKey = useDisplayedEntry().key;
+  const preview = useLibraryStore((s) =>
+    morph && s.loadingAlbum && !s.activeAlbum
+      ? s.activeArtist?.albums.find((item) =>
+          item.uid === morph.uid && `${item.provider}:${item.id}` === routeKey)
+      : undefined
+  );
   const activeAlbum = useLibraryStore((s) => s.activeAlbum);
   const loadingAlbum = useLibraryStore((s) => s.loadingAlbum);
   const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
@@ -85,11 +96,26 @@ export function AlbumView() {
 
   if (loadingAlbum && !activeAlbum) {
     return (
-      <div className="h-full flex flex-col items-center justify-center gap-2.5 pb-8">
-        <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--text-secondary)' }} />
-        <span className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
-          正在加载专辑详情…
-        </span>
+      <div role="status" className="h-full overflow-hidden w-full max-w-[1440px] mx-auto px-7 xl:px-10 pt-3">
+        <span className="sr-only">正在加载专辑详情…</span>
+        <div className="flex flex-col sm:flex-row sm:items-end gap-6 xl:gap-7 pb-7">
+          {preview?.coverUrl && preview.uid !== brokenUid ? (
+            <ViewTransition name={artworkName(morph, preview.uid)} default="none" share="glaze-art-morph">
+              <img src={preview.coverUrl} alt={preview.name} onError={() => setBrokenUid(preview.uid)}
+                className="w-[164px] h-[164px] xl:w-[196px] xl:h-[196px] rounded-[12px] object-cover" />
+            </ViewTransition>
+          ) : (
+            <div className="glaze-skeleton w-[164px] h-[164px] xl:w-[196px] xl:h-[196px] rounded-[12px]" />
+          )}
+          <div className="flex-1 space-y-4">
+            <div className="glaze-skeleton h-8 w-2/3 rounded-lg" />
+            <div className="glaze-skeleton h-4 w-1/3 rounded-lg" />
+            <div className="glaze-skeleton h-9 w-48 rounded-lg" />
+          </div>
+        </div>
+        {Array.from({ length: 8 }, (_, i) => (
+          <div key={i} className="glaze-skeleton rounded-lg h-10 mb-3" />
+        ))}
       </div>
     );
   }
@@ -130,7 +156,7 @@ export function AlbumView() {
 
   return (
     <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-7">
-      <div className="w-full max-w-[1440px] mx-auto">
+      <div className="glaze-reveal w-full max-w-[1440px] mx-auto">
         {/* Apple Music 风格专辑头部 */}
         <div className="px-7 xl:px-10 pt-3 pb-7 flex flex-col sm:flex-row sm:items-end gap-6 xl:gap-7">
           <div
@@ -140,12 +166,14 @@ export function AlbumView() {
             }}
           >
             {showCover ? (
-              <img
-                src={album.coverUrl}
-                alt={album.name}
-                onError={() => setBrokenUid(album.uid)}
-                className="w-full h-full object-cover"
-              />
+              <ViewTransition name={artworkName(morph, album.uid)} default="none" share="glaze-art-morph">
+                <img
+                  src={album.coverUrl}
+                  alt={album.name}
+                  onError={() => setBrokenUid(album.uid)}
+                  className="w-full h-full object-cover"
+                />
+              </ViewTransition>
             ) : (
               <Disc3 className="w-14 h-14 opacity-40" style={{ color: 'var(--text-secondary)' }} />
             )}

@@ -1,3 +1,4 @@
+import { prefersReducedMotion } from '@renderer/utils/view-transition';
 import { useEffect, useState, type CSSProperties } from 'react';
 
 interface CrossfadeImageProps {
@@ -34,7 +35,7 @@ export function CrossfadeImage({
       setIncomingReady(false);
       return;
     }
-    if (!displayedSrc) {
+    if (!displayedSrc || prefersReducedMotion()) {
       setDisplayedSrc(src);
       setIncomingSrc(null);
       setIncomingReady(false);
@@ -85,7 +86,7 @@ export function CrossfadeImage({
           className={`absolute inset-0 ${imgClassName}`}
           style={{
             opacity: incomingReady ? 1 : 0,
-            transition: `opacity ${durationMs}ms cubic-bezier(0.32, 0.72, 0, 1)`,
+            transition: `opacity ${durationMs}ms var(--ease-apple-sheet)`,
             willChange: 'opacity'
           }}
         />

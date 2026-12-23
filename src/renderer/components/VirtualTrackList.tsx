@@ -1,5 +1,6 @@
 import { createProviderRecord, hasProviderCapability, isOnlineProviderId, ONLINE_PROVIDERS, PROVIDER_META } from '@shared/providers';
-import { useCallback, useMemo, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { SafeViewTransition as ViewTransition } from '@renderer/utils/view-transition';
+import { startTransition, useCallback, useMemo, useEffect, useRef, useState, type MouseEvent } from 'react';
 import type { UnifiedTrack } from '@shared/types';
 import { openTrackContextMenu } from './TrackContextMenu';
 import { useLibraryStore } from '@renderer/stores/library-store';
@@ -152,14 +153,14 @@ export function VirtualTrackList({
     const id = tracks[index].uid;
     const start = range ? tracks.findIndex(t => t.uid === anchor.current) : -1;
     if (start < 0) anchor.current = id;
-    choose(previous => {
+    startTransition(() => choose(previous => {
       const next = new Set(previous);
       if (start >= 0) {
         for (let i = Math.min(start,index); i <= Math.max(start,index); i++) next.add(tracks[i].uid);
       } else if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
-    });
+    }));
   }, [tracks, busy]);
 
   const lists = ONLINE_PROVIDERS.flatMap(id =>
@@ -252,46 +253,48 @@ export function VirtualTrackList({
       if (unattempted > 0) parts.push(`未尝试 ${unattempted} 首`);
       if (stopReason) parts.push(stopReason);
       useUiStore.getState().showToast(parts.join('，'));
-      choose(retryable.size ? retryable : null);
+      startTransition(() => choose(retryable.size ? retryable : null));
     }
     setBusy(false);
   }
 
   const headerEl = chosen ? (
-    <div className="sticky top-0 z-10 flex flex-wrap items-center gap-3 px-3 py-2 mb-1 rounded-xl bg-[var(--settings-card-bg)] backdrop-blur-xl text-xs">
-      <span>已选 {selected.length} 首</span>
-      {!busy && <>
-        <button onClick={() => choose(new Set(selected.length === tracks.length ? [] : tracks.map(t => t.uid)))}>
-          {selected.length === tracks.length ? '取消全选' : '全选'}</button>
-        <button
-          disabled={!selected.length}
-          onClick={() => {
-            const sourceId =
-              useUiStore.getState().activeView === 'playlist'
-                ? useLibraryStore.getState().activePlaylist?.id
-                : undefined;
-            void usePlayerStore
-              .getState()
-              .playTrack(selected[0], selected, sourceId ? { sourceId } : undefined);
-            choose(null);
-          }}
-        >
-          播放所选
-        </button>
-        <button disabled={!selected.length} onClick={() => {
-          const count = usePlayerStore.getState().appendQueuePage(selected);
-          useUiStore.getState().showToast('已加入队列 ' + count + ' 首');
-          choose(null);
-        }}>加入队列</button>
-        {lists.length > 0 && (
-          <select aria-label="收藏到歌单" className="max-w-36 bg-transparent" value="" onChange={e => void collect(e.target.value)}>
-            <option value="" disabled>收藏到歌单</option>
-            {lists.map(p => <option key={p.uid} value={p.uid}>{PROVIDER_META[p.provider].shortName} · {p.name}</option>)}
-          </select>
-        )}
-      </>}
-      <button className="ml-auto text-[var(--am-accent-text)]" onClick={() => { if (busy) cancel.current = true; else choose(null); }}>{busy ? '停止收藏' : '完成'}</button>
-    </div>
+    <ViewTransition default="none" enter="glaze-disclosure-in" exit="glaze-disclosure-out">
+      <div className="sticky top-0 z-10 flex flex-wrap items-center gap-3 px-3 py-2 mb-1 rounded-xl bg-[var(--settings-card-bg)] backdrop-blur-xl text-xs">
+        <span>已选 {selected.length} 首</span>
+        {!busy && <>
+          <button onClick={() => choose(new Set(selected.length === tracks.length ? [] : tracks.map(t => t.uid)))}>
+            {selected.length === tracks.length ? '取消全选' : '全选'}</button>
+          <button
+            disabled={!selected.length}
+            onClick={() => {
+              const sourceId =
+                useUiStore.getState().activeView === 'playlist'
+                  ? useLibraryStore.getState().activePlaylist?.id
+                  : undefined;
+              void usePlayerStore
+                .getState()
+                .playTrack(selected[0], selected, sourceId ? { sourceId } : undefined);
+              startTransition(() => choose(null));
+            }}
+          >
+            播放所选
+          </button>
+          <button disabled={!selected.length} onClick={() => {
+            const count = usePlayerStore.getState().appendQueuePage(selected);
+            useUiStore.getState().showToast('已加入队列 ' + count + ' 首');
+            startTransition(() => choose(null));
+          }}>加入队列</button>
+          {lists.length > 0 && (
+            <select aria-label="收藏到歌单" className="max-w-36 bg-transparent" value="" onChange={e => void collect(e.target.value)}>
+              <option value="" disabled>收藏到歌单</option>
+              {lists.map(p => <option key={p.uid} value={p.uid}>{PROVIDER_META[p.provider].shortName} · {p.name}</option>)}
+            </select>
+          )}
+        </>}
+        <button className="ml-auto text-[var(--am-accent-text)]" onClick={() => { if (busy) cancel.current = true; else startTransition(() => choose(null)); }}>{busy ? '停止收藏' : '完成'}</button>
+      </div>
+    </ViewTransition>
   ) : showHeader && tracks.length > 0 ? (
     <div
       className="flex items-center gap-3 px-3 pb-2 mb-1.5 text-[11px] font-medium select-none"
@@ -302,7 +305,7 @@ export function VirtualTrackList({
     >
       <span className="w-7 text-center shrink-0">#</span>
       <span className="flex-1 min-w-0">歌曲</span>
-      <button type="button" className="text-[var(--am-accent-text)]" title="Ctrl 多选，Shift 连选" onClick={() => choose(new Set())}>多选</button>
+      <button type="button" className="text-[var(--am-accent-text)]" title="Ctrl 多选，Shift 连选" onClick={() => startTransition(() => choose(new Set()))}>多选</button>
       {!hideAlbumColumn && (
         <span className="hidden md:block w-[26%] lg:w-[28%] shrink-0 pr-2">专辑</span>
       )}

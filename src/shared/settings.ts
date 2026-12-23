@@ -1,4 +1,5 @@
 import { sanitizeEqBands, sanitizeEqPreset, sanitizePlaybackRate } from './audio-eq';
+import { isOnlineProviderId } from './providers';
 import { isWindowMaterial } from './types';
 import type {
   AppSettings,
@@ -6,6 +7,7 @@ import type {
   DesktopLyricsBounds,
   LyricAlign,
   LyricFontSize,
+  OnlineProviderId,
   SmartTransitionDuration,
   ThemeMode,
   ThemePreference,
@@ -26,6 +28,7 @@ export const AUDIO_CACHE_MAX_MB_MIN = 0;
 export const AUDIO_CACHE_MAX_MB_MAX = 4096;
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
+  activeProvider: 'netease',
   themePreference: 'dark',
   windowMaterial: 'acrylic',
   ambientGlow: true,
@@ -62,6 +65,10 @@ const VALID_CLOSE_ACTIONS = new Set<CloseAction>(['tray', 'quit']);
 const VALID_LYRIC_FONT_SIZES = new Set<LyricFontSize>(['sm', 'md', 'lg']);
 const VALID_LYRIC_ALIGNS = new Set<LyricAlign>(['left', 'center']);
 const VALID_SMART_TRANSITION_DURATIONS = new Set<SmartTransitionDuration>([0, 3, 5, 8, 12]);
+
+export function sanitizeActiveProvider(raw: unknown): OnlineProviderId {
+  return isOnlineProviderId(raw) ? raw : DEFAULT_APP_SETTINGS.activeProvider;
+}
 
 export function sanitizeThemePreference(raw: unknown, fallback: ThemeMode = 'dark'): ThemePreference {
   return typeof raw === 'string' && VALID_THEME_PREFS.has(raw as ThemePreference)
@@ -173,6 +180,7 @@ export function sanitizeAppSettings(raw: unknown, fallbackTheme: ThemeMode = 'da
   const desktopLyricsBounds = sanitizeDesktopLyricsBounds(obj.desktopLyricsBounds);
 
   return {
+    activeProvider: sanitizeActiveProvider(obj.activeProvider),
     themePreference: sanitizeThemePreference(obj.themePreference, fallbackTheme),
     windowMaterial: sanitizeWindowMaterial(obj.windowMaterial),
     ambientGlow: typeof obj.ambientGlow === 'boolean' ? obj.ambientGlow : DEFAULT_APP_SETTINGS.ambientGlow,

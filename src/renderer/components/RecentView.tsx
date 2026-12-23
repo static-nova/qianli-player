@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, type MouseEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { getProviderDescriptor, hasProviderCapability } from '@shared/providers';
 import { History, Loader2, RefreshCw } from 'lucide-react';
 import { PlayIcon, ShuffleIcon } from './PlaybackIcons';
 import type { UnifiedTrack } from '@shared/types';
@@ -33,15 +34,20 @@ function formatRelativeTime(timestampMs: number): string {
 
 export function RecentView() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const neteaseStatus = useAuthStore((s) => s.statuses.netease);
-  const neteaseHealthy = neteaseStatus.loggedIn && !neteaseStatus.expired;
-  const neteaseAccountId = neteaseStatus.accountId ?? '';
-  const accountEpoch = useLibraryStore((s) => s.providerEpochs.netease);
+  const activeProvider = useUiStore((s) => s.activeProvider);
+  const providerMeta = getProviderDescriptor(activeProvider);
+  const supportsCloudRecent = hasProviderCapability(activeProvider, 'discover.recentPlayed');
+  const providerStatus = useAuthStore((s) => s.statuses[activeProvider]);
+  const providerHealthy = providerStatus.loggedIn && !providerStatus.expired;
+  const providerAccountId = providerStatus.accountId ?? '';
+  const accountEpoch = useLibraryStore((s) => s.providerEpochs[activeProvider]);
 
   const recentTracks = useLibraryStore((s) => s.recentTracks);
   const loadingRecent = useLibraryStore((s) => s.loadingRecent);
   const fetchRecentPlayed = useLibraryStore((s) => s.fetchRecentPlayed);
   const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
+
+  const [scope, setScope] = useState<'provider' | 'all'>('provider');
 
   const currentTrackUid = usePlayerStore((s) =>
     s.currentIndex >= 0 ? s.queue[s.currentIndex]?.uid ?? null : null
@@ -54,18 +60,26 @@ export function RecentView() {
   const showToast = useUiStore((s) => s.showToast);
 
   useEffect(() => {
-    void fetchRecentPlayed();
-  }, [fetchRecentPlayed, neteaseHealthy, neteaseAccountId, accountEpoch]);
+    void fetchRecentPlayed(scope === 'all' ? undefined : activeProvider);
+  }, [fetchRecentPlayed, activeProvider, scope, providerHealthy, providerAccountId, accountEpoch]);
 
-  const tracks = useMemo(() => recentTracks.map((item) => item.track), [recentTracks]);
+  const visibleEntries = useMemo(
+    () =>
+      scope === 'all'
+        ? recentTracks
+        : recentTracks.filter((item) => item.track.provider === activeProvider),
+    [recentTracks, scope, activeProvider]
+  );
+
+  const tracks = useMemo(() => visibleEntries.map((item) => item.track), [visibleEntries]);
   const timeLabelMap = useMemo(() => {
     const map = new Map<string, string>();
-    for (const item of recentTracks) {
+    for (const item of visibleEntries) {
       const label = formatRelativeTime(item.playedAt);
       if (label) map.set(item.track.uid, label);
     }
     return map;
-  }, [recentTracks]);
+  }, [visibleEntries]);
 
   const playableTracks = useMemo(() => tracks.filter((t) => t.playable), [tracks]);
 
@@ -142,7 +156,11 @@ export function RecentView() {
 
             <div className="flex items-center gap-1.5 mt-1.5 text-[12.5px]">
               <span className="font-semibold" style={{ color: 'var(--am-accent-text)' }}>
-                {neteaseHealthy ? '本地与云端同步' : '本地听歌记录'}
+                {scope === 'all'
+                  ? '全平台聚合记录'
+                  : supportsCloudRecent && providerHealthy
+                    ? `${providerMeta.shortName} · 本地与云端同步`
+                    : `${providerMeta.shortName} · 本机听歌记录`}
               </span>
               <span style={{ color: 'var(--text-muted)' }}>·</span>
               <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
@@ -151,9 +169,13 @@ export function RecentView() {
             </div>
 
             <p className="text-[12.5px] mt-1.5" style={{ color: 'var(--text-secondary)' }}>
-              {neteaseHealthy
-                ? '已聚合本机播放历史与网易云云端听歌记录（上限 100 首）'
-                : '当前展示本机最近播放记录，登录网易云可自动同步云端记录并支持听歌打卡'}
+              {scope === 'all'
+                ? '已聚合本机播放历史与已登录平台的云端听歌记录（上限 100 首）'
+                : supportsCloudRecent
+                  ? providerHealthy
+                    ? `已聚合本机播放历史与${providerMeta.name}云端听歌记录（上限 100 首）`
+                    : `当前展示${providerMeta.shortName}本机最近播放记录，登录${providerMeta.shortName}可同步云端记录`
+                  : `当前展示${providerMeta.name}本机最近播放记录（上限 100 首）`}
             </p>
 
             <div className="flex flex-wrap items-center gap-2.5 mt-5">
@@ -180,7 +202,7 @@ export function RecentView() {
 
               <button
                 type="button"
-                onClick={() => void fetchRecentPlayed()}
+                onClick={() => void fetchRecentPlayed(scope === 'all' ? undefined : activeProvider)}
                 disabled={loadingRecent}
                 className="qianli-press qianli-ripple h-9 px-3.5 rounded-[10px] text-[12.5px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-40 cursor-pointer"
                 style={{
@@ -193,17 +215,51 @@ export function RecentView() {
                 <span>刷新</span>
               </button>
 
-              {!neteaseHealthy && (
+              <div
+                className="inline-flex items-center p-0.5 rounded-[10px]"
+                style={{ background: 'var(--surface-1)', border: '1px solid var(--divider)' }}
+                role="tablist"
+                aria-label="最近播放筛选范围"
+              >
                 <button
                   type="button"
-                  onClick={() => openAuthModal('netease')}
+                  role="tab"
+                  aria-selected={scope === 'provider'}
+                  onClick={() => setScope('provider')}
+                  className="h-8 px-3 rounded-[8px] text-[12px] font-medium cursor-pointer transition-colors"
+                  style={{
+                    background: scope === 'provider' ? 'var(--am-accent-soft)' : 'transparent',
+                    color: scope === 'provider' ? 'var(--am-accent-text)' : 'var(--text-secondary)'
+                  }}
+                >
+                  仅{providerMeta.shortName}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={scope === 'all'}
+                  onClick={() => setScope('all')}
+                  className="h-8 px-3 rounded-[8px] text-[12px] font-medium cursor-pointer transition-colors"
+                  style={{
+                    background: scope === 'all' ? 'var(--am-accent-soft)' : 'transparent',
+                    color: scope === 'all' ? 'var(--am-accent-text)' : 'var(--text-secondary)'
+                  }}
+                >
+                  全部平台
+                </button>
+              </div>
+
+              {supportsCloudRecent && !providerHealthy && (
+                <button
+                  type="button"
+                  onClick={() => openAuthModal(activeProvider)}
                   className="qianli-press qianli-ripple h-9 px-3.5 rounded-[10px] text-[12px] font-medium cursor-pointer"
                   style={{
                     background: 'var(--am-accent-soft)',
                     color: 'var(--am-accent-text)'
                   }}
                 >
-                  扫码登录同步云端记录
+                  扫码登录{providerMeta.shortName}同步云端记录
                 </button>
               )}
             </div>

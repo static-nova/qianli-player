@@ -137,10 +137,10 @@ export const TrackRow = memo(function TrackRow({
             }}
             title={isCurrent ? '继续播放' : '播放'}
             aria-label={isCurrent ? `继续播放 ${track.title}` : `播放 ${track.title}`}
-            className="w-7 h-7 rounded-[7px] flex items-center justify-center cursor-pointer"
+            className="glaze-hover-swap w-7 h-7 rounded-[7px] flex items-center justify-center cursor-pointer"
           >
             <span
-              className={`text-[12px] tabular-nums group-hover:hidden ${
+              className={`text-[12px] tabular-nums ${
                 isCurrent ? 'font-semibold' : ''
               }`}
               style={{ color: isCurrent ? 'var(--am-accent-text)' : 'var(--text-muted)' }}
@@ -148,7 +148,7 @@ export const TrackRow = memo(function TrackRow({
               {String(index + 1).padStart(2, '0')}
             </span>
             <Play
-              className="w-3.5 h-3.5 hidden group-hover:block fill-current"
+              className="w-3.5 h-3.5 fill-current"
               style={{ color: 'var(--am-accent)' }}
             />
           </button>

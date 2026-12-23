@@ -877,7 +877,8 @@ describe('player-store smart transition integration', () => {
       resolveLyrics({ ok: true, data: [{ timeMs: 1000, text: '异步回填歌词' }] });
       await vi.waitFor(() => {
         expect(usePlayerStore.getState().lyricsStatus).toBe('ready');
-        expect(usePlayerStore.getState().lyrics).toEqual([{ timeMs: 1000, text: '异步回填歌词' }]);
+        expect(usePlayerStore.getState().lyrics).toMatchObject([{ timeMs: 1000, text: '异步回填歌词' }]);
+        expect(usePlayerStore.getState().lyrics[0].words?.map(w => w.text).join('')).toBe('异步回填歌词');
       });
     } finally {
       initSpy.mockRestore();

@@ -1,3 +1,6 @@
+import { useDisplayedEntry } from './NavigationPage';
+import { SlidingPill } from './SlidingIndicator';
+import { artworkName, SafeViewTransition as ViewTransition } from '@renderer/utils/view-transition';
 import { hasProviderCapability, ONLINE_PROVIDERS, PROVIDER_META } from '@shared/providers';
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import {
@@ -68,6 +71,7 @@ function shuffleCopy(tracks: UnifiedTrack[]): UnifiedTrack[] {
 }
 
 export function PlaylistView() {
+  const morph = useUiStore((s) => s.morphArtwork);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const statuses = useAuthStore((s) => s.statuses);
   const playlists = useLibraryStore((s) => s.playlists);
@@ -103,7 +107,7 @@ export function PlaylistView() {
   });
   const [subscribing, setSubscribing] = useState(false);
 
-  const entry = useUiStore((s) => s.navHistory[s.navIndex]);
+  const entry = useDisplayedEntry();
   const provider = activePlaylist?.provider ?? ONLINE_PROVIDERS[0];
   const viewKey = (statuses[provider].accountId ?? 'guest') + '/' + activePlaylist?.uid;
   const restoreTop = useRef<number | null>(null);
@@ -371,12 +375,14 @@ export function PlaylistView() {
             }}
           >
             {showCoverImg ? (
-              <img
-                src={activePlaylist.coverUrl}
-                alt={activePlaylist.name}
-                onError={() => setCoverBrokenUid(activePlaylist.uid)}
-                className="w-full h-full object-cover"
-              />
+              <ViewTransition name={artworkName(morph, activePlaylist.uid)} default="none" share="glaze-art-morph">
+                <img
+                  src={activePlaylist.coverUrl}
+                  alt={activePlaylist.name}
+                  onError={() => setCoverBrokenUid(activePlaylist.uid)}
+                  className="w-full h-full object-cover"
+                />
+              </ViewTransition>
             ) : activePlaylist.isLiked ? (
               <Heart
                 className="w-14 h-14 fill-current"
@@ -491,12 +497,13 @@ export function PlaylistView() {
                 <div
                   role="group"
                   aria-label="歌单曲目排序"
-                  className="inline-flex items-center p-[3px] rounded-[9px] shrink-0"
+                  className="relative isolate glaze-tabs inline-flex items-center p-[3px] rounded-[9px] shrink-0"
                   style={{
                     background: 'var(--surface-1)',
                     border: '1px solid var(--divider)'
                   }}
                 >
+                  <SlidingPill className="rounded-[7px]" />
                   {SORT_OPTIONS.map((opt) => {
                     const active = sortKey === opt.key;
                     return (

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CredentialStore } from '@main/storage/credential-store';
+import { encryptEapi } from '@main/providers/netease/netease-eapi';
+import type { CredentialStore, ProviderCredentialPayload } from '@main/storage/credential-store';
 import { ProviderError } from '@main/providers/provider.interface';
 
 const ncmMocks = vi.hoisted(() => ({
@@ -55,8 +56,15 @@ import { ProviderRegistry } from '@main/providers/registry';
 
 function createCredentialStore(initialCookie = 'MUSIC_U=mock'): CredentialStore {
   let cookie = initialCookie;
+  let payload: ProviderCredentialPayload | undefined;
   return {
     getCookie: () => cookie,
+    getCredentialPayload: () => payload,
+    setCredentialPayload: (_provider: string, value: ProviderCredentialPayload) => {
+      payload = value;
+      cookie = value.cookie ?? '';
+      return { persistence: 'persisted' };
+    },
     setCookie: (_provider: string, nextCookie: string) => {
       cookie = nextCookie;
     },
@@ -321,7 +329,7 @@ describe('NeteaseProvider', () => {
       const passedParams = ncmMocks.login_qr_check.mock.calls[0][0] as Record<string, unknown>;
       expect(passedParams).not.toHaveProperty('cookie');
 
-      ncmMocks.user_account.mockRejectedValueOnce(new Error('socket hang up'));
+      ncmMocks.user_account.mockRejectedValueOnce(new Error('socket hang up')).mockRejectedValueOnce(new Error('offline'));
       const netErrStatus = await provider.getAuthStatus();
       expect(netErrStatus).toEqual({ provider: 'netease', loggedIn: false, offline: true });
 
@@ -387,7 +395,7 @@ describe('NeteaseProvider', () => {
     it('Item 01: propagates credential persistence failure on logout and manual login', async () => {
       const fakeStore = {
         getCookie: () => 'MUSIC_U=saved',
-        setCookie: vi.fn(() => ({ persistence: 'failed', reason: 'disk-error' })),
+        setCredentialPayload: vi.fn(() => ({ persistence: 'failed', reason: 'disk-error' })),
         clearCookie: vi.fn(() => ({ persistence: 'failed', reason: 'disk-error', logoutMarkerWritten: false }))
       } as unknown as CredentialStore;
       const provider = new NeteaseProvider(fakeStore);
@@ -1723,5 +1731,104 @@ describe('NeteaseProvider', () => {
       expect((await provider.searchComposite('k', 'album', 1, 5)).nextOffset).toBe(6);
       expect((await provider.searchComposite('k', 'artist', 1, 8)).nextOffset).toBe(9);
     });
+  });
+});
+
+describe('网易云 PC 取链和离线会话', () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  it('使用固定 eapi 测试向量', () => {
+    expect(encryptEapi('/api/test', {})).toBe(
+      '4DC723619A991588865191FD2F319BAD89A665F3FF2B75B10678911D4E9910E4690E5F68E0095E53773148F1312770C2786A0951D5B32887C8AE362CEF057841F3A83A42DA35956C149F335E924490D4'
+    );
+  });
+
+  it('优先 PC，异常或缺链接时依次使用 weapi 和经典接口', async () => {
+    const url = 'https://m7.music.126.net/test.flac';
+    const body = { code: 200, data: [{ url }] };
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(body))
+      .mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce(Response.json({ data: [] }));
+    const provider = new NeteaseProvider(createCredentialStore(), { fetchImpl });
+    expect((await provider.resolveRawStream('1', 'sky')).url).toBe(url);
+    expect(fetchImpl.mock.calls[0][0]).toBe('https://interfacepc.music.163.com/eapi/song/enhance/player/url/v1');
+    expect(new Headers(fetchImpl.mock.calls[0][1]?.headers).get('cookie')).toContain('os=pc');
+    expect(ncmMocks.song_url_v1).not.toHaveBeenCalled();
+    ncmMocks.song_url_v1.mockResolvedValueOnce({ body }).mockResolvedValue({ body: { data: [] } });
+    expect((await provider.resolveRawStream('1')).url).toBe(url);
+    expect(ncmMocks.song_url).not.toHaveBeenCalled();
+    ncmMocks.song_url.mockResolvedValueOnce({ body });
+    expect((await provider.resolveRawStream('1')).url).toBe(url);
+    expect(ncmMocks.song_url).toHaveBeenCalledOnce();
+  });
+
+  it.each([8821, 462, -462])('扫码和 PC 风控 %i 不重试、不透传响应文案', async code => {
+    const body = { code, message: 'sensitive' };
+    const provider = new NeteaseProvider(createCredentialStore(), { fetchImpl: async () => Response.json(body) });
+    ncmMocks.login_qr_check.mockResolvedValueOnce({ body });
+    await expect(provider.pollQrLogin('k')).rejects.toMatchObject({ code: 'RATE_LIMITED', message: '触发安全验证，建议改用 Cookie 登录' });
+    await expect(provider.resolveRawStream('1')).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+    expect(ncmMocks.song_url_v1).not.toHaveBeenCalled();
+  });
+
+  it('接受纯 MUSIC_U 并在重启断网重试后恢复资料', async () => {
+    const store = createCredentialStore('');
+    ncmMocks.user_account.mockResolvedValueOnce({ body: { profile: { userId: 42, nickname: '甲' } } })
+      .mockRejectedValue(new Error('offline'));
+    await new NeteaseProvider(store).setManualCookie(' 1234567890abcdef ');
+    expect(store.getCredentialPayload('netease')).toMatchObject({
+      cookie: 'MUSIC_U=1234567890abcdef', accountId: '42', extra: { nickname: '甲', deviceId: expect.any(String) }
+    });
+    expect(await new NeteaseProvider(store).getAuthStatus()).toMatchObject({
+      loggedIn: true, offline: true, nickname: '甲', accountId: '42'
+    });
+    expect(ncmMocks.user_account).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('网易云云盘与歌单', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    ncmMocks.user_cloud.mockResolvedValueOnce({ body: { data: [
+      { simpleSong: { id: '11' }, privateCloud: { songId: '9007199254740993', songName: '录音', artist: '甲', album: '自制' } },
+      { simpleSong: { id: 22 }, songId: '33' }
+    ] } });
+  });
+
+  it('保留嵌套云盘字符串 ID，云盘无链接时回退主 ID', async () => {
+    const provider = new NeteaseProvider(createCredentialStore(), { enablePcEapi: false });
+    const { tracks } = await provider.getUserCloud();
+    expect(tracks[0]).toMatchObject({
+      id: '11', cloudSongId: '9007199254740993', title: '录音', artists: ['甲'], album: '自制'
+    });
+    const url = 'https://m7.music.126.net/main.mp3';
+    ncmMocks.song_url_v1.mockImplementation(({ id }) => ({ body: { data: [{ url: id === '11' ? url : null }] } }));
+    ncmMocks.song_url.mockResolvedValue({ body: { data: [] } });
+    await expect(provider.resolveRawStream('11', 'standard')).resolves.toMatchObject({ url });
+    expect(ncmMocks.song_url_v1.mock.calls.map(([p]) => p.id)).toEqual(['9007199254740993', '11']);
+  });
+
+  it('主 ID 无歌词才补查云盘，登出后停止补查', async () => {
+    const provider = new NeteaseProvider(createCredentialStore(), { enablePcEapi: false });
+    await provider.getUserCloud();
+    ncmMocks.lyric_new.mockResolvedValueOnce({ body: { nolyric: true } })
+      .mockResolvedValueOnce({ body: { lrc: { lyric: '[00:01.00]云盘歌词' } } });
+    expect((await provider.getLyrics('22'))[0]?.text).toBe('云盘歌词');
+    expect(ncmMocks.lyric_new.mock.calls.map(([p]) => p.id)).toEqual(['22', '33']);
+    await provider.logout();
+    expect(await provider.getLyrics('22')).toEqual([]);
+  });
+
+  it('分页复用歌单内歌曲，仅补查缺项并按 trackIds 保序', async () => {
+    const provider = new NeteaseProvider(createCredentialStore(), { enablePcEapi: false });
+    ncmMocks.playlist_detail.mockResolvedValueOnce({ body: { playlist: {
+      trackIds: [1, 2, 3, 4].map(id => ({ id })),
+      tracks: [{ id: 4, name: '末曲' }, { id: 2, pc: { sn: '录音' } }]
+    }, privileges: [{ id: 2, st: -1 }] } });
+    ncmMocks.song_detail.mockResolvedValueOnce({ body: { songs: [{ id: 3 }, { id: 1 }] } });
+    const page = await provider.getPlaylistTracks('88', 3);
+    expect(page.map(t => t.id)).toEqual(['1', '2', '3']);
+    expect(page[1]).toMatchObject({ title: '录音', playable: false });
+    expect((await provider.getPlaylistTracks('88', 1, 3))[0].title).toBe('末曲');
+    expect(ncmMocks.song_detail.mock.calls.map(([p]) => p.ids)).toEqual(['1,3']);
   });
 });

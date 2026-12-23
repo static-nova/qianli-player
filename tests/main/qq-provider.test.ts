@@ -69,7 +69,8 @@ it('shares a near-expiry refresh across authenticated requests, rotating the str
   const all = await Promise.all([provider.getAuthStatus(), provider.getAuthStatus()]);
   expect(all.map(a => a.loggedIn)).toEqual([true, true]);
   expect(body(0).req_0).toMatchObject({ method: 'Login', param: { loginMode: 2, refresh_token: 'secret' } });
-  expect(fetchImpl.mock.calls.length).toBe(3);
+  expect(fetchImpl.mock.calls.map((_, i) => body(i).req_0.method).sort()).toEqual(
+    ['GetHomepageHeader', 'GetHomepageHeader', 'GetLoginUserInfo', 'GetLoginUserInfo', 'Login']);
   expect(saved()?.cookie).toContain('qm_keyst=renewed');
   expect(saved()?.refreshToken).toBe('new-token');
   expect(saved()?.expiresAt).toBeGreaterThan(Date.now());
@@ -255,14 +256,13 @@ it.each([
     .mockResolvedValueOnce(rpc({ midurlinfo: [{ purl: filename }] }));
   await provider.resolveRawStream('SongId', 'hires');
   expect(body(1).req_0.param.filename).toEqual([filename]);
-  expect(fetchImpl).toHaveBeenCalledTimes(2);
+  expect(fetchImpl).toHaveBeenCalledTimes(filename.startsWith('RS01') ? 3 : 2);
 });
 
 it('treats official trial URLs as previews and rejects an unavailable track', async () => {
   const { provider, fetchImpl } = fixture();
   fetchImpl.mockResolvedValueOnce(rpc({ track_info: track }))
     .mockResolvedValueOnce(rpc({ midurlinfo: [{ purl: 'C400FileId.m4a', is_try: 1 }] }))
-    .mockResolvedValueOnce(rpc({ track_info: track }))
     .mockResolvedValueOnce(rpc({ midurlinfo: [{ purl: 'bad.bin' }] }));
   expect(await provider.resolveRawStream('SongId', 'standard')).toMatchObject({ quality: 'standard', isPreviewOnly: true });
   await expect(provider.resolveRawStream('SongId', 'standard')).rejects.toMatchObject({ provider: 'qq', code: 'UNAVAILABLE_TRACK' });
@@ -271,7 +271,8 @@ it('treats official trial URLs as previews and rejects an unavailable track', as
 it('reads clear QRC and falls back to timed LRC with translation', async () => {
   const { provider, fetchImpl } = fixture();
   const encoded = (s: string) => Buffer.from(s).toString('base64');
-  fetchImpl.mockResolvedValueOnce(rpc({ qrc: encoded('[1000,500]夜(1000,500)') }))
+  fetchImpl.mockResolvedValueOnce(rpc({ track_info: track }))
+    .mockResolvedValueOnce(rpc({ qrc: encoded('[1000,500]夜(1000,500)') }))
     .mockResolvedValueOnce(rpc({ lyric: encoded('[00:01.00]夜'), trans: encoded('[00:01.00]night') }));
   expect(await provider.getLyrics('SongId')).toMatchObject([{ text: '夜', words: [{ startMs: 1000, text: '夜' }] }]);
   expect(await provider.getLyrics('SongId')).toMatchObject([{ text: '夜', translation: 'night' }]);
@@ -396,31 +397,31 @@ it('resolveRawStream avoids false preview on full VIP stream, reports L400 as st
   expect(body(1).req_0.param.guid).toBe(body(1).comm.guid);
 
   // 2) 显式 is_try=0 覆盖元数据提示
-  fetchImpl.mockResolvedValueOnce(rpc({ track_info: vipHintTrack }))
-    .mockResolvedValueOnce(rpc({ midurlinfo: [{ purl: 'C400FileId.m4a?vkey=ok', is_try: 0 }] }));
+
+  fetchImpl.mockResolvedValueOnce(rpc({ midurlinfo: [{ purl: 'C400FileId.m4a?vkey=ok', is_try: 0 }] }));
   expect(await provider.resolveRawStream('SongId', 'standard')).toMatchObject({ quality: 'standard', isPreviewOnly: false });
 
   // 3) 无显式 is_try 标记的 C400 + pay_play=1/try=1 -> 视为试听
-  fetchImpl.mockResolvedValueOnce(rpc({ track_info: vipHintTrack }))
-    .mockResolvedValueOnce(rpc({ midurlinfo: [{ purl: 'C400FileId.m4a?vkey=ok' }] }));
+
+  fetchImpl.mockResolvedValueOnce(rpc({ midurlinfo: [{ purl: 'C400FileId.m4a?vkey=ok' }] }));
   expect(await provider.resolveRawStream('SongId', 'standard')).toMatchObject({ quality: 'standard', isPreviewOnly: true });
 
   // 4) 请求 hires 返回 L400 试听 -> 报告 standard / 96000 / isPreviewOnly: true
-  fetchImpl.mockResolvedValueOnce(rpc({ track_info: track }))
-    .mockResolvedValueOnce(rpc({ midurlinfo: [{ purl: 'L400FileId.m4a?vkey=ok' }] }));
+
+  fetchImpl.mockResolvedValueOnce(rpc({ midurlinfo: [{ purl: 'L400FileId.m4a?vkey=ok' }] }));
   expect(await provider.resolveRawStream('SongId', 'hires')).toMatchObject({
     quality: 'standard', bitrate: 96000, isPreviewOnly: true
   });
 
   // 5) 单档位 NETWORK_ERROR 自动降级到下一档位
-  fetchImpl.mockResolvedValueOnce(rpc({ track_info: track }))
-    .mockRejectedValueOnce(new Error('timeout'))
+
+  fetchImpl.mockRejectedValueOnce(new Error('timeout'))
     .mockResolvedValueOnce(rpc({ midurlinfo: [{ purl: 'M800FileId.mp3?vkey=ok' }] }));
   expect(await provider.resolveRawStream('SongId', 'lossless')).toMatchObject({ quality: 'exhigh', isPreviewOnly: false });
 
   // 6) RATE_LIMITED 立即上抛，不吞错继续请求低档位
-  fetchImpl.mockResolvedValueOnce(rpc({ track_info: track }))
-    .mockResolvedValueOnce(rpc({}, 429));
+
+  fetchImpl.mockResolvedValueOnce(rpc({}, 429));
   await expect(provider.resolveRawStream('SongId', 'lossless')).rejects.toMatchObject({ code: 'RATE_LIMITED', provider: 'qq' });
 });
 
@@ -475,7 +476,8 @@ it('falls back to public lyrics cgi on GuestRestriction, short-circuits blank se
   const { provider, fetchImpl } = fixture();
   const encoded = (s: string) => Buffer.from(s).toString('base64');
 
-  fetchImpl.mockResolvedValueOnce(rpc({}, 2001))
+  fetchImpl.mockResolvedValueOnce(rpc({ track_info: track }))
+    .mockResolvedValueOnce(rpc({}, 2001))
     .mockResolvedValueOnce(Response.json({ code: 0, lyric: encoded('[00:01.00]公开歌词'), trans: encoded('[00:01.00]public') }));
   expect(await provider.getLyrics('SongId')).toEqual([{ timeMs: 1000, text: '公开歌词', translation: 'public' }]);
 
@@ -489,4 +491,216 @@ it('falls back to public lyrics cgi on GuestRestriction, short-circuits blank se
   let reported: [number, number | undefined] | undefined;
   expect(await provider.getPlaylistTracks('88', 200, 0, (total, nextOffset) => { reported = [total, nextOffset]; })).toEqual([]);
   expect(reported).toEqual([0, 0]);
+});
+it('keeps manual WX metadata separate and ignores inactive and audiobook badges', async () => {
+  const { provider, fetchImpl, saved, body } = fixture();
+  fetchImpl.mockResolvedValueOnce(rpc(profile)).mockResolvedValueOnce(rpc({
+    UserInfo: { EncryptedUin: 'enc' }, VipIconList: ['bookvip/svip', '/audio/svip', 'svip_gray.png', 'green.png']
+  }));
+  const result = await provider.setManualCookie(session.cookie +
+    '; wxuin=12345; wxopenid=open; wxunionid=union; refresh_key=r; psrf_qqrefresh_token=t; euin=e; psrf_musickey_createtime=10; other=x');
+  expect(result.vipLabel).toBe('绿钻 VIP');
+  expect(body(0).comm.openid).toBe('open');
+  expect(new Headers(fetchImpl.mock.calls[0][1]?.headers).get('User-Agent')).toContain('Chrome/');
+  expect(saved()).toMatchObject({
+    cookie: 'uin=12345; qqmusic_uin=12345; qm_keyst=original; qqmusic_key=original; tmeLoginType=1',
+    refreshToken: 't', extra: { refresh_key: 'r', openid: 'open', unionid: 'union',
+      encrypt_uin: 'e', encryptUin: 'enc', psrf_musickey_createtime: '10' }
+  });
+});
+
+it('renews WX using only refresh_key and cools down after a failed exchange', async () => {
+  const { provider, fetchImpl, saved, body } = fixture({ ...session, loginType: 'wx', refreshToken: undefined,
+    extra: { refresh_key: 'r', openid: 'open', unionid: 'union' }, expiresAt: 1 });
+  fetchImpl.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(rpc(login))
+    .mockImplementation(async () => rpc(profile));
+  await provider.getAuthStatus();
+  await provider.getAuthStatus();
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+  expect(saved()?.extra?.refresh_key).toBe('r');
+  expect(body(0)).toMatchObject({ comm: { openid: 'open' }, req_0: { param: {
+    loginMode: 1, strAppid: 'wx48db31d50e334801', str_musicid: '12345', refresh_key: 'r', unionid: 'union'
+  } } });
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 181000);
+  try {
+    expect((await provider.getAuthStatus()).loggedIn).toBe(true);
+    expect(saved()?.refreshToken).toBe('new-token');
+  } finally { now.mockRestore(); }
+});
+
+it('retries artist albums, album songs and lyrics without login on 104403 and parses roma', async () => {
+  const { provider, fetchImpl, body } = fixture(session);
+  const encoded = (text: string) => Buffer.from('[00:01.00]' + text).toString('base64');
+  fetchImpl.mockImplementation(async (_, init) => {
+    const { req_0, comm } = JSON.parse(String(init?.body));
+    switch (req_0.method) {
+      case 'GetSingerDetail': return rpc({ singer_list: [{ basic_info: { name: 'A' } }] });
+      case 'GetAlbumList': return comm.ct === 24 ? rpc({ albumList: [{ mid: 'A' }] }) : rpc({}, 104403);
+      case 'GetAlbumSongList': return comm.ct === 24 ? rpc({ songList: [track] }) : rpc({}, 104403);
+      case 'get_song_detail_yqq': return rpc({ track_info: track });
+      case 'GetPlayLyricInfo': return comm.ct === 24 ? rpc({ lyric: encoded('夜'), roma: encoded('ye') }) : rpc({}, 104403);
+      default: return rpc({});
+    }
+  });
+  expect((await provider.getArtistDetail('Singer')).albums[0].id).toBe('A');
+  expect((await provider.getAlbumDetail('A')).tracks[0].id).toBe(track.mid);
+  expect(await provider.getLyrics(track.mid)).toMatchObject([{ romanization: 'ye' }]);
+  const retries = fetchImpl.mock.calls.map((_, i) => body(i)).filter(b => b.comm.ct === 24);
+  expect(retries.map(b => b.req_0.method)).toEqual(['GetAlbumList', 'GetAlbumSongList', 'GetPlayLyricInfo']);
+  expect(retries[2].req_0.param).toMatchObject({ songID: 123, roma: 1 });
+  for (const [, init] of fetchImpl.mock.calls) {
+    if (JSON.parse(String(init?.body)).comm.ct === 24) expect(new Headers(init?.headers).has('cookie')).toBe(false);
+  }
+});
+
+it('deduplicates playlist rows and caches file metadata for stream requests until expiry', async () => {
+  const { provider, fetchImpl, body } = fixture({ ...session, extra: { encryptUin: 'enc' } });
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+  try {
+    fetchImpl.mockResolvedValueOnce(rpc({ songlist: [track, track] })).mockImplementation(async (_, init) =>
+      JSON.parse(String(init?.body)).req_0.method === 'get_song_detail_yqq' ? rpc({ track_info: track }) :
+        rpc({ midurlinfo: [{ purl: 'C400FileId.m4a' }] }));
+    expect(await provider.getPlaylistTracks('1')).toHaveLength(1);
+    expect(body(0).req_0.param.enc_host_uin).toBe('enc');
+    await provider.resolveRawStream(track.mid, 'standard');
+    await provider.resolveRawStream(track.mid, 'standard');
+    expect(body(1).req_0.param.filename).toEqual(['C400FileIdFileId.m4a']);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    now.mockReturnValue(Date.now() + 1800001);
+    await provider.resolveRawStream(track.mid, 'standard');
+    expect(body(3).req_0.method).toBe('get_song_detail_yqq');
+  } finally { now.mockRestore(); }
+});
+
+it('stops all vkey retries on -1314', async () => {
+  const { provider, fetchImpl } = fixture();
+  fetchImpl.mockResolvedValueOnce(rpc({ track_info: track })).mockResolvedValueOnce(rpc({ midurlinfo: [{ result: -1314 }] }));
+  await expect(provider.resolveRawStream(track.mid, 'hires')).rejects.toMatchObject({
+    code: 'UNAVAILABLE_TRACK', message: expect.stringContaining('版权')
+  });
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+});
+
+it('exhausts UrlGetVkey before Android filename, automatic and Web CgiGetVkey', async () => {
+  const { provider, fetchImpl, body } = fixture(session);
+  fetchImpl.mockResolvedValueOnce(rpc({ track_info: track })).mockResolvedValueOnce(rpc({}))
+    .mockResolvedValueOnce(rpc({})).mockResolvedValueOnce(rpc({}))
+    .mockResolvedValueOnce(rpc({ midurlinfo: [{ purl: 'C400FileId.m4a' }] }));
+  expect((await provider.resolveRawStream(track.mid, 'standard')).quality).toBe('standard');
+  expect(body(1).req_0.method).toBe('UrlGetVkey');
+  expect(body(2).req_0).toMatchObject({ method: 'CgiGetVkey', param: { filename: ['C400FileId.m4a'] } });
+  expect(body(3).req_0.param.filename).toBeUndefined();
+  expect(body(4).comm.ct).toBe(24);
+  expect(body(4).req_0.param.loginflag).toBe(0);
+});
+
+it.each([403, 404, 410, 500, 0])('probes RS01 before serving it (status %i)', async status => {
+  const { provider, fetchImpl, body } = fixture();
+  fetchImpl.mockResolvedValueOnce(rpc({ track_info: track }))
+    .mockResolvedValueOnce(rpc({ midurlinfo: [{ purl: 'RS01FileId.flac?k=1' }] }));
+  if (status) fetchImpl.mockResolvedValueOnce(new Response(null, { status }));
+  else fetchImpl.mockRejectedValueOnce(new Error('timeout'));
+  fetchImpl.mockResolvedValueOnce(rpc({ midurlinfo: [{ purl: 'F000FileId.flac?k=1' }] }));
+  const stream = await provider.resolveRawStream(track.mid, 'hires');
+  expect(fetchImpl.mock.calls[2][1]?.method).toBe('HEAD');
+  expect(new Headers(fetchImpl.mock.calls[2][1]?.headers).get('Referer')).toBe('https://y.qq.com/');
+  const downgrade = [403, 404, 410].includes(status);
+  if (downgrade) expect(body(3).req_0.param.filename).toEqual(['F000FileIdFileId.flac']);
+  expect(stream.quality).toBe(downgrade ? 'lossless' : 'hires');
+  expect(stream.fallbackUrls).toContain(stream.url.replace('isure.', 'ws.'));
+  expect(stream.fallbackUrls).toContain(stream.url.replace('https:', 'http:'));
+});
+
+it('getHomeDiscover loads personalized daily tracks when logged in, maps object covers, dedupes rows, and rotates curated offset', async () => {
+  const { provider, fetchImpl, body } = fixture(session);
+  const feedItem = (id: number, cover: Record<string, string>) => ({
+    Playlist: { basic: { tid: id, title: `歌单${id}`, cover, song_cnt: 12 } }
+  });
+  const curatedFroms: number[] = [];
+  let dailyCall = 0;
+  fetchImpl.mockImplementation(async (_url, init) => {
+    const req = JSON.parse(String(init?.body)).req_0;
+    if (req.method === 'uniform_get_Dissinfo') {
+      dailyCall++;
+      return dailyCall === 1
+        ? rpc({ songlist: [{ mid: 'DailyA', title: '日推A' }, { mid: 'DailyA', title: '重复A' }] })
+        : rpc({ songlist: [] });
+    }
+    if (req.method === 'get_new_song_info') {
+      return rpc({ songlist: [{ mid: 'NewSong', title: '新歌' }] });
+    }
+    if (req.method === 'GetRecommendFeed') {
+      if (req.param.From === 0) {
+        return rpc({ List: dailyCall <= 1 ? [feedItem(101, { big_url: 'http://p.qpic.cn/big.jpg' })] : [] });
+      }
+      curatedFroms.push(req.param.From);
+      return rpc({
+        List: dailyCall <= 1
+          ? [feedItem(101, { default_url: 'http://p.qpic.cn/dup.jpg' }), feedItem(202, { default_url: 'http://p.qpic.cn/def.jpg' })]
+          : []
+      });
+    }
+    return rpc({});
+  });
+
+  const first = await provider.getHomeDiscover();
+  expect(first.dailyIsPersonalized).toBe(true);
+  expect(first.dailyTracks.map(t => t.id)).toEqual(['DailyA']);
+  expect(first.recommendPlaylists).toEqual([
+    expect.objectContaining({ id: '101', coverUrl: 'https://p.qpic.cn/big.jpg' })
+  ]);
+  expect(first.curatedPlaylists).toEqual([
+    expect.objectContaining({ id: '202', coverUrl: 'https://p.qpic.cn/def.jpg' })
+  ]);
+  expect(body(0).req_0).toMatchObject({ module: 'music.srfDissInfo.aiDissInfo', method: 'uniform_get_Dissinfo', param: { dirid: 202 } });
+  expect(curatedFroms[0]).toBe(12);
+
+  const second = await provider.getHomeDiscover();
+  expect(second.dailyIsPersonalized).toBe(false);
+  expect(second.dailyTracks.map(t => t.id)).toEqual(['NewSong']);
+  expect(curatedFroms[1]).toBe(24);
+});
+
+it('getHomeDiscover falls back from new song to toplist 26 when anonymous', async () => {
+  const { provider, fetchImpl, body } = fixture();
+  fetchImpl
+    .mockRejectedValueOnce(new Error('down'))
+    .mockResolvedValueOnce(rpc({ List: [] }))
+    .mockResolvedValueOnce(rpc({ List: [] }))
+    .mockResolvedValueOnce(rpc({ songInfoList: [{ mid: 'TopSong', title: '热歌' }] }));
+
+  const data = await provider.getHomeDiscover();
+  expect(data.dailyIsPersonalized).toBe(false);
+  expect(data.dailyTracks.map(t => t.id)).toEqual(['TopSong']);
+  expect(body(3).req_0).toMatchObject({ module: 'musicToplist.ToplistInfoServer', method: 'GetDetail', param: { topId: 26 } });
+});
+
+it('getPersonalFm rotates radar pages, retries page 1 on empty, filters dismissed IDs, enforces 200 cap, and resets on logout', async () => {
+  const { provider, fetchImpl, body } = fixture(session);
+  fetchImpl.mockResolvedValueOnce(rpc({ VecSongs: [{ Track: { mid: 'Radar1', title: '雷达1' } }, { Track: { mid: 'Radar2', title: '雷达2' } }] }));
+  const batch1 = await provider.getPersonalFm();
+  expect(batch1.map(t => t.id)).toEqual(['Radar1', 'Radar2']);
+  expect(body(0).req_0).toMatchObject({ module: 'music.recommend.TrackRelationServer', method: 'GetRadarSong', param: { Page: 1 } });
+
+  await provider.trashPersonalFm('Radar1');
+  fetchImpl
+    .mockResolvedValueOnce(rpc({ VecSongs: [] }))
+    .mockResolvedValueOnce(rpc({ VecSongs: [{ Track: { mid: 'Radar1', title: '雷达1' } }, { Track: { mid: 'Radar3', title: '雷达3' } }] }));
+  const batch2 = await provider.getPersonalFm();
+  expect(body(1).req_0.param.Page).toBe(2);
+  expect(body(2).req_0.param.Page).toBe(1);
+  expect(batch2.map(t => t.id)).toEqual(['Radar3']);
+
+  for (let i = 0; i < 200; i++) {
+    await provider.trashPersonalFm(`Evict${i}`);
+  }
+  fetchImpl.mockResolvedValueOnce(rpc({ VecSongs: [{ Track: { mid: 'Radar1', title: '雷达1' } }, { Track: { mid: 'Evict199', title: '保留屏蔽' } }] }));
+  const batch3 = await provider.getPersonalFm();
+  expect(batch3.map(t => t.id)).toEqual(['Radar1']);
+
+  await provider.logout();
+  fetchImpl.mockResolvedValueOnce(rpc({ VecSongs: [{ Track: { mid: 'Evict199', title: '恢复推荐' } }] }));
+  const afterLogout = await provider.getPersonalFm();
+  expect(body(4).req_0.param.Page).toBe(1);
+  expect(afterLogout.map(t => t.id)).toEqual(['Evict199']);
 });

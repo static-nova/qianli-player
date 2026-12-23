@@ -1,7 +1,13 @@
 import { getProviderDescriptor, isOnlineProviderId } from '@shared/providers';
-import { sanitizeAppSettings } from '@shared/settings';
-import { parseAudioQuality } from '@shared/audio-quality';
+import { sanitizeActiveProvider, sanitizeAppSettings } from '@shared/settings';
+import {
+  clampQualityForProvider,
+  parseAudioQuality,
+  sanitizeProviderQualities
+} from '@shared/audio-quality';
+import type { AudioQuality, OnlineProviderId } from '@shared/types';
 import { useUiStore } from './ui-store';
+import { switchActiveProvider } from './provider-switch';
 import { usePlayerStore } from './player-store';
 import { loadLabels, readPlaylistOrder, saveLabels, savePlaylistOrder, type PlaylistLabels } from './playlist-order';
 
@@ -14,12 +20,21 @@ function accountScopes(input: string | string[]) {
 }
 
 export function createBackup(scope: string | string[]) {
-  const settings = sanitizeAppSettings(useUiStore.getState().settings);
+  const ui = useUiStore.getState();
+  const player = usePlayerStore.getState();
+  const settings = sanitizeAppSettings(ui.settings);
   // 不携带设备标识、凭证、播放历史和本地曲库路径。
   settings.audioOutputDeviceId = '';
+  const qualities: Record<OnlineProviderId, AudioQuality> = {
+    netease: clampQualityForProvider('netease', player.audioQualityByProvider?.netease ?? player.audioQuality),
+    qq: clampQualityForProvider('qq', player.audioQualityByProvider?.qq ?? 'hires')
+  };
   return {
-    type: 'qianli-preferences', version: 2, settings,
-    quality: usePlayerStore.getState().audioQuality,
+    type: 'qianli-preferences', version: 3, settings,
+    activeProvider: ui.activeProvider,
+    quality: qualities[ui.activeProvider] ?? player.audioQuality,
+    qualities,
+    audioQualityByProvider: qualities,
     sidebars: accountScopes(scope).map(scope => ({ scope, order: readPlaylistOrder(scope), labels: loadLabels(scope) }))
   };
 }
@@ -27,7 +42,7 @@ export function createBackup(scope: string | string[]) {
 export function parseBackup(text: string) {
   const raw = JSON.parse(text);
   const quality = parseAudioQuality(raw?.quality);
-  if (raw?.type !== 'qianli-preferences' || ![1, 2].includes(raw.version) || !quality ||
+  if (raw?.type !== 'qianli-preferences' || ![1, 2, 3].includes(raw.version) || !quality ||
       !raw.settings || typeof raw.settings !== 'object' || Array.isArray(raw.settings) ||
       !['light','dark','system'].includes(raw.settings.themePreference)) throw Error('无效的浅璃设置备份');
   const entries: unknown = raw.version === 1 ? (raw.sidebar === null ? [] : [raw.sidebar]) : raw.sidebars;
@@ -54,8 +69,33 @@ export function parseBackup(text: string) {
     }
     return { scope, order: data.order as string[], labels };
   });
-  return { settings: sanitizeAppSettings(raw.settings), quality,
-    sidebars, sidebar: sidebars[0] ?? null };
+  for (const prefs of [raw.qualities, raw.audioQualityByProvider]) {
+    if (prefs !== undefined && (!prefs || typeof prefs !== 'object' || Array.isArray(prefs) ||
+        Object.entries(prefs).some(([key, value]) => !isOnlineProviderId(key) || !parseAudioQuality(value)))) {
+      throw Error('无效的平台音质设置');
+    }
+  }
+  const parsedQualities = {
+    ...sanitizeProviderQualities(raw.qualities),
+    ...sanitizeProviderQualities(raw.audioQualityByProvider)
+  };
+  const activeProvider: OnlineProviderId = isOnlineProviderId(raw.activeProvider)
+    ? raw.activeProvider
+    : sanitizeActiveProvider(raw.settings.activeProvider);
+  const qualities: Record<OnlineProviderId, AudioQuality> = {
+    netease: parsedQualities.netease ?? quality,
+    qq: parsedQualities.qq ?? clampQualityForProvider('qq', quality)
+  };
+  const settings = sanitizeAppSettings({ ...raw.settings, activeProvider });
+  return {
+    settings,
+    activeProvider,
+    quality: qualities[activeProvider] ?? quality,
+    qualities,
+    audioQualityByProvider: qualities,
+    sidebars,
+    sidebar: sidebars[0] ?? null
+  };
 }
 
 export interface RestoreBackupResult {
@@ -72,7 +112,11 @@ export async function restoreBackup(
   const uiBefore = useUiStore.getState();
   const prevSettings = { ...uiBefore.settings, eqBands: [...uiBefore.settings.eqBands] };
   const prevTheme = uiBefore.theme;
-  const prevQuality = usePlayerStore.getState().audioQuality;
+  const prevActiveProvider = uiBefore.activeProvider;
+  const prevExplicitActiveProvider = uiBefore.hasExplicitActiveProvider;
+  const playerBefore = usePlayerStore.getState();
+  const prevQuality = playerBefore.audioQuality;
+  const prevQualities = { ...playerBefore.audioQualityByProvider };
   const scopes = accountScopes(scope);
   const layouts = data.sidebars.filter(layout => scopes.includes(layout.scope));
   const previous = layouts.map(({scope}) => ({scope, order: readPlaylistOrder(scope), labels: loadLabels(scope)}));
@@ -95,10 +139,15 @@ export async function restoreBackup(
 
   const uiRes = await useUiStore.getState().updateSettingsAsync({
     ...data.settings,
+    activeProvider: data.activeProvider,
     audioOutputDeviceId: prevSettings.audioOutputDeviceId
   });
   const failedItems = [...uiRes.failedItems];
-  usePlayerStore.setState({ audioQuality: data.quality });
+  useUiStore.getState().setActiveProvider(data.activeProvider, true);
+  usePlayerStore.setState({
+    audioQualityByProvider: { ...data.qualities },
+    audioQuality: data.qualities[data.activeProvider] ?? data.quality
+  });
 
   if (
     prevSettings.audioCacheMaxMb !== data.settings.audioCacheMaxMb &&
@@ -118,9 +167,13 @@ export async function restoreBackup(
   const persisted = await usePlayerStore.getState().persistNow();
   if (!persisted) {
     restoreSidebar();
-    usePlayerStore.setState({ audioQuality: prevQuality });
+    usePlayerStore.setState({ audioQuality: prevQuality, audioQualityByProvider: prevQualities });
     await useUiStore.getState().updateSettingsAsync(prevSettings);
-    useUiStore.setState({ theme: prevTheme });
+    useUiStore.setState({
+      theme: prevTheme,
+      activeProvider: prevActiveProvider,
+      hasExplicitActiveProvider: prevExplicitActiveProvider
+    });
     if (
       prevSettings.audioCacheMaxMb !== data.settings.audioCacheMaxMb &&
       typeof window !== 'undefined' &&
@@ -135,6 +188,11 @@ export async function restoreBackup(
       failedItems: ['本地配置保存'],
       message: '保存配置失败，已回滚更改，请检查磁盘空间后重试'
     };
+  }
+
+  // 等存档成功后再切换曲库、导航和搜索，避免回滚时丢失原分区的页面。
+  if (data.activeProvider !== prevActiveProvider) {
+    switchActiveProvider(data.activeProvider, { silent: true });
   }
 
   if (failedItems.length > 0) {

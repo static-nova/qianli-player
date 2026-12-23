@@ -85,6 +85,9 @@ export class QQAuth {
   private attempt = 0;
   private qr?: Qr;
   private refreshing?: Promise<Payload>;
+  private lastRefreshSuccessAt = -Infinity;
+  private lastRefreshFailureAt = -Infinity;
+  private refreshError?: ProviderError;
   private last: AuthStatus = { provider: 'qq', loggedIn: false };
 
   constructor(private readonly store: Store, fetchImpl?: typeof fetch) {
@@ -104,6 +107,8 @@ export class QQAuth {
 
   private clear(isExpired: boolean): AuthStatus {
     this.refreshing = undefined;
+    this.lastRefreshSuccessAt = this.lastRefreshFailureAt = -Infinity;
+    this.refreshError = undefined;
     const result = this.store.clearCookie('qq');
     this.last = {
       provider: 'qq', loggedIn: false, expired: isExpired, sessionRevision: ++this.sessionRevision,
@@ -126,8 +131,30 @@ export class QQAuth {
     const nickname = text(profile.nick ?? profile.nickname ?? profile.nickName);
     const issuedByLogin = payload.loginType === 'qq' || payload.loginType === 'wx';
     if (!accountId || (!id && !(issuedByLogin && data.code === 0))) throw invalidResponse();
+    let vipLabel: string | undefined;
+    try {
+      const header = await this.client.rpc('music.UnifiedHomepage.UnifiedHomepageSrv', 'GetHomepageHeader',
+        { uin: accountId }, payload);
+      const user = record(header.UserInfo ?? header.userInfo ?? header);
+      const encryptUin = text(user.EncryptedUin ?? header.EncryptedUin ?? user.encryptUin);
+      if (encryptUin) payload.extra = { ...payload.extra, encryptUin };
+      const vip = record(header.VipInfo ?? user.VipInfo);
+      const icons = header.VipIconList ?? user.VipIconList ?? header.VipIcons ?? user.VipIcons ??
+        header.vipIcons ?? vip.VipIconList ?? vip.IconList ?? header.IconList ?? user.IconList ??
+        header.VipList ?? user.VipList ?? user.vipIcons ?? header.IconInfo ?? user.IconInfo;
+      if (Array.isArray(icons)) {
+        for (const icon of icons) {
+          const item = record(icon);
+          const label = JSON.stringify(icon);
+          if (Number(item.IsGray ?? item.isGray ?? item.is_gray) > 0 ||
+              /bookvip|听书|有声|\/audio\/|gr[ae]y(?:[._/-]|")/i.test(label)) continue;
+          if (/超级会员|svip|super/i.test(label)) vipLabel = '超级会员';
+          else if (/绿钻|green|musicvip|luxury|lvzuan|qqmusic_vip/i.test(label)) vipLabel ??= '绿钻 VIP';
+        }
+      }
+    } catch { /* 首页资料缺失不影响登录 */ }
     return {
-      provider: 'qq', loggedIn: true, accountId, nickname: nickname || payload.extra?.nickname || accountId,
+      provider: 'qq', loggedIn: true, accountId, vipLabel, nickname: nickname || payload.extra?.nickname || accountId,
       avatarUrl: httpsImage(profile.headpic ?? profile.avatar ?? profile.avatarUrl) || payload.extra?.avatar
     };
   }
@@ -152,6 +179,8 @@ export class QQAuth {
     }
     this.cancelPendingLogin();
     this.refreshing = undefined;
+    this.lastRefreshSuccessAt = this.lastRefreshFailureAt = -Infinity;
+    this.refreshError = undefined;
     const write = this.store.setCredentialPayload('qq', payload);
     this.last = { ...status, sessionRevision: ++this.sessionRevision, ...metadata(write) };
     return this.last;
@@ -166,10 +195,18 @@ export class QQAuth {
       cookieValue(cleaned, 'wxuin')
     ).replace(/^o?0*/, '');
     const key = musicKey(cleaned);
-    const wx = cookieValue(cleaned, 'tmeLoginType') === '1' || key.startsWith('W_X');
+    const pick = (...keys: string[]) => keys.map(k => cookieValue(cleaned, k)).find(Boolean);
+    const extra: Record<string, string> = {};
+    for (const [key, value] of Object.entries({
+      refresh_key: pick('refresh_key'), openid: pick('wxopenid', 'psrf_qqopenid', 'openid'),
+      unionid: pick('wxunionid', 'psrf_qqunionid', 'unionid'), encrypt_uin: pick('encrypt_uin', 'euin'),
+      psrf_musickey_createtime: pick('psrf_musickey_createtime')
+    })) if (value) extra[key] = value;
+    const wx = !!pick('wxuin') || cookieValue(cleaned, 'tmeLoginType') === '1' || key.startsWith('W_X');
     const normalized = normalizedCookie(accountId, key, wx);
     this.cancelPendingLogin();
-    return this.verifyManual({ v: 1, loginType: 'cookie', accountId, cookie: normalized }, this.attempt);
+    return this.verifyManual({ v: 1, loginType: 'cookie', accountId, cookie: normalized, extra,
+      refreshToken: pick('psrf_qqrefresh_token', 'refresh_token') }, this.attempt);
   }
 
   private checkRevision(revision: number): void {
@@ -177,10 +214,11 @@ export class QQAuth {
   }
 
   private async renew(old: Payload, revision: number): Promise<Payload> {
-    const wx = old.loginType === 'wx';
+    const wx = old.loginType === 'wx' || cookieValue(old.cookie ?? '', 'tmeLoginType') === '1';
     const { openid, refresh_key, unionid, expired_at } = old.extra ?? {};
     const data = await this.client.rpc('music.login.LoginServer', 'Login', {
-      loginMode: 2, openid, refresh_key, refresh_token: old.refreshToken, musickey: musicKey(old.cookie),
+      loginMode: wx ? 1 : 2, strAppid: wx ? wxApp : '716027609', openid,
+      refresh_key: refresh_key || old.refreshToken, refresh_token: old.refreshToken, musickey: musicKey(old.cookie),
       ...(wx ? { str_musicid: old.accountId, unionid } : {
         musicid: Number(old.accountId), access_token: old.accessToken, expired_in: Number(expired_at || 0)
       })
@@ -195,8 +233,20 @@ export class QQAuth {
     this.checkRevision(revision);
     const latest = this.store.getCredentialPayload('qq');
     if (latest && latest.cookie !== payload.cookie) return Promise.resolve(latest);
+    if (latest && Date.now() - this.lastRefreshSuccessAt < 60000) return Promise.resolve(latest);
+    if (this.refreshError && Date.now() - this.lastRefreshFailureAt < 180000) throw this.refreshError;
     if (!this.refreshing) {
-      this.refreshing = this.renew(payload, revision).finally(() => {
+      this.refreshing = this.renew(payload, revision).then(next => {
+        this.checkRevision(revision);
+        this.lastRefreshSuccessAt = Date.now();
+        this.refreshError = undefined;
+        return next;
+      }, err => {
+        this.checkRevision(revision);
+        this.lastRefreshFailureAt = Date.now();
+        this.refreshError = err instanceof ProviderError ? err : invalidResponse();
+        throw this.refreshError;
+      }).finally(() => {
         if (this.sessionRevision === revision) this.refreshing = undefined;
       });
     }
@@ -208,7 +258,9 @@ export class QQAuth {
   protected async withSession<T>(operation: (auth?: Payload) => Promise<T>): Promise<T> {
     const revision = this.sessionRevision;
     let auth = this.store.getCredentialPayload('qq');
-    const soon = auth?.refreshToken && auth.expiresAt && auth.expiresAt < Date.now() + 60000;
+    const canRefresh = Boolean(auth?.refreshToken || auth?.extra?.refresh_key);
+    let retrying = false;
+    const soon = canRefresh && auth?.expiresAt && auth.expiresAt < Date.now() + 60000;
     try {
       if (auth && soon) auth = await this.refresh(auth, revision);
       this.checkRevision(revision);
@@ -216,8 +268,9 @@ export class QQAuth {
       try {
         value = await operation(auth);
       } catch (err) {
-        if (!expired(err) || !auth?.refreshToken || soon) throw err;
-        const renewed = await this.refresh(auth, revision);
+        if (!expired(err) || !auth) throw err;
+        const renewed = canRefresh && !soon ? await this.refresh(auth, revision) : auth;
+        retrying = true;
         this.checkRevision(revision);
         value = await operation(renewed);
       }
@@ -225,7 +278,7 @@ export class QQAuth {
       return value;
     } catch (err) {
       this.checkRevision(revision);
-      if (expired(err) && auth) this.clear(true);
+      if (retrying && expired(err) && auth) this.clear(true);
       throw err;
     }
   }
@@ -240,7 +293,19 @@ export class QQAuth {
       return this.last;
     }
     try {
-      const status = await this.withSession(auth => this.verify(auth!));
+      const status = await this.withSession(async auth => {
+        const previous = auth?.extra?.encryptUin;
+        const verified = await this.verify(auth!);
+        if (auth && auth.extra?.encryptUin !== previous && revision === this.sessionRevision) {
+          const latest = this.store.getCredentialPayload('qq');
+          if (latest && latest.cookie === auth.cookie) {
+            this.store.setCredentialPayload('qq', {
+              ...latest, extra: { ...latest.extra, encryptUin: auth.extra!.encryptUin }
+            });
+          }
+        }
+        return verified;
+      });
       if (revision === this.sessionRevision) {
         this.last = { ...status, sessionRevision: revision, ...metadata(this.store.getPersistenceInfo?.('qq')) };
       }

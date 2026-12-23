@@ -1,8 +1,12 @@
 import { getProviderDescriptor, isOnlineProviderId } from '@shared/providers';
 import { useEffect, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
-import { AUDIO_QUALITY_OPTIONS, getAudioQualityMeta } from '@shared/audio-quality';
+import {
+  getAudioQualityMeta,
+  getProviderQualityOptions
+} from '@shared/audio-quality';
 import { usePlayerStore } from '@renderer/stores/player-store';
+import { useUiStore } from '@renderer/stores/ui-store';
 import { usePresence } from '@renderer/utils/use-presence';
 
 const POPOVER_CLOSE_MS = 170;
@@ -60,11 +64,14 @@ export function QualityPicker({
   isLocal = false
 }: QualityPickerProps) {
   const provider = usePlayerStore(s => s.queue[s.currentIndex]?.provider);
-  const source = isOnlineProviderId(provider) ? getProviderDescriptor(provider) : undefined;
-  const audioQuality = usePlayerStore((s) => s.audioQuality);
+  const activeProvider = useUiStore((s) => s.activeProvider);
+  const targetProvider = isOnlineProviderId(provider) ? provider : activeProvider;
+  const source = getProviderDescriptor(targetProvider);
+  const audioQuality = usePlayerStore((s) => s.audioQualityByProvider?.[targetProvider] ?? s.audioQuality);
   const resolvedQuality = usePlayerStore((s) => s.resolvedQuality);
   const currentBitrate = usePlayerStore((s) => s.currentBitrate);
   const setAudioQuality = usePlayerStore((s) => s.setAudioQuality);
+  const qualityOptions = getProviderQualityOptions(targetProvider);
 
   const [open, setOpen] = useState(false);
   const { rendered: popoverRendered, stateAttr: popoverState } = usePresence(open, POPOVER_CLOSE_MS);
@@ -93,8 +100,8 @@ export function QualityPicker({
     };
   }, [open]);
 
-  const currentMeta = getAudioQualityMeta(audioQuality);
-  const actualMeta = resolvedQuality ? getAudioQualityMeta(resolvedQuality) : null;
+  const currentMeta = getAudioQualityMeta(audioQuality, targetProvider);
+  const actualMeta = resolvedQuality ? getAudioQualityMeta(resolvedQuality, targetProvider) : null;
   const bitrateKbps = currentBitrate ? Math.round(currentBitrate / 1000) : null;
 
   const titleParts = [`切换音质（当前偏好：${currentMeta.label}`];
@@ -215,15 +222,15 @@ export function QualityPicker({
             </div>
 
             <div className="max-h-[304px] overflow-y-auto thin-scroll p-1.5 space-y-0.5">
-              {AUDIO_QUALITY_OPTIONS.map((opt) => {
-                const active = audioQuality === opt.value;
+              {qualityOptions.map((opt) => {
+                const active = currentMeta.value === opt.value;
                 return (
                   <button
                     key={opt.value}
                     type="button"
                     onClick={() => {
                       setOpen(false);
-                      void setAudioQuality(opt.value);
+                      void setAudioQuality(opt.value, targetProvider);
                     }}
                     data-current={active ? 'true' : 'false'}
                     className="qianli-press-row qianli-ripple w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-left cursor-pointer"
@@ -247,10 +254,11 @@ export function QualityPicker({
                         </span>
                       </div>
                       <div className="text-[10.5px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
-                        {source && !source.capabilities.playback.qualities.includes(opt.value)
-                          ? '当前平台将自动回退至兼容音质'
-                          : provider === 'qq' && opt.value === 'higher' ? '128 kbps · MP3'
-                          : provider === 'qq' && opt.value === 'standard' ? '96 kbps · M4A' : opt.desc}
+                        {targetProvider === 'qq' && opt.value === 'higher'
+                          ? '128 kbps · MP3'
+                          : targetProvider === 'qq' && opt.value === 'standard'
+                            ? '96 kbps · M4A'
+                            : opt.desc}
                       </div>
                     </div>
                     {active && (

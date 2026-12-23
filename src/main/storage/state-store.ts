@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { app } from 'electron';
-import { parseAudioQuality } from '@shared/audio-quality';
+import { parseAudioQuality, sanitizeProviderQualities } from '@shared/audio-quality';
 import { isProviderId } from '@shared/providers';
 import { sanitizeAppSettings } from '@shared/settings';
 import {
@@ -170,6 +170,9 @@ export function sanitizePersistedStateDetailed(raw: unknown): SanitizedStateDeta
 
   const theme = sanitizeThemeMode(obj.theme);
   const audioQuality = parseAudioQuality(obj.audioQuality);
+  const audioQualityByProvider = sanitizeProviderQualities(obj.audioQualityByProvider);
+  const audioQualities = sanitizeProviderQualities(obj.audioQualities);
+  const hasAudioQualities = Object.keys(audioQualities).length > 0;
   const resumeTimeMs =
     !currentDroppedOrClamped &&
     currentIndex >= 0 &&
@@ -227,6 +230,8 @@ export function sanitizePersistedStateDetailed(raw: unknown): SanitizedStateDeta
     volume: sanitizeVolume(obj.volume),
     theme,
     ...(audioQuality ? { audioQuality } : {}),
+    ...(Object.keys(audioQualityByProvider).length ? { audioQualityByProvider } : {}),
+    ...(hasAudioQualities ? { audioQualities } : {}),
     ...(resumeTimeMs !== undefined ? { resumeTimeMs } : {}),
     ...(settings ? { settings } : {})
   };
@@ -256,6 +261,9 @@ export function sanitizePersistedMetaState(raw: unknown): PersistedPlayerMetaSta
       : -1;
   const theme = sanitizeThemeMode(obj.theme);
   const audioQuality = parseAudioQuality(obj.audioQuality);
+  const audioQualityByProvider = sanitizeProviderQualities(obj.audioQualityByProvider);
+  const audioQualities = sanitizeProviderQualities(obj.audioQualities);
+  const hasAudioQualities = Object.keys(audioQualities).length > 0;
   const resumeTimeMs =
     currentIndex >= 0 &&
     typeof obj.resumeTimeMs === 'number' &&
@@ -275,6 +283,8 @@ export function sanitizePersistedMetaState(raw: unknown): PersistedPlayerMetaSta
     volume: sanitizeVolume(obj.volume),
     theme,
     ...(audioQuality ? { audioQuality } : {}),
+    ...(Object.keys(audioQualityByProvider).length ? { audioQualityByProvider } : {}),
+    ...(hasAudioQualities ? { audioQualities } : {}),
     ...(resumeTimeMs !== undefined ? { resumeTimeMs } : {}),
     ...(settings ? { settings } : {})
   };
@@ -564,6 +574,8 @@ export class StateStore {
       volume: meta.volume,
       theme: meta.theme,
       ...(meta.audioQuality ? { audioQuality: meta.audioQuality } : {}),
+      ...(meta.audioQualityByProvider ? { audioQualityByProvider: meta.audioQualityByProvider } : {}),
+      ...(meta.audioQualities && Object.keys(meta.audioQualities).length > 0 ? { audioQualities: meta.audioQualities } : {}),
       ...(resumeTimeMs !== undefined ? { resumeTimeMs } : {}),
       ...(meta.settings ? { settings: meta.settings } : {})
     };

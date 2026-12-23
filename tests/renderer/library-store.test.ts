@@ -264,12 +264,15 @@ describe('library-store', () => {
     vi.stubGlobal('window', { qianliAPI: api });
     const lib = useLibraryStore.getState();
     await lib.fetchToplists(true, 'netease');
+    lib.syncActiveProvider('qq');
     const slow = lib.fetchToplists(false, 'qq');
     expect(useLibraryStore.getState().toplists).toEqual([]);
+    lib.syncActiveProvider('netease');
     await lib.fetchToplists(false, 'netease');
     finish();
     await slow;
     expect(useLibraryStore.getState().toplists[0].playlist.uid).toBe('netease:1');
+    expect(useLibraryStore.getState().toplistsByProvider.qq[0].playlist.uid).toBe('qq:1');
   });
 
   it('详情使用带来源的导航键，避免覆盖同 ID 的歌单、专辑和歌手', async () => {
@@ -1684,5 +1687,63 @@ describe('extractAmbientColors', () => {
     await useLibraryStore.getState().selectPlaylist(pl);
     expect(stalled).toHaveBeenCalledTimes(1);
     expect(useLibraryStore.getState().activePlaylistHasMore).toBe(false);
+  });
+
+  it('分桶隔离与 syncActiveProvider：QQ 私人雷达与 clearPrivateLibrary("qq") 不影响网易云', async () => {
+    const getPersonalFm = vi.fn(async (provider = 'netease') => {
+      const id = provider === 'qq' ? 'Q1' : 'N1';
+      return { ok: true as const, data: [{ ...makeTrack(id), provider, uid: `${provider}:${id}` }] };
+    });
+    const trashPersonalFm = vi.fn(async () => ({ ok: true as const, data: true }));
+    const getHomeDiscover = vi.fn(async (provider = 'netease') => {
+      const id = provider === 'qq' ? 'QD' : 'ND';
+      return {
+        ok: true as const,
+        data: {
+          dailyTracks: [{ ...makeTrack(id), provider, uid: `${provider}:${id}` }],
+          dailyIsPersonalized: true,
+          recommendPlaylists: [],
+          curatedPlaylists: [],
+          updatedAt: Date.now()
+        }
+      };
+    });
+    vi.stubGlobal('window', { qianliAPI: createMockApi({ getPersonalFm, trashPersonalFm, getHomeDiscover }) });
+
+    const lib = useLibraryStore.getState();
+    await lib.fetchHomeDiscover(true, 'netease');
+    await lib.fetchPersonalFm(false, 'netease');
+    usePlayerStore.setState({ isFmQueue: true, fmQueueProvider: 'netease' });
+
+    lib.syncActiveProvider('qq');
+    expect(useLibraryStore.getState().searchFilter).toBe('qq');
+    expect(useLibraryStore.getState().homeDiscover).toBeNull();
+    expect(useLibraryStore.getState().fmTracks).toEqual([]);
+
+    await lib.fetchHomeDiscover(true, 'qq');
+    await lib.fetchPersonalFm(false, 'qq');
+    expect(getPersonalFm).toHaveBeenCalledWith('qq');
+    await lib.trashFmTrack('Q1', 'qq');
+    expect(trashPersonalFm).toHaveBeenCalledWith('Q1', 'qq');
+
+    useLibraryStore.getState().clearPrivateLibrary('qq');
+    expect(useLibraryStore.getState().homeDiscoverByProvider.qq).toBeNull();
+    expect(useLibraryStore.getState().fmTracksByProvider.qq).toEqual([]);
+    expect(useLibraryStore.getState().homeDiscoverByProvider.netease?.dailyTracks[0].id).toBe('ND');
+    expect(useLibraryStore.getState().fmTracksByProvider.netease[0].id).toBe('N1');
+    expect(usePlayerStore.getState().isFmQueue).toBe(true);
+    expect(usePlayerStore.getState().fmQueueProvider).toBe('netease');
+  });
+
+  it('switchActiveProvider 从云盘切至 QQ 时裁剪导航并同步音质与搜索来源', async () => {
+    const { switchActiveProvider } = await import('@renderer/stores/provider-switch');
+    vi.stubGlobal('window', { qianliAPI: createMockApi() });
+    usePlayerStore.setState({ audioQualityByProvider: { netease: 'lossless', qq: 'hires' }, audioQuality: 'lossless' });
+    useUiStore.setState({ activeProvider: 'netease', activeView: 'cloud', navHistory: [{ view: 'cloud' }], navIndex: 0 });
+    switchActiveProvider('qq', { silent: true });
+    expect(useUiStore.getState().activeProvider).toBe('qq');
+    expect(useUiStore.getState().activeView).toBe('home');
+    expect(useLibraryStore.getState().searchFilter).toBe('qq');
+    expect(usePlayerStore.getState().audioQuality).toBe('hires');
   });
 });

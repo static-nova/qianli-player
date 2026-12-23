@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react';
+import { prefersReducedMotion } from '@renderer/utils/view-transition';
+import { useLayoutEffect, useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import { QueueShelf } from './QueueShelf';
 import { GripVertical, Music2, Play, Trash2, X } from 'lucide-react';
 import { PROVIDER_META } from '@shared/providers';
@@ -41,6 +42,22 @@ export function QueueDrawer() {
 
   const { rendered, stateAttr } = usePresence(queueOpen, CLOSE_DURATION_MS);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const rowTops = useRef<Map<HTMLElement, number> | null>(null);
+
+  useLayoutEffect(() => {
+    const previous = rowTops.current;
+    rowTops.current = null;
+    if (!previous || prefersReducedMotion()) return;
+    for (const [row, top] of previous) {
+      if (!row.isConnected) continue;
+      const delta = top - row.getBoundingClientRect().top;
+      if (delta) row.animate?.(
+        [{ transform: `translate3d(0, ${delta}px, 0)` }, { transform: 'translate3d(0, 0, 0)' }],
+        { duration: 240, easing: getComputedStyle(row).getPropertyValue('--spring-gentle').trim() || 'ease-out' }
+      );
+    }
+  });
+
   const draggingQueueIndexRef = useRef<number | null>(null);
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -194,6 +211,17 @@ export function QueueDrawer() {
     const rawInsert = position === 'after' ? targetQueueIndex + 1 : targetQueueIndex;
     const toIdx = fromIdx < rawInsert ? rawInsert - 1 : rawInsert;
     if (toIdx !== fromIdx) {
+      const list = listRef.current;
+      if (list && !prefersReducedMotion()) {
+        const bounds = list.getBoundingClientRect();
+        const tops = new Map<HTMLElement, number>();
+        for (const row of list.querySelectorAll<HTMLElement>('[data-queue-row]')) {
+          const { top, bottom } = row.getBoundingClientRect();
+          if (top >= bounds.bottom || tops.size >= 25) break;
+          if (bottom > bounds.top) tops.set(row, top);
+        }
+        rowTops.current = tops;
+      }
       reorderQueueItem(fromIdx, toIdx);
     }
     clearDragState();
@@ -232,6 +260,7 @@ export function QueueDrawer() {
     return (
       <div
         key={track.uid}
+        data-queue-row=""
         role="button"
         tabIndex={0}
         draggable
@@ -255,13 +284,13 @@ export function QueueDrawer() {
       >
         {showTopIndicator && (
           <div
-            className="pointer-events-none absolute inset-x-2 top-0 h-[2px] rounded-full z-10"
+            className="glaze-drop-line pointer-events-none absolute inset-x-2 top-0 h-[2px] rounded-full z-10"
             style={{ background: 'var(--am-accent)' }}
           />
         )}
         {showBottomIndicator && (
           <div
-            className="pointer-events-none absolute inset-x-2 bottom-0 h-[2px] rounded-full z-10"
+            className="glaze-drop-line pointer-events-none absolute inset-x-2 bottom-0 h-[2px] rounded-full z-10"
             style={{ background: 'var(--am-accent)' }}
           />
         )}
@@ -313,16 +342,16 @@ export function QueueDrawer() {
               }}
               title="继续播放"
               aria-label={`继续播放 ${track.title}`}
-              className="qianli-press-icon w-5 h-5 rounded-[5px] flex items-center justify-center cursor-pointer"
+              className="glaze-hover-swap qianli-press-icon w-5 h-5 rounded-[5px] cursor-pointer"
             >
               <span
-                className="text-[11px] tabular-nums group-hover:hidden"
+                className="text-[11px] tabular-nums"
                 style={{ color: 'var(--am-accent-text)' }}
               >
                 {displayIdx + 1}
               </span>
               <Play
-                className="w-3 h-3 hidden group-hover:block fill-current"
+                className="w-3 h-3 fill-current"
                 style={{ color: 'var(--am-accent)' }}
               />
             </button>
@@ -409,26 +438,28 @@ export function QueueDrawer() {
         </div>
 
         {/* 时长（悬停时切换为移除按钮，避免窄抽屉拥挤） */}
-        <span
-          className="text-[11px] tabular-nums shrink-0 group-hover:hidden"
-          style={{ color: 'var(--text-muted)' }}
-        >
-          {formatDuration(track.durationMs)}
-        </span>
+        <div className="glaze-hover-swap shrink-0">
+          <span
+            className="text-[11px] tabular-nums shrink-0"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            {formatDuration(track.durationMs)}
+          </span>
 
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            removeFromQueue(track.uid);
-          }}
-          title="从列表移除"
-          aria-label={`从列表移除 ${track.title}`}
-          className="qianli-press-icon qianli-ripple w-6 h-6 rounded-md hidden group-hover:flex focus-visible:flex items-center justify-center acrylic-hover shrink-0 cursor-pointer"
-          style={{ color: 'var(--text-muted)' }}
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              removeFromQueue(track.uid);
+            }}
+            title="从列表移除"
+            aria-label={`从列表移除 ${track.title}`}
+            className="qianli-press-icon qianli-ripple w-6 h-6 rounded-md flex items-center justify-center acrylic-hover shrink-0 cursor-pointer"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
     );
   };

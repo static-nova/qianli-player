@@ -14,31 +14,11 @@ function SfSpeakerIcon({ level, className }: { level: 0 | 1 | 2; className: stri
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      {level === 0 ? (
-        <path
-          d="M16.2 9.8 20.4 14.2M20.4 9.8 16.2 14.2"
-          stroke="currentColor"
-          strokeWidth="1.7"
-          strokeLinecap="round"
-        />
-      ) : (
-        <>
-          <path
-            d="M15.75 9.3a4.05 4.05 0 0 1 0 5.4"
-            stroke="currentColor"
-            strokeWidth="1.7"
-            strokeLinecap="round"
-          />
-          {level === 2 && (
-            <path
-              d="M18.65 6.7a7.75 7.75 0 0 1 0 10.6"
-              stroke="currentColor"
-              strokeWidth="1.7"
-              strokeLinecap="round"
-            />
-          )}
-        </>
-      )}
+      <g className="glaze-speaker" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
+        <path data-visible={level === 0} d="M16.2 9.8 20.4 14.2M20.4 9.8 16.2 14.2" />
+        <path data-visible={level >= 1} d="M15.75 9.3a4.05 4.05 0 0 1 0 5.4" />
+        <path data-visible={level === 2} d="M18.65 6.7a7.75 7.75 0 0 1 0 10.6" />
+      </g>
     </svg>
   );
 }
@@ -180,7 +160,7 @@ export function VolumeSlider({
         {/* 悬停 / 拖动时显示的音量百分比玻璃气泡（贴近音量轨上方，避让顶置进度线） */}
         <div
           aria-hidden={!tooltipVisible}
-          className="pointer-events-none absolute bottom-[calc(100%-2px)] px-1.5 py-[1px] rounded text-[10px] leading-[15px] font-medium tabular-nums backdrop-blur-xl shadow-md transition-all duration-150"
+          className="pointer-events-none absolute bottom-[calc(100%-2px)] px-1.5 py-[1px] rounded text-[10px] leading-[15px] font-medium tabular-nums backdrop-blur-xl shadow-md transition-[opacity,transform] duration-150"
           style={{
             left: `${clampedLeftPct}%`,
             opacity: tooltipVisible ? 1 : 0,
@@ -196,7 +176,7 @@ export function VolumeSlider({
         </div>
 
         <div
-          className={`am-capsule-track pointer-events-none relative w-full ${trackHeightClass} rounded-full overflow-hidden transition-all duration-200`}
+          className={`am-capsule-track pointer-events-none relative w-full ${trackHeightClass} rounded-full overflow-hidden transition-transform duration-200`}
           style={{
             background: isDark ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.13)'
           }}
@@ -204,7 +184,8 @@ export function VolumeSlider({
           <div
             className="h-full rounded-full"
             style={{
-              width: `${volumePct}%`,
+              transformOrigin: 'left center',
+              transform: `scaleX(${safeVolume})`,
               background: 'var(--text-primary)'
             }}
           />

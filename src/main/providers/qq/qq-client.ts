@@ -29,9 +29,12 @@ export class GuestRestriction extends ProviderError {
   constructor() { super('AUTH_REQUIRED', '请登录 QQ 音乐查看完整内容', 'qq'); }
 }
 
+class WebRestriction extends ProviderError {}
+
 function checkCode(code: unknown, authenticated: boolean): void {
   if (code == null || Number(code) === 0) return;
   if (!authenticated && [2001, 104403].includes(Number(code))) throw new GuestRestriction();
+  if (authenticated && Number(code) === 104403) throw new WebRestriction('NETWORK_ERROR', 'QQ 音乐接口暂不可用', 'qq');
   if (authenticated && [1000, 104400, 104401, 401].includes(Number(code))) throw invalidSession();
   if ([104604, 429].includes(Number(code))) throw new ProviderError('RATE_LIMITED', 'QQ 音乐请求过于频繁', 'qq');
   throw invalidResponse();
@@ -49,12 +52,14 @@ export class QQClient {
 
   async request(url: string, init: RequestInit = {}, allowRedirect = false): Promise<Response> {
     const headers = new Headers(init.headers);
+    if (!headers.has('User-Agent')) headers.set('User-Agent',
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36');
     if (!headers.has('Referer')) headers.set('Referer', QQ_REFERER);
     if (!headers.has('Origin')) headers.set('Origin', 'https://y.qq.com');
     let result: Response;
     try {
       result = await this.fetchImpl(url, {
-        ...init, headers, redirect: 'manual', signal: AbortSignal.timeout(15000)
+        ...init, headers, credentials: 'omit', redirect: 'manual', signal: AbortSignal.timeout(15000)
       });
     } catch {
       throw invalidResponse();
@@ -81,16 +86,46 @@ export class QQClient {
     const platform = desktop
       ? { ct: '19', cv: '2276', _channelid: '20', guid: this.desktopGuid, tmeLoginType: loginType }
       : { ct: 11, cv: 13020508, v: 13020508, uid: this.guid, tmeLoginType: String(loginType) };
+    const openid = auth?.extra?.openid || cookieValue(auth?.cookie ?? '', 'wxopenid');
+    return this.sendRpc(module, method, param, {
+      ...platform, tmeAppID: 'qqmusic', format: 'json', inCharset: 'utf-8', outCharset: 'utf-8',
+      uin, qq: uin, authst: key, g_tk: hash33(key),
+      ...(loginType === 1 && openid ? { openid } : {}), ...overrides
+    }, auth);
+  }
+
+  webRpc(module: string, method: string, param: QQData): Promise<QQData> {
+    return this.sendRpc(module, method, param, {
+      ct: 24, cv: 0, format: 'json', inCharset: 'utf-8', outCharset: 'utf-8'
+    });
+  }
+
+  async webRpcFallback(module: string, method: string, param: QQData, auth?: ProviderCredentialPayload) {
+    try {
+      return await this.rpc(module, method, param, auth);
+    } catch (err) {
+      if (!(err instanceof WebRestriction)) throw err;
+      return this.webRpc(module, method, param);
+    }
+  }
+
+  async probe(url: string): Promise<boolean> {
+    try {
+      const response = await this.fetchImpl(url, {
+        method: 'HEAD', headers: { Referer: QQ_REFERER }, redirect: 'manual', signal: AbortSignal.timeout(4000)
+      });
+      return ![403, 404, 410].includes(response.status);
+    } catch {
+      return true;
+    }
+  }
+
+  private async sendRpc(module: string, method: string, param: QQData, comm: QQData, auth?: ProviderCredentialPayload) {
+    const key = musicKey(auth?.cookie);
     const response = await this.request('https://u.y.qq.com/cgi-bin/musicu.fcg', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(auth?.cookie ? { Cookie: auth.cookie } : {}) },
-      body: JSON.stringify({
-        comm: {
-          ...platform, tmeAppID: 'qqmusic', format: 'json', inCharset: 'utf-8', outCharset: 'utf-8',
-          uin, qq: uin, authst: key, g_tk: hash33(key), ...overrides
-        },
-        req_0: { module, method, param }
-      })
+      body: JSON.stringify({ comm, req_0: { module, method, param } })
     });
     const raw = await this.json(response, !!key);
     const result = record(raw.req_0);

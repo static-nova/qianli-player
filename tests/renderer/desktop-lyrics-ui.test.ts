@@ -46,6 +46,16 @@ it('设置备份保留偏好并拒绝未知文件', async () => {
   const { parseBackup, createBackup, restoreBackup } = await import('@renderer/stores/settings-backup');
   const saved = createBackup('user:42');
   const parsed = parseBackup(JSON.stringify(saved));
+  expect(parsed.audioQualityByProvider).toEqual(saved.audioQualityByProvider);
+  const prefs = { netease: 'jymaster', qq: 'higher' };
+  const previous = { ...saved, activeProvider: 'qq', qualities: prefs, audioQualityByProvider: undefined };
+  const fourPhase = { ...saved, version: 2, qualities: undefined, audioQualityByProvider: prefs };
+  expect(parseBackup(JSON.stringify(previous)).audioQualityByProvider).toEqual(prefs);
+  expect(parseBackup(JSON.stringify(fourPhase)).qualities).toEqual(prefs);
+  expect(parseBackup(JSON.stringify({ ...saved, version: 2, quality: 'lossless', qualities: undefined, audioQualityByProvider: undefined }))
+    .audioQualityByProvider).toEqual({ netease: 'lossless', qq: 'lossless' });
+  expect(() => parseBackup(JSON.stringify({ ...saved, audioQualityByProvider: { qq: 'broken' } }))).toThrow();
+  expect(() => parseBackup(JSON.stringify({ ...saved, audioQualityByProvider: { unknown: 'higher' } }))).toThrow();
   expect(parsed.settings.desktopLyricsFontSize).toBe(40);
   expect(JSON.stringify(saved)).not.toContain('cookie');
   vi.stubGlobal('qianliAPI', { saveStateSync: () => true });
@@ -65,7 +75,7 @@ beforeEach(() => {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  useUiStore.setState({ settingsOpen: true, toast: null, settings: {
+  useUiStore.setState({ settingsOpen: true, activeProvider: 'netease', hasExplicitActiveProvider: false, toast: null, settings: {
     ...DEFAULT_APP_SETTINGS, desktopLyricsEnabled: true, desktopLyricsLocked: true,
     desktopLyricsFontSize: 40, desktopLyricsBounds: bounds
   } });
@@ -117,15 +127,29 @@ async function click(label: string) {
 it('音质选项注明 QQ 回退和码率，罗马音注明支持平台', async () => {
   await act(async () => root.render(createElement(SettingsModal)));
   await click('播放');
-  const choices = Array.from(container.querySelectorAll('.qianli-settings-quality-grid button'));
-  const choice = (label: string) => choices.find(button => button.textContent?.startsWith(label));
-  for (const label of ['超清母带', '臻音全景声', '沉浸环绕声', '高清臻音']) {
-    expect(choice(label)?.textContent).toContain('仅网易云支持，QQ 音乐自动回退 Hi-Res');
-  }
-  expect(choice('较高音质')?.textContent).toContain('网易云 192k / QQ 128k MP3');
-  expect(choice('标准音质')?.textContent).toContain('网易云 128k / QQ 96k M4A');
+  expect(container.textContent).toContain('网易云音乐 · 优先播放音质');
+  let choices = Array.from(container.querySelectorAll('.qianli-settings-quality-grid button'));
+  expect(choices).toHaveLength(9);
+  expect(choices.some(b => b.textContent?.startsWith('超清母带'))).toBe(true);
   await click('歌词');
-  expect(container.textContent).toContain('当前仅支持网易云音乐');
+  expect(container.textContent).toContain('在主歌词下方显示平台提供的罗马音');
+  expect(container.textContent).not.toContain('当前仅支持网易云音乐');
+  expect(container.textContent).not.toContain('QQ 音乐 暂不支持');
+
+  await act(async () => { useUiStore.setState({ activeProvider: 'qq' }); });
+  expect(container.textContent).not.toContain('QQ 音乐 暂不支持');
+  await click('播放');
+  expect(container.textContent).toContain('QQ 音乐 · 优先播放音质');
+  choices = Array.from(container.querySelectorAll('.qianli-settings-quality-grid button'));
+  const choice = (label: string) => choices.find(button => button.textContent?.startsWith(label));
+  expect(choices).toHaveLength(5);
+  expect(choice('超清母带')).toBeUndefined();
+  expect(choice('臻音全景声')).toBeUndefined();
+  expect(choice('Hi-Res 品质')).toBeDefined();
+  expect(choice('SQ 无损')).toBeDefined();
+  expect(choice('HQ 高品质')).toBeDefined();
+  expect(choice('标准 MP3 (128k)')?.textContent).toContain('128 kbps · MP3');
+  expect(choice('流畅 M4A (96k)')?.textContent).toContain('96 kbps · M4A');
 });
 
 it('恢复失败时保留位置和字号，成功后采用主进程返回的位置', async () => {
@@ -388,11 +412,29 @@ it('双平台同号歌单各自折叠，只有网易云可以新建', async () =
     qq:[{...base,provider:'qq',uid:'qq:19',name:'企鹅歌单'}]
   }});
   await act(async () => root.render(createElement(Sidebar, {onOpenSearch:vi.fn()})));
-  expect(container.textContent).toContain('企鹅歌单');
+  expect(container.textContent).toContain('网易歌单');
+  expect(container.textContent).not.toContain('企鹅歌单');
+  expect(container.textContent).toContain('私人 FM');
+  expect(container.textContent).toContain('音乐云盘');
   expect(container.querySelectorAll('button[aria-label="新建歌单"]')).toHaveLength(1);
+
+  const neteaseTab = container.querySelector<HTMLButtonElement>('button[role="tab"][data-provider="netease"]')!;
+  const qqTab = container.querySelector<HTMLButtonElement>('button[role="tab"][data-provider="qq"]')!;
+  expect(neteaseTab).toBeTruthy();
+  expect(qqTab).toBeTruthy();
+  expect(neteaseTab.getAttribute('aria-label')).toBe('网易云音乐');
+  expect(qqTab.getAttribute('aria-label')).toBe('QQ 音乐');
+  expect(neteaseTab.querySelector('svg')).toBeTruthy();
+  expect(qqTab.querySelector('svg')).toBeTruthy();
+  await act(async () => qqTab.click());
+  expect(container.textContent).toContain('企鹅歌单');
+  expect(container.textContent).not.toContain('网易歌单');
+  expect(container.textContent).toContain('私人雷达');
+  expect(container.textContent).not.toContain('音乐云盘');
+  expect(container.querySelectorAll('button[aria-label="新建歌单"]')).toHaveLength(0);
+
   await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="QQ 音乐歌单"]')!.click());
   expect(container.textContent).not.toContain('企鹅歌单');
-  expect(container.textContent).toContain('网易歌单');
 });
 
 it('设置备份按平台恢复歌单布局，旧版无前缀账号仅归网易云', async () => {
@@ -433,7 +475,7 @@ it.each(['cancelled', 'denied'])('QQ 扫码终态 %s 立即提供重试，不能
 });
 
 it('Sidebar 与 SettingsModal 在网易云未登录时正确呈现 QQ 过期与离线状态', async () => {
-  useUiStore.setState({ settingsOpen: true });
+  useUiStore.setState({ settingsOpen: true, activeProvider: 'netease' });
   useAuthStore.setState({
     statuses: {
       netease: { provider: 'netease', loggedIn: false },
@@ -441,6 +483,10 @@ it('Sidebar 与 SettingsModal 在网易云未登录时正确呈现 QQ 过期与�
     }
   });
   await act(async () => root.render(createElement(Sidebar, { onOpenSearch: vi.fn() })));
+  expect(container.textContent).toContain('登录网易云');
+  expect(container.textContent).not.toContain('QQ登录已过期');
+
+  await act(async () => { useUiStore.setState({ activeProvider: 'qq' }); });
   expect(container.textContent).toContain('QQ登录已过期');
   await act(async () => root.render(createElement(SettingsModal)));
   expect(container.textContent).toContain('登录态已失效');
@@ -457,4 +503,39 @@ it('Sidebar 与 SettingsModal 在网易云未登录时正确呈现 QQ 过期与�
   expect(container.textContent).toContain('QQ · 离线');
   await act(async () => root.render(createElement(SettingsModal)));
   expect(container.textContent).toContain('QQ · 离线');
+});
+
+it('冷启动空状态及跨平台未同步时 HomeView / ToplistView / FmView 不触发 React #185 无限重渲染', async () => {
+  const { HomeView } = await import('@renderer/components/HomeView');
+  const { ToplistView } = await import('@renderer/components/ToplistView');
+  const { FmView } = await import('@renderer/components/FmView');
+  const api = {
+    getHomeDiscover: vi.fn(async () => ({
+      ok: true as const,
+      data: { dailyTracks: [], dailyIsPersonalized: false, recommendPlaylists: [], curatedPlaylists: [], updatedAt: Date.now() }
+    })),
+    getToplists: vi.fn(async () => ({ ok: true as const, data: [] })),
+    getPersonalFm: vi.fn(async () => ({ ok: true as const, data: [] }))
+  };
+  const prevApi = window.qianliAPI;
+  vi.stubGlobal('qianliAPI', api);
+  try {
+    useLibraryStore.setState(useLibraryStore.getInitialState());
+    useAuthStore.setState(useAuthStore.getInitialState());
+    useUiStore.setState({ activeProvider: 'netease', hasExplicitActiveProvider: false });
+
+    await act(async () => root.render(createElement(HomeView)));
+    expect(container.textContent).toContain('每日推荐');
+
+    // 模拟 activeProvider 切到 qq，但 legacy provider 镜像仍停留在 netease 的空分桶场景
+    useUiStore.setState({ activeProvider: 'qq' });
+    await act(async () => root.render(createElement(HomeView)));
+    expect(container.textContent).toContain('每日推荐');
+    await act(async () => root.render(createElement(ToplistView)));
+    expect(container.textContent).toContain('排行榜');
+    await act(async () => root.render(createElement(FmView)));
+    expect(container.textContent).toContain('私人雷达');
+  } finally {
+    window.qianliAPI = prevApi;
+  }
 });

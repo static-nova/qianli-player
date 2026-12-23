@@ -1,6 +1,7 @@
 import type { OnlineProviderId } from '@shared/types';
-import { ONLINE_PROVIDERS, getProviderDescriptor } from '@shared/providers';
-import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { ONLINE_PROVIDERS, getProviderDescriptor, hasProviderCapability } from '@shared/providers';
+import { SafeViewTransition as ViewTransition } from '@renderer/utils/view-transition';
+import { startTransition, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import {
   ArrowDownUp,
   CalendarDays,
@@ -22,8 +23,13 @@ import {
 import { useAuthStore } from '@renderer/stores/auth-store';
 import { useLibraryStore } from '@renderer/stores/library-store';
 import { loadLabels, saveLabels, type PlaylistLabels, applyPlaylistOrder, movePlaylist, readPlaylistOrder, savePlaylistOrder } from '@renderer/stores/playlist-order';
+import { switchActiveProvider } from '@renderer/stores/provider-switch';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { PlaylistEditorModal } from './PlaylistEditorModal';
+import { ProviderBrandIcon } from './ProviderBrandIcon';
+
+const collapsedButtonClass =
+  'qianli-press-icon qianli-ripple size-9 rounded-[9px] flex items-center justify-center cursor-pointer';
 
 interface SidebarProps {
   onOpenSearch: () => void;
@@ -98,6 +104,7 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
   const openLikedPlaylist = useLibraryStore((s) => s.openLikedPlaylist);
 
   const activeView = useUiStore((s) => s.activeView);
+  const activeProvider = useUiStore((s) => s.activeProvider);
   const setActiveView = useUiStore((s) => s.setActiveView);
   const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
   const toggleSidebarCollapsed = useUiStore((s) => s.toggleSidebarCollapsed);
@@ -105,52 +112,59 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
   const openAuthModal = useUiStore((s) => s.openAuthModal);
 
-  const accounts = ONLINE_PROVIDERS.filter(p => statuses[p]?.loggedIn);
-  const expiredProvider = ONLINE_PROVIDERS.find(p => statuses[p]?.expired);
-  const offlineProvider = ONLINE_PROVIDERS.find(p => statuses[p]?.offline);
-  const primary = accounts[0] ?? expiredProvider ?? offlineProvider ?? ONLINE_PROVIDERS[0];
-  const primaryUser = accounts.length ? statuses[primary] : null;
-  const allAccountsOffline = accounts.length > 0 && accounts.every(p => statuses[p]?.offline);
+  const activeMeta = getProviderDescriptor(activeProvider);
+  const activeStatus = statuses[activeProvider];
+  const activeHealthy = activeStatus.loggedIn && !activeStatus.expired;
+  const activeUser = activeStatus.loggedIn ? activeStatus : null;
+  const otherProvider = ONLINE_PROVIDERS.find((p) => p !== activeProvider) ?? ONLINE_PROVIDERS[0];
 
   const discoverItems = [
-    {
-      id: 'home' as const,
-      label: '主页',
-      icon: Home,
-      active: activeView === 'home',
-      onClick: () => setActiveView('home')
-    },
-    {
-      id: 'daily' as const,
-      label: '每日推荐',
-      icon: CalendarDays,
-      active: activeView === 'daily',
-      onClick: () => setActiveView('daily')
-    },
-    {
-      id: 'fm' as const,
-      label: '私人 FM',
-      icon: Radio,
-      active: activeView === 'fm',
-      onClick: () => setActiveView('fm')
-    },
-    {
-      id: 'toplist' as const,
-      label: '排行榜',
-      icon: Trophy,
-      active: activeView === 'toplist',
-      onClick: () => setActiveView('toplist')
-    }
+    ...(hasProviderCapability(activeProvider, 'discover.home')
+      ? [{
+          id: 'home' as const,
+          label: '主页',
+          icon: Home,
+          active: activeView === 'home',
+          onClick: () => setActiveView('home')
+        }]
+      : []),
+    ...(hasProviderCapability(activeProvider, 'discover.daily')
+      ? [{
+          id: 'daily' as const,
+          label: '每日推荐',
+          icon: CalendarDays,
+          active: activeView === 'daily',
+          onClick: () => setActiveView('daily')
+        }]
+      : []),
+    ...(hasProviderCapability(activeProvider, 'discover.personalFm')
+      ? [{
+          id: 'fm' as const,
+          label: activeProvider === 'qq' ? '私人雷达' : '私人 FM',
+          icon: Radio,
+          active: activeView === 'fm',
+          onClick: () => setActiveView('fm')
+        }]
+      : []),
+    ...(hasProviderCapability(activeProvider, 'discover.toplist')
+      ? [{
+          id: 'toplist' as const,
+          label: '排行榜',
+          icon: Trophy,
+          active: activeView === 'toplist',
+          onClick: () => setActiveView('toplist')
+        }]
+      : [])
   ];
 
   const mineItems = [
-    ...(accounts.length ? accounts : [primary]).map(provider => ({
-      id: 'liked-' + provider,
-      label: accounts.length > 1 ? getProviderDescriptor(provider).shortName + ' · 我喜欢' : '我喜欢的音乐',
+    {
+      id: 'liked-' + activeProvider,
+      label: '我喜欢的音乐',
       icon: Heart,
-      active: activeView === 'playlist' && activePlaylist?.provider === provider && Boolean(activePlaylist.isLiked),
-      onClick: () => void openLikedPlaylist(provider)
-    })),
+      active: activeView === 'playlist' && activePlaylist?.provider === activeProvider && Boolean(activePlaylist.isLiked),
+      onClick: () => void openLikedPlaylist(activeProvider)
+    },
     {
       id: 'recent' as const,
       label: '最近播放',
@@ -158,13 +172,15 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
       active: activeView === 'recent',
       onClick: () => setActiveView('recent')
     },
-    {
-      id: 'cloud' as const,
-      label: '音乐云盘',
-      icon: Cloud,
-      active: activeView === 'cloud',
-      onClick: () => setActiveView('cloud')
-    },
+    ...(hasProviderCapability(activeProvider, 'discover.cloudDisk')
+      ? [{
+          id: 'cloud' as const,
+          label: '音乐云盘',
+          icon: Cloud,
+          active: activeView === 'cloud',
+          onClick: () => setActiveView('cloud')
+        }]
+      : []),
     {
       id: 'local' as const,
       label: '本地音乐',
@@ -174,23 +190,19 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
     }
   ];
 
-  const primaryStatus = statuses[primary];
-  const primaryHealthy = primaryStatus.loggedIn && !primaryStatus.expired;
-
   return (
     <aside
       className="sidebar-shell shrink-0 h-full flex flex-col relative z-20 overflow-hidden"
       style={{
+        viewTransitionName: 'glaze-chrome-sidebar',
         width: sidebarCollapsed ? 68 : 236,
         background: 'var(--sidebar-bg)',
         borderRight: '1px solid var(--divider)'
       }}
     >
-      {/* 顶部品牌区：点击左上角图标与标题区即可收起/展开侧边栏（空白区支持拖拽窗口） */}
+      {/* 顶部品牌区：左侧点击可收起/展开侧边栏，右侧集成紧凑滑动平台切换器 */}
       <div
-        className={`h-[52px] shrink-0 flex items-center app-drag ${
-          sidebarCollapsed ? 'justify-center px-2' : 'justify-start px-3.5'
-        }`}
+        className="h-[52px] shrink-0 flex items-center app-drag justify-between pl-5 pr-3"
       >
         <button
           type="button"
@@ -220,17 +232,87 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
             </span>
           )}
         </button>
+
+        {!sidebarCollapsed && (
+          <div
+            role="tablist"
+            aria-label="音乐平台分区"
+            className="am-sidebar-label-enter app-no-drag relative inline-grid grid-cols-2 items-center p-[3px] rounded-full shrink-0"
+            style={{
+              background: 'var(--surface-1)',
+              border: '1px solid var(--border-subtle)',
+              boxShadow: 'inset 0 1px 2px rgba(0, 0, 0, 0.12)'
+            }}
+          >
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-[3px] left-[3px] w-[28px] h-[24px] rounded-full transition-transform duration-200"
+              style={{
+                transform: activeProvider === 'qq' ? 'translateX(28px)' : 'translateX(0)',
+                transitionTimingFunction: 'var(--ease-spring-out)',
+                background: 'var(--pill-active-bg)',
+                boxShadow: '0 1px 4px rgba(0, 0, 0, 0.22), inset 0 0.5px 0 rgba(255, 255, 255, 0.22)'
+              }}
+            />
+            {ONLINE_PROVIDERS.map((id) => {
+              const desc = getProviderDescriptor(id);
+              const selected = activeProvider === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  data-provider={id}
+                  aria-label={desc.name}
+                  title={desc.name}
+                  aria-selected={selected}
+                  onClick={() => switchActiveProvider(id)}
+                  className="qianli-press relative z-10 w-[28px] h-[24px] rounded-full flex items-center justify-center cursor-pointer"
+                >
+                  <ProviderBrandIcon
+                    provider={id}
+                    size={16}
+                    className={
+                      selected
+                        ? 'opacity-100 scale-100 transition-all duration-200'
+                        : 'opacity-45 grayscale-[30%] scale-[0.88] hover:opacity-85 hover:grayscale-0 hover:scale-95 transition-all duration-200'
+                    }
+                  />
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
+      {/* 折叠态紧凑平台切换按钮 */}
+      {sidebarCollapsed && (
+        <div className="shrink-0 pb-2 pl-4 flex">
+          <button
+            type="button"
+            onClick={() => switchActiveProvider(otherProvider)}
+            title={`当前：${activeMeta.name}（点击切换至${getProviderDescriptor(otherProvider).name}）`}
+            aria-label={`切换平台分区（当前${activeMeta.name}）`}
+            className={`${collapsedButtonClass} acrylic-hover`}
+            style={{
+              background: 'var(--surface-1)',
+              border: '1px solid var(--divider)'
+            }}
+          >
+            <ProviderBrandIcon provider={activeProvider} size={18} />
+          </button>
+        </div>
+      )}
+
       {/* 唯一搜索入口（Apple Music 风格圆角内嵌搜索栏） */}
-      <div className={`shrink-0 pb-3 ${sidebarCollapsed ? 'px-2 flex justify-center' : 'px-3'}`}>
+      <div className="shrink-0 pb-3 pl-4 pr-3">
         {sidebarCollapsed ? (
           <button
             type="button"
             onClick={onOpenSearch}
             title="搜索曲库 / 分享链 (Ctrl+K)"
             aria-label="搜索曲库"
-            className="qianli-press-icon qianli-ripple w-9 h-9 rounded-[9px] flex items-center justify-center cursor-pointer"
+            className={collapsedButtonClass}
             style={{
               background: activeView === 'search' ? 'var(--nav-active-bg)' : 'var(--surface-1)',
               border: '1px solid var(--divider)',
@@ -245,7 +327,7 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
             onClick={onOpenSearch}
             title="搜索 (Ctrl+K)"
             aria-label="搜索"
-            className="qianli-press qianli-ripple w-full h-[34px] px-3 rounded-[9px] flex items-center gap-2.5 acrylic-hover cursor-pointer"
+            className="qianli-press qianli-ripple w-full h-[34px] px-2.5 rounded-[9px] flex items-center gap-2.5 acrylic-hover cursor-pointer"
             style={{
               background: activeView === 'search' ? 'var(--nav-active-bg)' : 'var(--surface-1)',
               border:
@@ -264,17 +346,17 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
               strokeWidth={activeView === 'search' ? 2.1 : 1.85}
               style={{ color: activeView === 'search' ? 'var(--am-accent-text)' : 'var(--text-muted)' }}
             />
-            <span className="text-[12.5px] tracking-[0.01em] leading-none">搜索</span>
+            <span className="am-sidebar-label-enter text-[12.5px] tracking-[0.01em] leading-none">搜索</span>
           </button>
         )}
       </div>
 
       {/* 主导航：发现 + 我的（统一圆角方形高亮 + 左侧琉璃蓝竖条指示） */}
-      <nav className={`shrink-0 space-y-3 ${sidebarCollapsed ? 'px-2' : 'px-2.5'}`}>
+      <nav className="shrink-0 space-y-3 px-2.5">
         <div className="space-y-0.5">
           {!sidebarCollapsed && (
             <div
-              className="px-2.5 pb-1 text-[11px] font-semibold tracking-[0.01em]"
+              className="am-sidebar-label-enter px-2.5 pb-1 text-[11px] font-semibold tracking-[0.01em]"
               style={{ color: 'var(--text-muted)' }}
             >
               发现
@@ -289,16 +371,14 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
                 onClick={item.onClick}
                 data-active={item.active ? 'true' : 'false'}
                 title={item.label}
-                className={`qianli-nav-item qianli-ripple w-full h-[32px] rounded-[9px] flex items-center cursor-pointer ${
-                  sidebarCollapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5'
-                }`}
+                className="qianli-nav-item qianli-ripple w-full h-[32px] rounded-[9px] flex items-center cursor-pointer gap-2.5 pl-4 pr-2"
               >
                 <Icon
                   className="w-[15.5px] h-[15.5px] shrink-0"
                   strokeWidth={item.active ? 2.1 : 1.85}
                 />
                 {!sidebarCollapsed && (
-                  <span className="text-[13px] tracking-[-0.008em] truncate">{item.label}</span>
+                  <span className="am-sidebar-label-enter text-[13px] tracking-[-0.008em] truncate">{item.label}</span>
                 )}
               </button>
             );
@@ -308,7 +388,7 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
         <div className="space-y-0.5">
           {!sidebarCollapsed ? (
             <div
-              className="px-2.5 pb-1 text-[11px] font-semibold tracking-[0.01em]"
+              className="am-sidebar-label-enter px-2.5 pb-1 text-[11px] font-semibold tracking-[0.01em]"
               style={{ color: 'var(--text-muted)' }}
             >
               我的
@@ -325,16 +405,14 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
                 onClick={item.onClick}
                 data-active={item.active ? 'true' : 'false'}
                 title={item.label}
-                className={`qianli-nav-item qianli-ripple w-full h-[32px] rounded-[9px] flex items-center cursor-pointer ${
-                  sidebarCollapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5'
-                }`}
+                className="qianli-nav-item qianli-ripple w-full h-[32px] rounded-[9px] flex items-center cursor-pointer gap-2.5 pl-4 pr-2"
               >
                 <Icon
                   className="w-[15.5px] h-[15.5px] shrink-0"
                   strokeWidth={item.active ? 2.1 : 1.85}
                 />
                 {!sidebarCollapsed && (
-                  <span className="text-[13px] tracking-[-0.008em] truncate">{item.label}</span>
+                  <span className="am-sidebar-label-enter text-[13px] tracking-[-0.008em] truncate">{item.label}</span>
                 )}
               </button>
             );
@@ -349,9 +427,7 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
       />
 
       <div data-playlist-scroll className="flex-1 min-h-0 overflow-y-auto thin-scroll">
-        {(accounts.length ? accounts : [primary]).map(provider =>
-          <PlaylistGroup key={provider} provider={provider} />
-        )}
+        <PlaylistGroup key={activeProvider} provider={activeProvider} />
       </div>
 
       {/* 底部音乐账号状态栏与左下角设置按钮 */}
@@ -363,17 +439,17 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
       >
         <button
           type="button"
-          onClick={() => openAuthModal(primary)}
-          title={primaryUser ? `${primaryUser.nickname} · 管理音乐账号` : '点击登录音乐账号'}
+          onClick={() => openAuthModal(activeProvider)}
+          title={activeUser ? `${activeUser.nickname || activeMeta.name} · 管理${activeMeta.name}账号` : `点击登录${activeMeta.name}`}
           className={`qianli-press qianli-ripple flex items-center gap-2 min-w-0 rounded-xl p-1 acrylic-hover focus:outline-none cursor-pointer ${
             sidebarCollapsed ? 'justify-center' : 'flex-1'
           }`}
         >
           <div className="relative shrink-0">
-            {primaryUser?.avatarUrl ? (
+            {activeUser?.avatarUrl ? (
               <img
-                src={primaryUser.avatarUrl}
-                alt={primaryUser.nickname ?? '用户头像'}
+                src={activeUser.avatarUrl}
+                alt={activeUser.nickname ?? '用户头像'}
                 className="w-7 h-7 rounded-full object-cover"
               />
             ) : (
@@ -385,15 +461,15 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
                   border: '1px solid var(--divider)'
                 }}
               >
-                璃
+                {activeMeta.shortName === 'QQ' ? 'Q' : '璃'}
               </div>
             )}
             <span
               className="w-2 h-2 rounded-full absolute -bottom-0.5 -right-0.5 ring-2 ring-black/25"
               style={{
-                background: primaryHealthy && !allAccountsOffline
+                background: activeHealthy && !activeStatus.offline
                   ? '#34d399'
-                  : primaryStatus.expired || allAccountsOffline
+                  : activeStatus.expired || activeStatus.offline
                     ? '#fbbf24'
                     : 'var(--text-muted)'
               }}
@@ -401,24 +477,24 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
           </div>
 
           {!sidebarCollapsed && (
-            <div className="min-w-0 text-left flex-1">
+            <div className="am-sidebar-label-enter min-w-0 text-left flex-1">
               <div
                 className="text-[12px] font-medium truncate"
                 style={{ color: 'var(--text-primary)' }}
               >
-                {primaryUser?.nickname || (primaryUser ? getProviderDescriptor(primary).name : '登录音乐账号')}
+                {activeUser?.nickname || (activeUser ? activeMeta.name : `登录${activeMeta.shortName}`)}
               </div>
               <div className="text-[10px] truncate flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
-                {primaryHealthy ? (
-                  allAccountsOffline
-                    ? `${accounts.map(p => getProviderDescriptor(p).shortName).join(' · ')} · 离线`
-                    : accounts.map(p => getProviderDescriptor(p).shortName).join(' · ')
-                ) : primaryStatus.expired ? (
-                  `${getProviderDescriptor(primary).shortName}登录已过期，点击重登`
-                ) : primaryStatus.offline ? (
+                {activeHealthy ? (
+                  activeStatus.offline
+                    ? `${activeMeta.shortName} · 离线`
+                    : `${activeMeta.shortName} · 已连接`
+                ) : activeStatus.expired ? (
+                  `${activeMeta.shortName}登录已过期，点击重登`
+                ) : activeStatus.offline ? (
                   '网络离线，恢复后自动重连'
                 ) : (
-                  '点击扫码登录同步歌单'
+                  `点击扫码登录${activeMeta.shortName}`
                 )}
               </div>
             </div>
@@ -536,6 +612,7 @@ function PlaylistGroup({ provider }: { provider: OnlineProviderId }) {
     buckets.get(key)!.push(pl);
   }
   const combinedPlaylists = sections.flatMap(key => buckets.get(key) ?? []);
+  const rowIndex = new Map(combinedPlaylists.map((pl, index) => [pl.uid, index]));
   const editing = sorting && !sidebarCollapsed && canSort;
 
   function clearDrag() {
@@ -577,7 +654,7 @@ function PlaylistGroup({ provider }: { provider: OnlineProviderId }) {
     if (!neighbor || term || closed.length) return;
     move(combinedPlaylists[index].uid, neighbor.uid, direction < 0 ? 'before' : 'after');
     requestAnimationFrame(() => {
-      playlistListRef.current?.children[index + direction]?.scrollIntoView({ block: 'nearest' });
+      playlistListRef.current?.querySelectorAll('[data-playlist-row]')[index + direction]?.scrollIntoView({ block: 'nearest' });
     });
   }
 
@@ -599,14 +676,14 @@ function PlaylistGroup({ provider }: { provider: OnlineProviderId }) {
     <section className="pb-1">
       {/* 我的歌单头部（展开态） */}
       {!sidebarCollapsed && (
-        <div className="px-3.5 pb-1.5 flex items-center justify-between shrink-0">
+        <div className="am-sidebar-label-enter px-3.5 pb-1.5 flex items-center justify-between shrink-0">
           <span
             className="text-[11px] font-semibold tracking-[0.01em]"
             style={{ color: 'var(--text-muted)' }}
           >
             <button type="button" aria-label={descriptor.name + '歌单'} aria-expanded={!folded}
-              className="flex items-center gap-1 cursor-pointer" onClick={() => setFolded(v => !v)}>
-              <ChevronDown size={12} className={folded ? '-rotate-90' : ''}/>
+              className="flex items-center gap-1 cursor-pointer" onClick={() => startTransition(() => setFolded(v => !v))}>
+              <ChevronDown size={12} className={`transition-transform duration-200 ${folded ? '-rotate-90' : ''}`}/>
               <span style={{color:descriptor.badgeText}}>{descriptor.shortName}</span>歌单
             </button>
           </span>
@@ -657,7 +734,8 @@ function PlaylistGroup({ provider }: { provider: OnlineProviderId }) {
         </div>
       )}
 
-      {(!folded || sidebarCollapsed) && <>
+      {(!folded || sidebarCollapsed) && (
+        <ViewTransition default="none" enter="glaze-disclosure-in" exit="glaze-disclosure-out">
       {!sidebarCollapsed && canSort && !editing && (
         <div className="mx-3 mb-1 px-2 h-7 rounded-lg flex items-center gap-1.5 bg-[var(--surface-1)] text-[var(--text-muted)]">
           <Search size={13} />
@@ -724,142 +802,154 @@ function PlaylistGroup({ provider }: { provider: OnlineProviderId }) {
             </div>
           ) : null
         ) : (
-          combinedPlaylists.map((pl, index) => {
-            const isActive = activeView === 'playlist' && activePlaylist?.uid === pl.uid;
-            const key = section(pl.uid);
-            const start = !index || section(combinedPlaylists[index - 1].uid) !== key;
+          sections.map(key => {
+            const rows = buckets.get(key);
+            if (!rows?.length) return null;
             const hidden = !term && !editing && !sidebarCollapsed && closed.includes(key);
-            if (hidden && !start) return null;
-            const showImg = Boolean(pl.coverUrl) && !brokenCoverMap[pl.uid];
-
             return (
-              <div key={pl.uid}>
-              {start && !sidebarCollapsed && (key || buckets.size > 1) && (
-                <button type="button" className="flex w-full items-center gap-1 px-2 py-1.5 text-[11px] text-[var(--text-muted)]"
-                  disabled={editing || !!term} aria-expanded={!hidden}
-                  onClick={() => setClosed(hidden ? closed.filter(k => k !== key) : [...closed,key])}>
-                  <ChevronDown size={12} className={hidden ? '-rotate-90' : ''}/>
-                  <span className="truncate">{key === '@pin' ? '置顶' : key.slice(1) || '未分组'}</span>
-                  <span>{buckets.get(key)?.length}</span>
-                </button>
-              )}
-              {!hidden && <div className="relative flex items-center"
-                onDragOver={(event) => {
-                  if (!dragged) return;
-                  event.preventDefault();
-                  event.dataTransfer.dropEffect = 'move';
-                  const list = playlistListRef.current?.closest<HTMLElement>('[data-playlist-scroll]');
-                  if (!list) return;
-                  const bounds = list.getBoundingClientRect();
-                  if (event.clientY < bounds.top + 24) list.scrollTop -= 10;
-                  else if (event.clientY > bounds.bottom - 24) list.scrollTop += 10;
-                  const side = dropSide(event);
-                  if (marker.current && marker.current !== event.currentTarget) marker.current.style.boxShadow = '';
-                  marker.current = event.currentTarget;
-                  marker.current.style.boxShadow = dragged === pl.uid ? '' :
-                    'inset 0 ' + (side === 'before' ? '2px' : '-2px') + ' var(--am-accent-text)';
-                }}
-                onDrop={(event) => {
-                  if (!dragged) return;
-                  event.preventDefault();
-                  move(dragged, pl.uid, dropSide(event));
-                  clearDrag();
-                }}
-              >
-
-                <button
-                  type="button"
-                  draggable={canSort && !term && !closed.length}
-                  onDragStart={(event) => {
-                    event.dataTransfer.effectAllowed = 'move';
-                    event.dataTransfer.setData('application/x-qianli-playlist', pl.uid);
-                    setDragged(pl.uid);
-                  }}
-                  onKeyDown={(event) => {
-                    if (!canSort || !event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
-                    event.preventDefault();
-                    step(index, event.key === 'ArrowUp' ? -1 : 1);
-                  }}
-                  onClick={() => { if (!editing) void selectPlaylist(pl); }}
-                  data-active={isActive ? 'true' : 'false'}
-                  aria-label={pl.name}
-                  title={canSort ? pl.name + ' · 拖动或按 Alt + ↑/↓ 排序' : pl.name}
-                  className={`qianli-nav-item qianli-ripple min-w-0 flex-1 rounded-[9px] flex items-center ${editing ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'} ${dragged === pl.uid ? 'opacity-50' : ''} ${
-                    sidebarCollapsed ? 'justify-center py-1.5 px-0' : 'gap-2.5 px-2.5 py-1.5'
-                  }`}
-                >
-                  <div
-                    className={`relative shrink-0 overflow-hidden flex items-center justify-center ${
-                      sidebarCollapsed ? 'w-9 h-9 rounded-[8px]' : 'w-[26px] h-[26px] rounded-[6px]'
-                    }`}
-                    style={{
-                      background: 'var(--surface-2)',
-                      boxShadow: 'inset 0 0 0 1px var(--artwork-ring)'
-                    }}
-                  >
-                    {showImg ? (
-                      <img
-                        loading="lazy" src={pl.coverUrl}
-                        draggable={false}
-                        alt={pl.name}
-                        onError={() =>
-                          setBrokenCoverMap((prev) => ({ ...prev, [pl.uid]: true }))
-                        }
-                        className="w-full h-full object-cover"
-                      />
-                    ) : pl.isLiked ? (
-                      <Heart className="w-3.5 h-3.5 fill-current" style={{ color: 'var(--heart-red)' }} />
-                    ) : (
-                      <Disc3 className="w-3.5 h-3.5 opacity-60" />
-                    )}
-                  </div>
-
-                  {!sidebarCollapsed && (
-                    <>
-                      <span className="text-[12.5px] tracking-[-0.006em] truncate flex-1 text-left">
-                        {pl.name}
-                      </span>
-                      {!editing && pl.trackCount > 0 && (
-                        <span
-                          className="text-[10.5px] tabular-nums shrink-0"
-                          style={{ color: 'var(--text-muted)' }}
-                        >
-                          {pl.trackCount}
-                        </span>
-                      )}
-                    </>
-                  )}
-                </button>
-                {editing && <>
-                  <button type="button" title="设置分组" aria-label={'分组'+pl.name} className="p-1 acrylic-hover rounded-md"
-                    onClick={() => setGroupTarget(groupTarget === pl.uid ? '' : pl.uid)}><Folder size={14}/></button>
-                  <button type="button" title={labels[pl.uid]?.pinned ? '取消置顶' : '置顶'}
-                    aria-label={(labels[pl.uid]?.pinned ? '取消置顶' : '置顶') + pl.name}
-                    className="p-1 acrylic-hover rounded-md" onClick={() => updateLabels({ ...labels,
-                      [pl.uid]: { group: labels[pl.uid]?.group ?? '', pinned: !labels[pl.uid]?.pinned }
-                    })}><Pin size={14} fill={labels[pl.uid]?.pinned ? 'currentColor' : 'none'}/></button>
-                </>}
-                {editing && ([-1, 1] as const).map(direction => {
-                  const label = direction === -1 ? '上移' : '下移';
-                  const Icon = direction === -1 ? ChevronUp : ChevronDown;
-                  return (
-                    <button key={direction} type="button" title={label} aria-label={label + pl.name}
-                      disabled={!combinedPlaylists[index + direction]}
-                      onClick={() => step(index, direction)}
-                      className="w-6 h-7 rounded-md flex items-center justify-center acrylic-hover cursor-pointer text-[var(--text-secondary)] disabled:opacity-25 disabled:cursor-default">
-                      <Icon className="w-4 h-4" />
+              <ViewTransition key={key} default="none" update="glaze-playlist-shift">
+                <div>
+                  {!sidebarCollapsed && (key || buckets.size > 1) && (
+                    <button type="button" className="flex w-full items-center gap-1 px-2 py-1.5 text-[11px] text-[var(--text-muted)]"
+                      disabled={editing || !!term} aria-expanded={!hidden}
+                      onClick={() => startTransition(() => setClosed(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key]))}>
+                      <ChevronDown size={12} className={`transition-transform duration-200 ${hidden ? '-rotate-90' : ''}`}/>
+                      <span className="truncate">{key === '@pin' ? '置顶' : key.slice(1) || '未分组'}</span>
+                      <span>{buckets.get(key)?.length}</span>
                     </button>
-                  );
-                })}
-              </div>}
-              </div>
+                  )}
+                  {!hidden && (
+                    <ViewTransition default="none" enter="glaze-disclosure-in" exit="glaze-disclosure-out">
+                      <div className="space-y-0.5">
+                        {rows.map(pl => {
+                          const index = rowIndex.get(pl.uid)!;
+                          const isActive = activeView === 'playlist' && activePlaylist?.uid === pl.uid;
+                          const showImg = Boolean(pl.coverUrl) && !brokenCoverMap[pl.uid];
+                          return (
+                            <div key={pl.uid} data-playlist-row className="relative flex items-center"
+                              onDragOver={(event) => {
+                                if (!dragged) return;
+                                event.preventDefault();
+                                event.dataTransfer.dropEffect = 'move';
+                                const list = playlistListRef.current?.closest<HTMLElement>('[data-playlist-scroll]');
+                                if (!list) return;
+                                const bounds = list.getBoundingClientRect();
+                                if (event.clientY < bounds.top + 24) list.scrollTop -= 10;
+                                else if (event.clientY > bounds.bottom - 24) list.scrollTop += 10;
+                                const side = dropSide(event);
+                                if (marker.current && marker.current !== event.currentTarget) marker.current.style.boxShadow = '';
+                                marker.current = event.currentTarget;
+                                marker.current.style.boxShadow = dragged === pl.uid ? '' :
+                                  'inset 0 ' + (side === 'before' ? '2px' : '-2px') + ' var(--am-accent-text)';
+                              }}
+                              onDrop={(event) => {
+                                if (!dragged) return;
+                                event.preventDefault();
+                                move(dragged, pl.uid, dropSide(event));
+                                clearDrag();
+                              }}
+                            >
+
+                              <button
+                                type="button"
+                                draggable={canSort && !term && !closed.length}
+                                onDragStart={(event) => {
+                                  event.dataTransfer.effectAllowed = 'move';
+                                  event.dataTransfer.setData('application/x-qianli-playlist', pl.uid);
+                                  setDragged(pl.uid);
+                                }}
+                                onKeyDown={(event) => {
+                                  if (!canSort || !event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+                                  event.preventDefault();
+                                  step(index, event.key === 'ArrowUp' ? -1 : 1);
+                                }}
+                                onClick={() => { if (!editing) void selectPlaylist(pl); }}
+                                data-active={isActive ? 'true' : 'false'}
+                                aria-label={pl.name}
+                                title={canSort ? pl.name + ' · 拖动或按 Alt + ↑/↓ 排序' : pl.name}
+                                className={`qianli-nav-item qianli-ripple min-w-0 flex-1 rounded-[9px] flex items-center ${editing ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'} ${dragged === pl.uid ? 'opacity-50' : ''} ${
+                                  sidebarCollapsed ? 'pl-2 py-1.5' : 'gap-2.5 pl-[11px] pr-2.5 py-1.5'
+                                }`}
+                              >
+                                <div
+                                  className={`relative shrink-0 overflow-hidden flex items-center justify-center ${
+                                    sidebarCollapsed ? 'w-9 h-9 rounded-[8px]' : 'w-[26px] h-[26px] rounded-[6px]'
+                                  }`}
+                                  style={{
+                                    background: 'var(--surface-2)',
+                                    boxShadow: 'inset 0 0 0 1px var(--artwork-ring)'
+                                  }}
+                                >
+                                  {showImg ? (
+                                    <img
+                                      loading="lazy" src={pl.coverUrl}
+                                      draggable={false}
+                                      alt={pl.name}
+                                      onError={() =>
+                                        setBrokenCoverMap((prev) => ({ ...prev, [pl.uid]: true }))
+                                      }
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : pl.isLiked ? (
+                                    <Heart className="w-3.5 h-3.5 fill-current" style={{ color: 'var(--heart-red)' }} />
+                                  ) : (
+                                    <Disc3 className="w-3.5 h-3.5 opacity-60" />
+                                  )}
+                                </div>
+
+                                {!sidebarCollapsed && (
+                                  <>
+                                    <span className="am-sidebar-label-enter text-[12.5px] tracking-[-0.006em] truncate flex-1 text-left">
+                                      {pl.name}
+                                    </span>
+                                    {!editing && pl.trackCount > 0 && (
+                                      <span
+                                        className="am-sidebar-label-enter text-[10.5px] tabular-nums shrink-0"
+                                        style={{ color: 'var(--text-muted)' }}
+                                      >
+                                        {pl.trackCount}
+                                      </span>
+                                    )}
+                                  </>
+                                )}
+                              </button>
+                              {editing && <>
+                                <button type="button" title="设置分组" aria-label={'分组'+pl.name} className="p-1 acrylic-hover rounded-md"
+                                  onClick={() => setGroupTarget(groupTarget === pl.uid ? '' : pl.uid)}><Folder size={14}/></button>
+                                <button type="button" title={labels[pl.uid]?.pinned ? '取消置顶' : '置顶'}
+                                  aria-label={(labels[pl.uid]?.pinned ? '取消置顶' : '置顶') + pl.name}
+                                  className="p-1 acrylic-hover rounded-md" onClick={() => updateLabels({ ...labels,
+                                    [pl.uid]: { group: labels[pl.uid]?.group ?? '', pinned: !labels[pl.uid]?.pinned }
+                                  })}><Pin size={14} fill={labels[pl.uid]?.pinned ? 'currentColor' : 'none'}/></button>
+                              </>}
+                              {editing && ([-1, 1] as const).map(direction => {
+                                const label = direction === -1 ? '上移' : '下移';
+                                const Icon = direction === -1 ? ChevronUp : ChevronDown;
+                                return (
+                                  <button key={direction} type="button" title={label} aria-label={label + pl.name}
+                                    disabled={!combinedPlaylists[index + direction]}
+                                    onClick={() => step(index, direction)}
+                                    className="w-6 h-7 rounded-md flex items-center justify-center acrylic-hover cursor-pointer text-[var(--text-secondary)] disabled:opacity-25 disabled:cursor-default">
+                                    <Icon className="w-4 h-4" />
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </ViewTransition>
+                  )}
+                </div>
+              </ViewTransition>
             );
           })
         )}
       </div>
 
 
-      </>}
+        </ViewTransition>
+      )}
       <PlaylistEditorModal provider={provider}
         open={createModalOpen}
         mode="create"

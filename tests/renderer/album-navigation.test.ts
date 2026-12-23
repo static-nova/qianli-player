@@ -375,21 +375,31 @@ describe('SearchView album navigation', () => {
   it('榜单可单独切换到 QQ 音乐，首页仅显示已支持的来源', async () => {
     const { ToplistView } = await import('@renderer/components/ToplistView');
     const { HomeView } = await import('@renderer/components/HomeView');
+    const { switchActiveProvider } = await import('@renderer/stores/provider-switch');
     window.qianliAPI.getToplists = async (provider = 'netease') => ({
       ok: true, data: [{ playlist: {
         uid: provider + ':1', id: '1', name: provider + '排行', provider,
         description: '', coverUrl: '', trackCount: 1
       }, previewTracks: [] }]
     });
+    window.qianliAPI.getHomeDiscover = async () => ({
+      ok: true, data: {
+        dailyTracks: [], dailyIsPersonalized: false, recommendPlaylists: [], curatedPlaylists: [], updatedAt: Date.now()
+      }
+    });
     await act(async () => { root.render(createElement(ToplistView)); });
-    const qq = Array.from(container.querySelectorAll('button')).find(b => b.textContent === 'QQ 音乐');
-    expect(qq).toBeTruthy();
-    await act(async () => qq!.click());
+    await flushPromises();
+    expect(container.querySelector('[aria-label="榜单来源"]')).toBeNull();
+    expect(container.textContent).toContain('netease排行');
+    await act(async () => { switchActiveProvider('qq', { silent: true }); });
+    await flushPromises();
     expect(container.textContent).toContain('qq排行');
     expect(container.textContent).not.toContain('netease排行');
     await act(async () => { root.render(createElement(HomeView)); });
+    await flushPromises();
     expect(container.querySelector('[aria-label="推荐来源"]')).toBeNull();
     expect(container.textContent).toContain('QQ 音乐');
+    expect(container.textContent).toContain('私人雷达');
   });
 
   it('来源筛选支持 QQ 分享直达，全部模式仅显示单曲并标注失败平台', async () => {

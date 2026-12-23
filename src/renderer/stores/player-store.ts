@@ -1,14 +1,19 @@
-import { getProviderDescriptor, isProviderId, isOnlineProviderId, hasProviderCapability } from '@shared/providers';
+import { getProviderDescriptor, isProviderId, isOnlineProviderId, hasProviderCapability, ONLINE_PROVIDERS } from '@shared/providers';
 import { create } from 'zustand';
+import { preparePlaybackLyrics } from '@shared/lyrics';
 import {
+  clampQualityForProvider,
   getAudioQualityMeta,
   getNextCompatibleFallbackQuality,
-  parseAudioQuality
+  getProviderQualityMeta,
+  resolveQualityPreferences,
+  sanitizeProviderQualities
 } from '@shared/audio-quality';
 import { DEFAULT_APP_SETTINGS, sanitizeAppSettings } from '@shared/settings';
 import type {
   AudioQuality,
   LyricLine,
+  OnlineProviderId,
   PersistedPlayerMetaState,
   PersistedPlayerState,
   PlayMode,
@@ -61,6 +66,7 @@ interface PlayerStore {
   queue: UnifiedTrack[];
   currentIndex: number;
   isFmQueue: boolean;
+  fmQueueProvider: OnlineProviderId | null;
   isPlaying: boolean;
   isLoadingStream: boolean;
   isTransitioning: boolean;
@@ -71,6 +77,7 @@ interface PlayerStore {
   lastNonZeroVolume: number;
   playMode: PlayMode;
   audioQuality: AudioQuality;
+  audioQualityByProvider: Record<OnlineProviderId, AudioQuality>;
   resolvedQuality: AudioQuality | null;
   currentBitrate: number | null;
   isPreviewOnly: boolean;
@@ -96,7 +103,9 @@ interface PlayerStore {
   addToQueue(track: UnifiedTrack): void;
   appendFmTracks(tracks: UnifiedTrack[]): number;
   appendQueuePage(tracks: UnifiedTrack[]): number;
-  setFmQueueMode(active: boolean): void;
+  setFmQueueMode(active: boolean, provider?: OnlineProviderId): void;
+  getPreferredQuality(provider?: ProviderId): AudioQuality;
+  syncActiveProviderQuality(provider: OnlineProviderId): void;
   playNextInQueue(track: UnifiedTrack): void;
   reorderQueueItem(fromIndex: number, toIndex: number): void;
   removeFromQueue(uid: string, options?: { preserveFmQueue?: boolean }): void;
@@ -106,7 +115,7 @@ interface PlayerStore {
   prevTrack(): Promise<void>;
   seek(timeMs: number): void;
   setVolume(volume: number): void;
-  setAudioQuality(quality: AudioQuality): Promise<void>;
+  setAudioQuality(quality: AudioQuality, provider?: OnlineProviderId): Promise<void>;
   cyclePlayMode(): void;
   sleepBoundary: 'track' | 'queue' | null;
   sleepQuit: boolean;
@@ -324,7 +333,7 @@ function setCachedLyrics(track: Pick<UnifiedTrack, 'uid' | 'provider'>, lines: L
 }
 
 function fetchTrackLyricsCached(
-  track: Pick<UnifiedTrack, 'uid' | 'provider' | 'id'>
+  track: Pick<UnifiedTrack, 'uid' | 'provider' | 'id' | 'durationMs'>
 ): Promise<LyricsFetchResult> {
   const cached = getCachedLyrics(track.uid);
   if (cached !== null) {
@@ -342,8 +351,9 @@ function fetchTrackLyricsCached(
   )
     .then((res) => {
       if (res.ok && Array.isArray(res.data)) {
-        if (lyricsInFlight.get(track.uid) === task) setCachedLyrics(track, res.data);
-        return { ok: true, data: res.data };
+        const data = preparePlaybackLyrics(res.data, track.durationMs);
+        if (lyricsInFlight.get(track.uid) === task) setCachedLyrics(track, data);
+        return { ok: true, data };
       }
       return { ok: false };
     })
@@ -542,6 +552,8 @@ function buildPersistedMetaState(version: number): PersistedPlayerMetaState {
     volume: state.volume,
     theme: ui.theme,
     audioQuality: state.audioQuality,
+    audioQualityByProvider: state.audioQualityByProvider,
+    audioQualities: state.audioQualityByProvider,
     ...(resumeTimeMs !== undefined ? { resumeTimeMs } : {}),
     settings: ui.settings
   };
@@ -565,6 +577,8 @@ function buildPersistedState(): PersistedPlayerState {
     volume: state.volume,
     theme: ui.theme,
     audioQuality: state.audioQuality,
+    audioQualityByProvider: state.audioQualityByProvider,
+    audioQualities: state.audioQualityByProvider,
     ...(resumeTimeMs !== undefined ? { resumeTimeMs } : {}),
     settings: ui.settings
   };
@@ -741,12 +755,24 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     });
   }
 
+  function resolveProviderQuality(state: PlayerStore, provider: OnlineProviderId): AudioQuality {
+    return clampQualityForProvider(provider, state.audioQualityByProvider[provider]);
+  }
+
+  function resolveFmQueueProvider(state: PlayerStore): OnlineProviderId {
+    if (state.fmQueueProvider) return state.fmQueueProvider;
+    const current = state.currentIndex >= 0 ? state.queue[state.currentIndex] : null;
+    if (current && isOnlineProviderId(current.provider)) return current.provider;
+    return 'netease';
+  }
+
   function maybeReplenishFmQueue() {
     const state = get();
     if (!state.isFmQueue || state.queue.length === 0 || state.currentIndex < 0) return;
-    if (useAuthStore.getState().statuses.netease.expired) return;
+    const fmProvider = resolveFmQueueProvider(state);
+    if (useAuthStore.getState().statuses[fmProvider]?.expired) return;
     if (getRemainingInQueueRound(state) <= 2) {
-      void useLibraryStore.getState().fetchPersonalFm(true);
+      void useLibraryStore.getState().fetchPersonalFm(true, fmProvider);
     }
   }
 
@@ -816,14 +842,15 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
 
     if (trigger === 'ended') {
       let curState = get();
+      const fmProvider = resolveFmQueueProvider(curState);
       if (
         curState.isFmQueue &&
         curState.playMode !== 'repeat-one' &&
         isAtEndOfQueueRound(curState) &&
-        !useAuthStore.getState().statuses.netease.expired
+        !useAuthStore.getState().statuses[fmProvider]?.expired
       ) {
         const current = capturePlayback();
-        await useLibraryStore.getState().fetchPersonalFm(true);
+        await useLibraryStore.getState().fetchPersonalFm(true, fmProvider);
         if (!current() || !get().isFmQueue || playbackIntent !== 'playing') return;
         curState = get();
       }
@@ -1028,7 +1055,10 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       preloadedNext &&
       preloadedNext.forSeq === requestSeq &&
       preloadedNext.forTrackUid === currentTrack.uid &&
-      preloadedNext.quality === state.audioQuality &&
+      preloadedNext.quality ===
+        (isOnlineProviderId(preloadedNext.track.provider)
+          ? resolveProviderQuality(state, preloadedNext.track.provider)
+          : state.audioQuality) &&
       state.queue[preloadedNext.targetIndex]?.uid === preloadedNext.track.uid &&
       preloadedNext.stream.expiresAt > now + 5_000
     ) {
@@ -1081,10 +1111,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     }
 
     const capturedSeq = requestSeq;
-    const capturedQuality = state.audioQuality;
-    const inFlightKey = `${capturedSeq}:${capturedQuality}`;
+    // 随机轮次末尾先锁定本次预加载，再抽取下一首。
+    const inFlightKey = String(capturedSeq);
     if (preloadInFlightKey === inFlightKey) return;
-
     const { nextIndex: nextIdx, nextShuffleOrder } = resolveForwardIndex(state, 'ended');
     if (
       state.playMode === 'shuffle' &&
@@ -1096,6 +1125,11 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     if (nextIdx < 0 || nextIdx === state.currentIndex) return;
     const nextTrack = state.queue[nextIdx];
     if (!nextTrack) return;
+
+    const capturedQuality = isOnlineProviderId(nextTrack.provider)
+      ? resolveProviderQuality(state, nextTrack.provider)
+      : state.audioQuality;
+
 
     const capturedShuffleOrder =
       state.playMode === 'shuffle' && nextShuffleOrder !== state.shuffleOrder
@@ -1115,7 +1149,10 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         }
         const latestState = get();
         if (latestState.queue[nextIdx]?.uid !== nextTrack.uid) return;
-        if (latestState.audioQuality !== capturedQuality) return;
+        const latestQuality = isOnlineProviderId(nextTrack.provider)
+          ? resolveProviderQuality(latestState, nextTrack.provider)
+          : latestState.audioQuality;
+        if (latestQuality !== capturedQuality) return;
 
         const cachedLyrics = getCachedLyrics(nextTrack.uid);
         preloadedNext = {
@@ -1164,7 +1201,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         ? pushPlayHistory(prevState.playHistory, outgoingUid)
         : prevState.playHistory;
 
-    const requestedQuality = prevState.audioQuality;
+    const requestedQuality = isOnlineProviderId(track.provider)
+      ? resolveProviderQuality(prevState, track.provider)
+      : prevState.audioQuality;
     const cachedPreload =
       preloadedNext &&
       preloadedNext.targetIndex === index &&
@@ -1379,6 +1418,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     queue: [],
     currentIndex: -1,
     isFmQueue: false,
+    fmQueueProvider: null,
     isPlaying: false,
     isLoadingStream: false,
     isTransitioning: false,
@@ -1389,6 +1429,10 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     lastNonZeroVolume: DEFAULT_VOLUME,
     playMode: 'list',
     audioQuality: 'exhigh',
+    audioQualityByProvider: resolveQualityPreferences(undefined),
+    getPreferredQuality(provider) {
+      return resolveProviderQuality(get(), provider === 'qq' ? 'qq' : 'netease');
+    },
     resolvedQuality: null,
     currentBitrate: null,
     isPreviewOnly: false,
@@ -1505,7 +1549,12 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
 
           const attempt = ctx?.attempt ?? 1;
           const isDecodeOrUnsupported = Boolean(ctx?.isDecodeOrUnsupported);
-          const currentQuality = activeStreamQuality ?? get().resolvedQuality ?? get().audioQuality;
+          const currentQuality =
+            activeStreamQuality ??
+            get().resolvedQuality ??
+            (isOnlineProviderId(current.provider)
+              ? resolveProviderQuality(get(), current.provider)
+              : get().audioQuality);
           let targetQuality: AudioQuality = currentQuality;
           let downgraded = false;
           let bypassCache = false;
@@ -1572,7 +1621,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
             currentBitrate: res.data.bitrate ?? null
           });
           if (downgraded) {
-            const fallbackMeta = getAudioQualityMeta(nextResolvedQuality);
+            const fallbackMeta = getAudioQualityMeta(nextResolvedQuality, current.provider);
             useUiStore.getState().showToast(`当前曲目已自动兼容为 ${fallbackMeta.label}`);
           }
           return res.data.streamUrl;
@@ -1593,8 +1642,11 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         if (loaded.ok && loaded.data) {
           const saved = loaded.data;
           const fallbackTheme = saved.theme ?? 'dark';
+          const explicitActiveProvider = isOnlineProviderId(
+            (saved.settings as Partial<typeof saved.settings> | undefined)?.activeProvider
+          );
           const restoredSettings = sanitizeAppSettings(saved.settings, fallbackTheme);
-          useUiStore.getState().hydrateSettings(restoredSettings, fallbackTheme);
+          useUiStore.getState().hydrateSettings(restoredSettings, fallbackTheme, explicitActiveProvider);
           syncAudioEngineSettings(restoredSettings);
 
           const rawSavedQueue = Array.isArray(saved.queue) ? saved.queue : [];
@@ -1687,13 +1739,20 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
             }
           }
 
+          const restoredQualities = resolveQualityPreferences({
+            ...sanitizeProviderQualities(saved.audioQualities),
+            ...sanitizeProviderQualities(saved.audioQualityByProvider)
+          }, saved.audioQuality);
+          const activeQuality = restoredQualities[restoredSettings.activeProvider];
+
           set({
             queue: savedQueue,
             currentIndex: restoredIndex,
             playMode: restoredPlayMode,
             shuffleOrder: restoredShuffleOrder,
             playHistory: [],
-            audioQuality: parseAudioQuality(saved.audioQuality) ?? 'exhigh',
+            audioQuality: activeQuality,
+            audioQualityByProvider: restoredQualities,
             volume: restoredVolume,
             lastNonZeroVolume: restoredVolume > 0 ? restoredVolume : DEFAULT_VOLUME,
             currentTimeMs: restoredTimeMs,
@@ -1793,7 +1852,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         queue, currentIndex, durationMs, playMode: snapshot.playMode,
         shuffleOrder: snapshot.playMode === 'shuffle' && !isValidShuffleOrder(snapshot.shuffleOrder, queue.length)
           ? buildShuffledOrder(queue.length, currentIndex) : snapshot.shuffleOrder,
-        currentTimeMs: time, isPlaying: false, hasLoadedCurrentTrack: false, isFmQueue: false
+        currentTimeMs: time, isPlaying: false, hasLoadedCurrentTrack: false, isFmQueue: false, fmQueueProvider: null
       });
       schedulePersist();
       useUiStore.getState().showToast('已恢复队列 · ' + queue.length + ' 首');
@@ -1804,14 +1863,21 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       if (options?.isFmQueue && prevState.sleepBoundary === 'queue') get().setSleepTimer(null);
       const prevTrackUid =
         prevState.currentIndex >= 0 ? (prevState.queue[prevState.currentIndex]?.uid ?? null) : null;
+      const libraryState = useLibraryStore.getState();
       const nextIsFmQueue =
         options?.isFmQueue !== undefined
           ? options.isFmQueue
           : Boolean(
               replaceQueue &&
                 replaceQueue.length > 0 &&
-                replaceQueue === useLibraryStore.getState().fmTracks
+                (replaceQueue === libraryState.fmTracks ||
+                  ONLINE_PROVIDERS.some((p) => replaceQueue === libraryState.fmTracksByProvider?.[p]))
             );
+      const nextFmQueueProvider: OnlineProviderId | null = nextIsFmQueue
+        ? isOnlineProviderId(track.provider)
+          ? track.provider
+          : (libraryState.fmProvider ?? 'netease')
+        : null;
       let nextQueue = replaceQueue ? [...replaceQueue] : enqueueTrack(prevState.queue, track);
       if (replaceQueue) {
         activeQueueSourceId = normalizeNumericSourceId(options?.sourceId);
@@ -1829,6 +1895,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           prevState.queue.some((t, i) => t.uid !== nextQueue[i]?.uid)) ? {previousQueue: queueSnapshot(prevState)} : {}),
         queue: nextQueue,
         isFmQueue: nextIsFmQueue,
+        fmQueueProvider: nextFmQueueProvider,
         consecutiveFailures: 0,
         shuffleOrder: nextShuffleOrder
       });
@@ -1943,10 +2010,33 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       return toAdd.length;
     },
 
-    setFmQueueMode(active) {
-      if (get().isFmQueue !== active) {
-        set({ isFmQueue: active });
+    setFmQueueMode(active, provider) {
+      if (!active) {
+        if (provider && get().fmQueueProvider && get().fmQueueProvider !== provider) {
+          return;
+        }
+        if (get().isFmQueue || get().fmQueueProvider !== null) {
+          set({ isFmQueue: false, fmQueueProvider: null });
+        }
+        return;
       }
+      const nextProvider = provider ?? get().fmQueueProvider ?? useUiStore.getState().activeProvider;
+      if (!get().isFmQueue || get().fmQueueProvider !== nextProvider) {
+        set({ isFmQueue: true, fmQueueProvider: nextProvider });
+      }
+    },
+
+    syncActiveProviderQuality(provider) {
+      set((s) => {
+        const nextQuality = clampQualityForProvider(provider, s.audioQualityByProvider[provider]);
+        return {
+          audioQuality: nextQuality,
+          audioQualityByProvider:
+            s.audioQualityByProvider[provider] === nextQuality
+              ? s.audioQualityByProvider
+              : { ...s.audioQualityByProvider, [provider]: nextQuality }
+        };
+      });
     },
 
     playNextInQueue(track) {
@@ -2035,6 +2125,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         queue: nextQueue,
         currentIndex: nextIdx,
         isFmQueue: nextQueue.length === 0 && !options?.preserveFmQueue ? false : isFmQueue,
+        ...(nextQueue.length === 0 && !options?.preserveFmQueue ? { fmQueueProvider: null } : {}),
         shuffleOrder: nextShuffleOrder,
         playHistory: nextHistory,
         ...(removingCurrent
@@ -2080,6 +2171,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           queue: [],
           currentIndex: -1,
           isFmQueue: false,
+          fmQueueProvider: null,
           shuffleOrder: [],
           playHistory: [],
           isPlaying: false,
@@ -2133,7 +2225,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       set({
         queue: nextQueue,
         currentIndex: nextIdx,
-        ...(clearedCurrent || nextQueue.length === 0 ? { isFmQueue: false } : {}),
+        ...(clearedCurrent || nextQueue.length === 0 ? { isFmQueue: false, fmQueueProvider: null } : {}),
         shuffleOrder: nextShuffleOrder,
         playHistory: nextHistory,
         ...(clearedCurrent
@@ -2198,13 +2290,14 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
 
     async nextTrack() {
       let curState = get();
+      const fmProvider = resolveFmQueueProvider(curState);
       if (
         curState.isFmQueue &&
         isAtEndOfQueueRound(curState) &&
-        !useAuthStore.getState().statuses.netease.expired
+        !useAuthStore.getState().statuses[fmProvider]?.expired
       ) {
         const current = capturePlayback();
-        await useLibraryStore.getState().fetchPersonalFm(true);
+        await useLibraryStore.getState().fetchPersonalFm(true, fmProvider);
         if (!current() || !get().isFmQueue) return;
         curState = get();
       }
@@ -2306,26 +2399,43 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       schedulePersist();
     },
 
-    async setAudioQuality(quality) {
-      const meta = getAudioQualityMeta(quality);
-      const prevQuality = get().audioQuality;
-      if (prevQuality === quality) {
-        qualityRequestSeq++;
+    async setAudioQuality(quality, provider) {
+      const playingProvider = get().queue[get().currentIndex]?.provider;
+      const targetProvider = provider ?? (isOnlineProviderId(playingProvider) ? playingProvider : 'netease');
+      const clampedQuality = clampQualityForProvider(targetProvider, quality);
+      const meta = getProviderQualityMeta(targetProvider, clampedQuality);
+      const prevQuality = resolveProviderQuality(get(), targetProvider);
+      const { queue, currentIndex, hasLoadedCurrentTrack } = get();
+      const currentTrack = currentIndex >= 0 ? queue[currentIndex] : null;
+      const matchesCurrentTrack = Boolean(
+        currentTrack && hasLoadedCurrentTrack && isOnlineProviderId(currentTrack.provider) && currentTrack.provider === targetProvider
+      );
+
+      if (prevQuality === clampedQuality && get().audioQualityByProvider[targetProvider] === clampedQuality) {
+        if (matchesCurrentTrack) qualityRequestSeq++;
         return;
       }
       invalidatePreload();
 
-      const { queue, currentIndex, hasLoadedCurrentTrack } = get();
-      const currentTrack = currentIndex >= 0 ? queue[currentIndex] : null;
-      if (!currentTrack || !hasLoadedCurrentTrack || !isOnlineProviderId(currentTrack.provider)) {
-        set({ audioQuality: quality });
+      const applyQualityState = () => {
+        set((s) => ({
+          audioQualityByProvider: { ...s.audioQualityByProvider, [targetProvider]: clampedQuality },
+          ...(targetProvider === useUiStore.getState().activeProvider ? { audioQuality: clampedQuality } : {})
+        }));
+      };
+
+      if (!matchesCurrentTrack || !currentTrack) {
+        applyQualityState();
         schedulePersist();
+        const providerDescriptor = getProviderDescriptor(targetProvider);
         useUiStore
           .getState()
           .showToast(
             currentTrack?.provider === 'local'
-              ? `默认在线音质已设为 ${meta.label}（本地曲目按原文件播放）`
-              : `默认音质已设为 ${meta.label}`
+              ? `${providerDescriptor.name}默认音质已设为 ${meta.label}（本地曲目按原文件播放）`
+              : currentTrack && isOnlineProviderId(currentTrack.provider) && currentTrack.provider !== targetProvider
+                ? `${providerDescriptor.name}默认音质已设为 ${meta.label}（下次播放该平台曲目时生效）`
+                : `默认音质已设为 ${meta.label}`
           );
         return;
       }
@@ -2336,7 +2446,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
 
       let streamRes: Awaited<ReturnType<typeof window.qianliAPI.getTrackStream>>;
       try {
-        streamRes = await window.qianliAPI.getTrackStream(currentTrack.provider, currentTrack.id, quality);
+        streamRes = await window.qianliAPI.getTrackStream(currentTrack.provider, currentTrack.id, clampedQuality);
       } catch {
         streamRes = { ok: false, error: { code: 'NETWORK_ERROR', message: '切换音质失败，保持当前音源' } };
       }
@@ -2355,7 +2465,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       }
       // 只有真正换源才废弃旧恢复任务，音质请求失败时原音源仍可恢复。
       committedSourceRevision++;
-      activeStreamQuality = actualQuality ?? quality;
+      activeStreamQuality = actualQuality ?? clampedQuality;
       setActiveStream(streamRes.data);
       cacheBypassRetriedForSource = false;
       const { currentTimeMs: latestTimeMs, isPlaying: latestIsPlaying } = get();
@@ -2374,22 +2484,22 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           autoPlay: latestIsPlaying
         });
         if (mySeq !== requestSeq || qualitySeq !== qualityRequestSeq) return;
-        set({ audioQuality: quality });
+        applyQualityState();
         schedulePersist();
         const brLabel = streamRes.data.bitrate ? ` · ${Math.round(streamRes.data.bitrate / 1000)}k` : '';
-        const actualMeta = actualQuality ? getAudioQualityMeta(actualQuality) : null;
-        const providerDescriptor = getProviderDescriptor(currentTrack.provider);
+        const actualMeta = actualQuality ? getProviderQualityMeta(targetProvider, actualQuality) : null;
+        const providerDescriptor = getProviderDescriptor(targetProvider);
         const providerSupported = providerDescriptor.capabilities.playback.qualities.includes(quality);
         const fallbackNote =
-          actualMeta && actualQuality !== quality
-            ? !providerSupported
-              ? `（${providerDescriptor.shortName}已自动兼容 ${actualMeta.label}${brLabel}）`
-              : quality === 'vivid'
+          !providerSupported && actualMeta
+            ? `（${providerDescriptor.shortName}已自动兼容 ${actualMeta.label}${brLabel}）`
+            : actualMeta && actualQuality !== clampedQuality
+              ? clampedQuality === 'vivid'
                 ? `（桌面端已自动兼容 ${actualMeta.label}${brLabel}）`
                 : `（当前曲目最高 ${actualMeta.label}${brLabel}）`
-            : brLabel
-              ? `（${brLabel.slice(3)}）`
-              : '';
+              : brLabel
+                ? `（${brLabel.slice(3)}）`
+                : '';
         useUiStore.getState().showToast(`音质已切换至 ${meta.label}${fallbackNote}`);
       } catch {
         if (mySeq !== requestSeq || qualitySeq !== qualityRequestSeq) return;
@@ -2422,7 +2532,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
           return;
         }
         if (minutes === 'queue' && get().isFmQueue) {
-          ui.showToast('私人 FM 没有固定终点，请选择播完本首');
+          ui.showToast(get().fmQueueProvider === 'qq' ? '私人雷达没有固定终点，请选择播完本首' : '私人 FM 没有固定终点，请选择播完本首');
           return;
         }
       } else if (minutes !== null) {

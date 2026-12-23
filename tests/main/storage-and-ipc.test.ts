@@ -449,6 +449,80 @@ describe('StateStore & Sanitization', () => {
     expect(restored?.currentIndex).toBe(1);
   });
 
+  it('persists audioQualities and settings.activeProvider while keeping legacy audioQuality sanitization intact', async () => {
+    const cleaned = sanitizePersistedState({
+      theme: 'dark',
+      volume: 0.5,
+      playMode: 'list',
+      audioQuality: 'invalid',
+      audioQualities: { netease: 'jymaster', qq: 'jymaster' },
+      settings: { activeProvider: 'qq', themePreference: 'dark' },
+      queue: [],
+      currentIndex: -1
+    });
+    expect(cleaned?.audioQuality).toBeUndefined();
+    expect(cleaned?.audioQualities).toEqual({ netease: 'jymaster', qq: 'hires' });
+    expect(cleaned?.settings?.activeProvider).toBe('qq');
+
+    const store = new StateStore(tmpDir);
+    expect(store.save({
+      queue: [],
+      currentIndex: -1,
+      playMode: 'list',
+      volume: 0.6,
+      theme: 'dark',
+      audioQuality: 'jymaster',
+      audioQualities: { netease: 'jymaster', qq: 'lossless' },
+      settings: {
+        activeProvider: 'qq',
+        themePreference: 'dark',
+        windowMaterial: 'acrylic',
+        ambientGlow: true,
+        closeAction: 'tray',
+        launchAtLogin: false,
+        startMinimizedToTray: false,
+        globalMediaShortcuts: false,
+        audioFade: true,
+        smartTransition: true,
+        smartTransitionDuration: 0,
+        skipPreviewTracks: false,
+        rememberProgress: true,
+        autoPlayOnStartup: false,
+        lyricShowTranslation: true,
+        lyricShowRomanization: false,
+        lyricFontSize: 'md',
+        lyricAlign: 'left',
+        lyricBlur: true,
+        desktopLyricsEnabled: false,
+        desktopLyricsLocked: false,
+        desktopLyricsFontSize: 28,
+        desktopLyricsOpacity: 0.95,
+        audioCacheMaxMb: 512,
+        eqEnabled: false,
+        eqPreset: 'flat',
+        eqBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        loudnessNormalization: false,
+        audioOutputDeviceId: '',
+        playbackRate: 1
+      }
+    })).toBe(true);
+
+    const metaRes = await store.saveMeta({
+      queueVersion: 0,
+      currentIndex: -1,
+      playMode: 'list',
+      volume: 0.6,
+      theme: 'dark',
+      audioQuality: 'lossless',
+      audioQualities: { netease: 'lossless', qq: 'hires' },
+      settings: store.load()!.settings
+    });
+    expect(metaRes.saved).toBe(true);
+    const reloaded = store.load();
+    expect(reloaded?.audioQualities).toEqual({ netease: 'lossless', qq: 'hires' });
+    expect(reloaded?.settings?.activeProvider).toBe('qq');
+  });
+
   it('完整保存大队列和随机顺序，拒绝重复索引', () => {
     const store = new StateStore(tmpDir);
     const queue = Array.from({ length: 1234 }, (_, i) => ({
@@ -472,7 +546,8 @@ describe('StateStore & Sanitization', () => {
       playMode: 'shuffle',
       volume: 0.5,
       theme: 'light',
-      audioQuality: 'lossless'
+      audioQuality: 'lossless',
+      audioQualityByProvider: { netease: 'lossless', qq: 'higher' }
     });
     expect(saved).toBe(true);
     expect(fs.readdirSync(tmpDir).some((f) => f.endsWith('.tmp'))).toBe(false);
@@ -484,7 +559,8 @@ describe('StateStore & Sanitization', () => {
       playMode: 'shuffle',
       volume: 0.5,
       theme: 'light',
-      audioQuality: 'lossless'
+      audioQuality: 'lossless',
+      audioQualityByProvider: { netease: 'lossless', qq: 'higher' }
     });
 
     // 写入损坏 JSON 后 load 自动备份为 .corrupt 并返回 null

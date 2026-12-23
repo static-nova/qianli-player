@@ -9,6 +9,7 @@ type StreamEntry =
   | {
       kind: 'remote';
       targetUrl: string;
+      fallbackUrls: string[];
       headers: Record<string, string>;
       expiresAt: number;
       cacheKey?: string;
@@ -36,6 +37,7 @@ const MAX_LOCAL_COVER_BYTES = 4 * 1024 * 1024;
 const MAX_LOCAL_COVERS = 500;
 
 export interface AudioProxyOptions {
+  fetchImpl?: typeof fetch;
   /** 仅用于本地单测放行回环上游，生产默认 false。 */
   allowLoopbackUpstream?: boolean;
   connectTimeoutMs?: number;
@@ -314,7 +316,10 @@ export class AudioProxyServer {
   private readonly maxTokens: number;
   private readonly diskCache?: AudioDiskCache;
 
+  private readonly fetchImpl: typeof fetch;
+
   constructor(options: AudioProxyOptions = {}) {
+    this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.allowLoopbackUpstream = Boolean(options.allowLoopbackUpstream);
     this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
@@ -381,7 +386,7 @@ export class AudioProxyServer {
     targetUrl: string,
     headers: Record<string, string> = {},
     ttlMs: number = DEFAULT_TTL_MS,
-    options?: { cacheKey?: string; bypassCache?: boolean }
+    options?: { cacheKey?: string; bypassCache?: boolean; fallbackUrls?: string[] }
   ): { streamUrl: string; expiresAt: number } {
     if (!this.port) throw new Error('AudioProxyServer is not started');
     if (!Number.isFinite(ttlMs)) {
@@ -389,6 +394,11 @@ export class AudioProxyServer {
     }
 
     const parsedUrl = this.assertAllowedUpstreamUrl(targetUrl);
+    const candidates = new Set<string>();
+    for (const raw of options?.fallbackUrls ?? []) {
+      const url = this.assertAllowedUpstreamUrl(raw);
+      if (url.href !== parsedUrl.href && candidates.size < 3) candidates.add(url.href);
+    }
 
     this.pruneExpired();
     while (this.tokens.size >= this.maxTokens) {
@@ -404,6 +414,7 @@ export class AudioProxyServer {
     this.tokens.set(token, {
       kind: 'remote',
       targetUrl: parsedUrl.toString(),
+      fallbackUrls: [...candidates],
       headers,
       expiresAt,
       ...(cacheKey ? { cacheKey } : {}),
@@ -488,14 +499,14 @@ export class AudioProxyServer {
   private async fetchWithManualRedirects(
     initialUrl: string,
     method: 'GET' | 'HEAD',
-    headers: Record<string, string>,
+    headers: Headers,
     signal: AbortSignal
   ): Promise<Response> {
     let currentUrl = this.assertAllowedUpstreamUrl(initialUrl);
     let requestHeaders = new Headers(headers);
 
     for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
-      const res = await fetch(currentUrl, {
+      const res = await this.fetchImpl(currentUrl, {
         method,
         headers: requestHeaders,
         redirect: 'manual',
@@ -708,11 +719,6 @@ export class AudioProxyServer {
     }
 
     const controller = new AbortController();
-    let connectTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
-      controller.abort();
-    }, this.connectTimeoutMs);
-    connectTimer.unref?.();
-
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
     let nodeStream: Readable | null = null;
     let cacheTee: Transform | null = null;
@@ -728,10 +734,6 @@ export class AudioProxyServer {
     };
 
     const clearTimers = () => {
-      if (connectTimer) {
-        clearTimeout(connectTimer);
-        connectTimer = null;
-      }
       if (idleTimer) {
         clearTimeout(idleTimer);
         idleTimer = null;
@@ -761,17 +763,35 @@ export class AudioProxyServer {
     const isHead = req.method === 'HEAD';
 
     try {
-      const upstream = await this.fetchWithManualRedirects(
-        entry.targetUrl,
-        isHead ? 'HEAD' : 'GET',
-        forwardHeaders,
-        controller.signal
-      );
-
-      if (connectTimer) {
-        clearTimeout(connectTimer);
-        connectTimer = null;
+      let upstream: Response | undefined;
+      const urls = [entry.targetUrl, ...entry.fallbackUrls];
+      const origin = new URL(entry.targetUrl).origin;
+      for (const [index, url] of urls.entries()) {
+        const headers = new Headers(forwardHeaders);
+        if (new URL(url).origin !== origin) {
+          headers.delete('cookie');
+          headers.delete('authorization');
+        }
+        const last = index === urls.length - 1;
+        const timeout = new AbortController();
+        const timer = setTimeout(() => timeout.abort(), this.connectTimeoutMs);
+        timer.unref?.();
+        try {
+          const response = await this.fetchWithManualRedirects(url, isHead ? 'HEAD' : 'GET',
+            headers, AbortSignal.any([controller.signal, timeout.signal]));
+          if (!last && (response.status === 403 || response.status === 404 || response.status >= 500)) {
+            await response.body?.cancel().catch(() => {});
+            continue;
+          }
+          upstream = response;
+          break;
+        } catch (err) {
+          if (last || controller.signal.aborted) throw err;
+        } finally {
+          clearTimeout(timer);
+        }
       }
+      if (!upstream) throw new Error('No upstream response');
 
       if (res.destroyed || controller.signal.aborted) {
         await upstream.body?.cancel().catch(() => {});

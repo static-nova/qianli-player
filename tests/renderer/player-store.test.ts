@@ -465,6 +465,7 @@ describe('player-store & audio-engine', () => {
       queue: [],
       currentIndex: -1,
       isFmQueue: false,
+      fmQueueProvider: null,
       isPlaying: false,
       isLoadingStream: false,
       isTransitioning: false,
@@ -475,6 +476,7 @@ describe('player-store & audio-engine', () => {
       lastNonZeroVolume: 0.72,
       playMode: 'list',
       audioQuality: 'exhigh',
+      audioQualityByProvider: { netease: 'exhigh', qq: 'exhigh' },
       resolvedQuality: null,
       currentBitrate: null,
       isPreviewOnly: false,
@@ -491,8 +493,9 @@ describe('player-store & audio-engine', () => {
     });
     audioEngine.setFadeEnabled(false);
     audioEngine.setSmartTransitionEnabled(false);
-    useUiStore.setState({ theme: 'dark', settings: { ...DEFAULT_APP_SETTINGS }, toast: null });
+    useUiStore.setState({ theme: 'dark', activeProvider: 'netease', hasExplicitActiveProvider: false, settings: { ...DEFAULT_APP_SETTINGS }, toast: null });
     useLibraryStore.getState().clearPrivateLibrary('netease');
+    useLibraryStore.getState().clearPrivateLibrary('qq');
   });
 
 
@@ -1147,7 +1150,7 @@ describe('player-store & audio-engine', () => {
 
     try {
       await usePlayerStore.getState().init();
-      usePlayerStore.setState({ audioQuality: 'sky' });
+      await usePlayerStore.getState().setAudioQuality('sky');
       await usePlayerStore.getState().playTrack(t1, [t1, t2]);
 
       expect(getTrackStream).toHaveBeenNthCalledWith(1, 'netease', '411921901', 'sky');
@@ -1960,7 +1963,7 @@ describe('player-store & audio-engine', () => {
     await expect(engine.setOutputDevice('device-xyz')).resolves.toBe(false);
   });
 
-  it('AudioEngine 10 段 EQ 开关平滑应用/归零，响度均衡在 [-6dB, +4dB] 钳制并在暂停或关闭时复位 1.0', async () => {
+  it('AudioEngine EQ 开关归零，响度均衡忽略短时起伏、限速补偿并在关闭时复位', async () => {
     vi.useFakeTimers();
     const { MockAudio, instances } = createMockAudioClass();
     vi.stubGlobal('Audio', MockAudio);
@@ -2065,15 +2068,23 @@ describe('player-store & audio-engine', () => {
     // 响度均衡：极轻音频钳制在上限 1.585（+4 dB），极响音频钳制在下限 0.501（-6 dB），关闭后平滑复位 1.0
     const loudnessGain = createdGains[1]; // [0]=mixBus, [1]=loudnessGain, [2]=masterGain
     engine.setLoudnessNormalization(true);
-    await vi.advanceTimersByTimeAsync(300);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(loudnessGain.gain.value).toBe(1);
+    await vi.advanceTimersByTimeAsync(24000);
     expect(loudnessGain.gain.value).toBeGreaterThanOrEqual(1.58);
     expect(loudnessGain.gain.value).toBeLessThanOrEqual(1.585);
 
     mockSampleAmplitude = 0.9; // ~-0.9 dBFS
     await vi.advanceTimersByTimeAsync(2000);
+    expect(20 * Math.log10(loudnessGain.gain.value)).toBeGreaterThanOrEqual(3.49);
+    await vi.advanceTimersByTimeAsync(42000);
     expect(loudnessGain.gain.value).toBeGreaterThanOrEqual(0.501);
     expect(loudnessGain.gain.value).toBeLessThan(0.6);
 
+    const beforePause = loudnessGain.gain.value;
+    engine.pause(true);
+    await instances[0].trigger('pause');
+    expect(loudnessGain.gain.value).toBe(beforePause);
     engine.setLoudnessNormalization(false);
     expect(loudnessGain.gain.value).toBe(1);
   });
@@ -2147,7 +2158,7 @@ describe('player-store & audio-engine', () => {
       resolveT1Lyrics({ ok: true, data: [{ timeMs: 500, text: '第一首歌词' }] });
       await vi.advanceTimersByTimeAsync(0);
       expect(usePlayerStore.getState().lyricsStatus).toBe('ready');
-      expect(usePlayerStore.getState().lyrics).toEqual([{ timeMs: 500, text: '第一首歌词' }]);
+      expect(usePlayerStore.getState().lyrics).toEqual([{ timeMs: 500, text: '第一首歌词', endMs: expect.any(Number), words: expect.any(Array) }]);
 
       // 等待防抖预取触发（350ms）：后台自动预取相邻曲目 t2、t3 歌词
       await vi.advanceTimersByTimeAsync(400);
@@ -2159,7 +2170,7 @@ describe('player-store & audio-engine', () => {
       await usePlayerStore.getState().nextTrack();
       expect(usePlayerStore.getState().lyricsStatus).toBe('ready');
       expect(usePlayerStore.getState().lyricsTrackUid).toBe(t2.uid);
-      expect(usePlayerStore.getState().lyrics).toEqual([{ timeMs: 1000, text: '第二首预取歌词' }]);
+      expect(usePlayerStore.getState().lyrics).toEqual([{ timeMs: 1000, text: '第二首预取歌词', endMs: expect.any(Number), words: expect.any(Array) }]);
       expect(getTrackLyrics).toHaveBeenCalledTimes(callsBeforeSwitch);
 
       // 切到 t3（确认无歌词的纯音乐）：同步命中空歌词缓存，直接确认 ready + []
@@ -2200,7 +2211,7 @@ describe('player-store & audio-engine', () => {
       expect(usePlayerStore.getState().lyricsStatus).toBe('loading');
       await vi.waitFor(() => {
         expect(usePlayerStore.getState().lyricsStatus).toBe('ready');
-        expect(usePlayerStore.getState().lyrics).toEqual([{ timeMs: 2000, text: '重试成功歌词' }]);
+        expect(usePlayerStore.getState().lyrics).toEqual([{ timeMs: 2000, text: '重试成功歌词', endMs: expect.any(Number), words: expect.any(Array) }]);
       });
     } finally {
       prepareSpy.mockRestore();
@@ -2906,19 +2917,132 @@ describe('player-store & audio-engine', () => {
     expect(usePlayerStore.getState().sleepBoundary).toBeNull();
   });
 
-  it('QQ 曲目切换至网易云专属音质时提示平台自动兼容文案', async () => {
+  it.each(['audioQualities', 'audioQualityByProvider'] as const)('恢复 %s 后切换分区仍保留两平台音质', async key => {
+    const prefs = { netease: 'jymaster', qq: 'higher' } as const;
+    vi.stubGlobal('window', { qianliAPI: createMockQianliAPI({
+      loadState: async () => ({ ok: true, data: {
+        queue: [], currentIndex: -1, volume: 0.5, theme: 'dark', playMode: 'list',
+        settings: { ...DEFAULT_APP_SETTINGS, activeProvider: 'qq' },
+        audioQuality: 'exhigh', [key]: prefs
+      } })
+    }) });
+    vi.spyOn(audioEngine, 'init').mockImplementation(() => {});
+    const player = usePlayerStore.getState();
+    await player.init();
+    expect(usePlayerStore.getState().audioQuality).toBe('higher');
+    expect(player.getPreferredQuality('netease')).toBe('jymaster');
+    useUiStore.getState().setActiveProvider('netease');
+    player.syncActiveProviderQuality('netease');
+    expect(usePlayerStore.getState().audioQuality).toBe('jymaster');
+    expect(player.getPreferredQuality('qq')).toBe('higher');
+    expect(usePlayerStore.getState().audioQualityByProvider).toEqual(prefs);
+  });
+
+  it('从旧快照迁移并在换平台取链时使用各自偏好', async () => {
+    const queue = [makeTrack('netease:1'), makeTrack('qq:ABC123', 'qq')];
+    const getTrackStream = vi.fn(async () => ({
+      ok: true as const, data: { streamUrl: 'http://127.0.0.1:9999/stream/test', isPreviewOnly: false,
+        expiresAt: Date.now() + 60000 }
+    }));
+    vi.stubGlobal('window', { qianliAPI: createMockQianliAPI({
+      getTrackStream, loadState: async () => ({ ok: true, data: {
+        queue, currentIndex: 0, volume: 0.5, theme: 'dark', playMode: 'list', audioQuality: 'lossless'
+      } })
+    }) });
+    vi.spyOn(audioEngine, 'init').mockImplementation(() => {});
+    vi.spyOn(audioEngine, 'loadAndPlay').mockResolvedValue(undefined);
+    vi.spyOn(audioEngine, 'prepareLoad').mockImplementation(() => {});
+    const player = usePlayerStore.getState();
+    await player.init();
+    expect(usePlayerStore.getState().audioQualityByProvider).toEqual({ netease: 'lossless', qq: 'lossless' });
+    await player.setAudioQuality('jymaster');
+    await player.playTrack(queue[1], queue);
+    expect(getTrackStream).toHaveBeenLastCalledWith('qq', queue[1].id, 'lossless');
+    await player.setAudioQuality('higher');
+    await player.playTrack(queue[0], queue);
+    expect(getTrackStream).toHaveBeenLastCalledWith('netease', queue[0].id, 'jymaster');
+    expect(usePlayerStore.getState().audioQualityByProvider).toEqual({ netease: 'jymaster', qq: 'higher' });
+  });
+
+  it('QQ 曲目切换至网易云专属音质时提示平台自动兼容文案，非当前播放平台改音质不打断播放', async () => {
     const t = makeTrack('qq:ABC123', 'qq');
-    const api = createMockQianliAPI({
-      getTrackStream: vi.fn(async () => ({
-        ok: true as const,
-        data: { streamUrl: 'http://127.0.0.1:9999/stream/qq', isPreviewOnly: false, quality: 'hires' as const, bitrate: 2304000, expiresAt: Date.now() + 60_000 }
-      }))
-    });
+    const getTrackStream = vi.fn(async () => ({
+      ok: true as const,
+      data: { streamUrl: 'http://127.0.0.1:9999/stream/qq', isPreviewOnly: false, quality: 'hires' as const, bitrate: 2304000, expiresAt: Date.now() + 60_000 }
+    }));
+    const api = createMockQianliAPI({ getTrackStream });
     vi.stubGlobal('window', { qianliAPI: api });
     const loadSpy = vi.spyOn(audioEngine, 'loadAndPlay').mockResolvedValue(undefined);
-    usePlayerStore.setState({ queue: [t], currentIndex: 0, hasLoadedCurrentTrack: true, isPlaying: false, audioQuality: 'exhigh' });
-    await usePlayerStore.getState().setAudioQuality('vivid');
+    useUiStore.setState({ activeProvider: 'netease' });
+    usePlayerStore.setState({
+      queue: [t],
+      currentIndex: 0,
+      hasLoadedCurrentTrack: true,
+      isPlaying: false,
+      audioQuality: 'exhigh',
+      audioQualityByProvider: { netease: 'exhigh', qq: 'exhigh' }
+    });
+
+    // 非当前曲目所属平台改音质：不重拉、不打断
+    await usePlayerStore.getState().setAudioQuality('vivid', 'netease');
+    expect(getTrackStream).not.toHaveBeenCalled();
+    expect(usePlayerStore.getState().audioQualityByProvider.netease).toBe('vivid');
+    expect(usePlayerStore.getState().audioQualityByProvider.qq).toBe('exhigh');
+    expect(useUiStore.getState().toast?.message).toContain('下次播放该平台曲目时生效');
+
+    // 显式指定 QQ 平台：钳制至 hires 热切并提示自动兼容，不影响网易云音质
+    await usePlayerStore.getState().setAudioQuality('vivid', 'qq');
+    expect(getTrackStream).toHaveBeenCalledWith('qq', t.id, 'hires');
+    expect(usePlayerStore.getState().audioQualityByProvider.qq).toBe('hires');
+    expect(usePlayerStore.getState().audioQualityByProvider.netease).toBe('vivid');
     expect(useUiStore.getState().toast?.message).toContain('QQ已自动兼容');
     loadSpy.mockRestore();
+  });
+
+  it('按平台隔离播放音质、fmQueueProvider 自动续拉与睡眠提示，以及 v3 设置备份回滚兼容', async () => {
+    const neteaseTrack = makeTrack('netease:10', 'netease');
+    const qqTrack = makeTrack('qq:Q10', 'qq');
+    const getTrackStream = vi.fn(async (provider: string, id: string) => ({
+      ok: true as const,
+      data: { streamUrl: `http://127.0.0.1:9999/${provider}/${id}`, isPreviewOnly: false, quality: 'lossless' as const, bitrate: 1411000, expiresAt: Date.now() + 60_000 }
+    }));
+    const getPersonalFm = vi.fn(async () => ({ ok: true as const, data: [qqTrack] }));
+    const api = createMockQianliAPI({ getTrackStream, getPersonalFm });
+    vi.stubGlobal('window', { qianliAPI: api });
+    const loadSpy = vi.spyOn(audioEngine, 'loadAndPlay').mockResolvedValue(undefined);
+
+    usePlayerStore.setState({ audioQualityByProvider: { netease: 'standard', qq: 'hires' }, audioQuality: 'standard' });
+    await usePlayerStore.getState().playTrack(qqTrack, [neteaseTrack, qqTrack], { isFmQueue: true });
+    expect(getTrackStream).toHaveBeenCalledWith('qq', qqTrack.id, 'hires');
+    expect(usePlayerStore.getState().fmQueueProvider).toBe('qq');
+    usePlayerStore.getState().setSleepTimer('queue');
+    expect(useUiStore.getState().toast?.message).toContain('私人雷达没有固定终点');
+
+    await usePlayerStore.getState().playIndex(0);
+    expect(getTrackStream).toHaveBeenCalledWith('netease', neteaseTrack.id, 'standard');
+    loadSpy.mockRestore();
+
+    const { createBackup, parseBackup, restoreBackup } = await import('@renderer/stores/settings-backup');
+    useUiStore.setState({ activeProvider: 'qq' });
+    usePlayerStore.setState({ audioQualityByProvider: { netease: 'jymaster', qq: 'lossless' }, audioQuality: 'lossless' });
+    const v3 = createBackup('qq:user:1');
+    expect(v3.version).toBe(3);
+    expect(v3.activeProvider).toBe('qq');
+    expect(v3.qualities).toEqual({ netease: 'jymaster', qq: 'lossless' });
+
+    const parsedV2 = parseBackup(JSON.stringify({ type: 'qianli-preferences', version: 2, settings: DEFAULT_APP_SETTINGS, quality: 'jymaster', sidebars: [] }));
+    expect(parsedV2.qualities).toEqual({ netease: 'jymaster', qq: 'hires' });
+
+    vi.stubGlobal('window', {
+      qianliAPI: { ...api, saveStateSync: () => false, saveStateMeta: async () => ({ ok: false }) },
+      dispatchEvent: vi.fn()
+    });
+    vi.stubGlobal('qianliAPI', { ...api, saveStateSync: () => false, saveStateMeta: async () => ({ ok: false }) });
+    useUiStore.setState({ activeProvider: 'netease' });
+    usePlayerStore.setState({ audioQualityByProvider: { netease: 'standard', qq: 'standard' }, audioQuality: 'standard' });
+    const failedRestore = await restoreBackup(parseBackup(JSON.stringify(v3)), 'qq:user:1');
+    expect(failedRestore.rolledBack).toBe(true);
+    expect(useUiStore.getState().activeProvider).toBe('netease');
+    expect(usePlayerStore.getState().audioQualityByProvider).toEqual({ netease: 'standard', qq: 'standard' });
   });
 });

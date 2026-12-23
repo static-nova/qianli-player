@@ -80,10 +80,10 @@ export const PROVIDER_DESCRIPTORS: Record<OnlineProviderId, ProviderDescriptor> 
       auth: { qr: true, qrVariants: [{ id: 'qq', label: 'QQ' }, { id: 'wx', label: '微信' }], manualCookie: true },
       search: { track: true, playlist: true, album: true, artist: true, suggest: true, hot: true },
       playback: { stream: true, qualities: QQ_QUALITIES, previewDetection: true },
-      lyrics: { lrc: true, verbatim: true, translation: true, romanization: false },
+      lyrics: { lrc: true, verbatim: true, translation: true, romanization: true },
       library: { userPlaylists: true, likedList: true, toggleLike: false, addToPlaylist: false,
         removeFromPlaylist: false, playlistCrud: false, subscribePlaylist: false },
-      discover: { home: false, daily: false, toplist: true, personalFm: false, cloudDisk: false,
+      discover: { home: true, daily: true, toplist: true, personalFm: true, cloudDisk: false,
         recentPlayed: false, scrobble: false, artistDetail: true, albumDetail: true, shareUrl: true }
     }
   },

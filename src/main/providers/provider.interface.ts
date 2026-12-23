@@ -25,6 +25,7 @@ import type {
 
 export interface RawStreamResult {
   url: string;
+  fallbackUrls?: string[];
   ttlMs?: number;
   format?: string;
   headers?: Record<string, string>;

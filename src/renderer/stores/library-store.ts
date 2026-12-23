@@ -64,6 +64,9 @@ interface LibraryStore {
   homeDiscover: HomeDiscoverData | null;
   homePreview: HomeDiscoverData | null;
   loadingHome: boolean;
+  homeDiscoverByProvider: Record<OnlineProviderId, HomeDiscoverData | null>;
+  homePreviewByProvider: Record<OnlineProviderId, HomeDiscoverData | null>;
+  loadingHomeByProvider: Record<OnlineProviderId, boolean>;
 
   activeArtist: ArtistDetailData | null;
   loadingArtist: boolean;
@@ -72,8 +75,13 @@ interface LibraryStore {
   toplistProvider: OnlineProviderId;
   toplists: ToplistItem[];
   loadingToplists: boolean;
+  toplistsByProvider: Record<OnlineProviderId, ToplistItem[]>;
+  loadingToplistsByProvider: Record<OnlineProviderId, boolean>;
+  fmProvider: OnlineProviderId;
   fmTracks: UnifiedTrack[];
   loadingFm: boolean;
+  fmTracksByProvider: Record<OnlineProviderId, UnifiedTrack[]>;
+  loadingFmByProvider: Record<OnlineProviderId, boolean>;
   cloudTracks: UnifiedTrack[];
   cloudMeta: { count: number; sizeBytes: number; maxSizeBytes: number; hasMore: boolean };
   loadingCloud: boolean;
@@ -102,6 +110,7 @@ interface LibraryStore {
   fetchPlaylists(provider: OnlineProviderId): Promise<void>;
   fetchLikedIds(provider: OnlineProviderId): Promise<void>;
   fetchHomeDiscover(force?: boolean | 'next', provider?: OnlineProviderId): Promise<void>;
+  syncActiveProvider(provider: OnlineProviderId): void;
   clearPrivateLibrary(provider?: OnlineProviderId): void;
   toggleLikeTrack(track: UnifiedTrack): Promise<boolean>;
   addTrackToPlaylist(playlist: UnifiedPlaylist, track: UnifiedTrack): Promise<boolean>;
@@ -130,12 +139,12 @@ interface LibraryStore {
   openArtist(artistId: string, provider?: ProviderId): Promise<void>;
   openAlbum(albumId: string, provider?: ProviderId): Promise<void>;
   fetchToplists(force?: boolean, provider?: OnlineProviderId): Promise<void>;
-  fetchPersonalFm(append?: boolean): Promise<void>;
-  trashFmTrack(trackId: string): Promise<void>;
+  fetchPersonalFm(append?: boolean, provider?: OnlineProviderId): Promise<void>;
+  trashFmTrack(trackId: string, provider?: OnlineProviderId): Promise<void>;
   fetchUserCloud(reset?: boolean): Promise<void>;
   loadMoreCloudTracks(): Promise<void>;
   loadAllCloudTracks(): Promise<void>;
-  fetchRecentPlayed(): Promise<void>;
+  fetchRecentPlayed(provider?: OnlineProviderId): Promise<void>;
   recordLocalRecent(track: UnifiedTrack): void;
 
   fetchLocalLibrary(): Promise<void>;
@@ -180,14 +189,14 @@ let searchNoProgressPages = 0;
 const MAX_SEARCH_NO_PROGRESS_PAGES = 5;
 let hotSearchReqSeq = 0;
 let searchSuggestReqSeq = 0;
-let homeReqSeq = 0;
+const homeReqSeqByProvider = createProviderRecord(() => 0);
 let artistReqSeq = 0;
 let albumReqSeq = 0;
-let toplistsReqSeq = 0;
-let fmReqSeq = 0;
-let fmAppendSeq = 0;
-let fmAppendPromise: Promise<void> | null = null;
-const trashedFmIds = new Set<string>();
+const toplistsReqSeqByProvider = createProviderRecord(() => 0);
+const fmReqSeqByProvider = createProviderRecord(() => 0);
+const fmAppendSeqByProvider = createProviderRecord(() => 0);
+const fmAppendPromiseByProvider = createProviderRecord<Promise<void> | null>(() => null);
+const trashedFmIdsByProvider = createProviderRecord(() => new Set<string>());
 let cloudReqSeq = 0;
 let cloudOffset = 0;
 let recentReqSeq = 0;
@@ -463,6 +472,9 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   homeDiscover: null,
   homePreview: null,
   loadingHome: false,
+  homeDiscoverByProvider: createProviderRecord<HomeDiscoverData | null>(() => null),
+  homePreviewByProvider: createProviderRecord<HomeDiscoverData | null>(() => null),
+  loadingHomeByProvider: createProviderRecord(() => false),
 
   activeArtist: null,
   loadingArtist: false,
@@ -471,8 +483,13 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   toplistProvider: getProvidersWithCapability('discover.toplist')[0] ?? defaultProvider,
   toplists: [],
   loadingToplists: false,
+  toplistsByProvider: createProviderRecord<ToplistItem[]>(() => []),
+  loadingToplistsByProvider: createProviderRecord(() => false),
+  fmProvider: getProvidersWithCapability('discover.personalFm')[0] ?? defaultProvider,
   fmTracks: [],
   loadingFm: false,
+  fmTracksByProvider: createProviderRecord<UnifiedTrack[]>(() => []),
+  loadingFmByProvider: createProviderRecord(() => false),
   cloudTracks: [],
   cloudMeta: { count: 0, sizeBytes: 0, maxSizeBytes: 0, hasMore: false },
   loadingCloud: false,
@@ -529,25 +546,66 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     }
   },
 
+  syncActiveProvider(provider) {
+    const state = get();
+    const searchChanged = state.searchFilter !== provider;
+    if (searchChanged) {
+      hotSearchReqSeq++;
+      searchSuggestReqSeq++;
+    }
+    const nextHomeDiscover = state.homeDiscoverByProvider[provider] ?? null;
+    const nextHomePreview = state.homePreviewByProvider[provider] ?? nextHomeDiscover;
+    const nextToplists = state.toplistsByProvider[provider] ?? [];
+    const nextFmTracks = state.fmTracksByProvider[provider] ?? [];
+    set({
+      homeProvider: provider,
+      homeDiscover: nextHomeDiscover,
+      homePreview: nextHomePreview,
+      loadingHome: Boolean(state.loadingHomeByProvider[provider]),
+      toplistProvider: provider,
+      toplists: nextToplists,
+      loadingToplists: Boolean(state.loadingToplistsByProvider[provider]),
+      fmProvider: provider,
+      fmTracks: nextFmTracks,
+      loadingFm: Boolean(state.loadingFmByProvider[provider]),
+      searchFilter: provider,
+      ...(searchChanged && {
+        hotSearches: [],
+        loadingHotSearches: false,
+        searchSuggest: null
+      })
+    });
+  },
+
   async fetchHomeDiscover(force: boolean | 'next' = false, provider = get().homeProvider) {
     if (!hasProviderCapability(provider, 'discover.home')) return;
-    const same = provider === get().homeProvider;
-    const original = same ? get().homeDiscover : null;
-    const existing = same ? get().homePreview ?? original : null;
+    const state = get();
+    const isMirrorTarget = provider === state.homeProvider;
+    const original =
+      state.homeDiscoverByProvider[provider] ?? (isMirrorTarget ? state.homeDiscover : null);
+    const existing =
+      state.homePreviewByProvider[provider] ?? (isMirrorTarget ? state.homePreview : null) ?? original;
     if (!force && existing && Date.now() - existing.updatedAt < 5 * 60_000) {
       return;
     }
-    const mySeq = ++homeReqSeq;
+    const mySeq = ++homeReqSeqByProvider[provider];
     const manual = force === 'next';
-    set({
-      loadingHome: true,
-      homeProvider: provider,
-      homeDiscover: original,
-      homePreview: manual && existing ? nextHomeBatch(existing, existing) : existing
-    });
+    const optimisticPreview = manual && existing ? nextHomeBatch(existing, existing) : existing;
+    set((s) => ({
+      loadingHomeByProvider: { ...s.loadingHomeByProvider, [provider]: true },
+      homeDiscoverByProvider: { ...s.homeDiscoverByProvider, [provider]: original },
+      homePreviewByProvider: { ...s.homePreviewByProvider, [provider]: optimisticPreview },
+      ...(s.homeProvider === provider
+        ? {
+            loadingHome: true,
+            homeDiscover: original,
+            homePreview: optimisticPreview
+          }
+        : {})
+    }));
     try {
       const res = await window.qianliAPI.getHomeDiscover(provider);
-      if (mySeq !== homeReqSeq) return;
+      if (mySeq !== homeReqSeqByProvider[provider]) return;
       if (res.ok && res.data) {
         const batch = manual && existing ? nextHomeBatch(existing, res.data) : res.data;
         // 首页轮换仅改变展示顺序，日推页面和播放队列使用接口原序。
@@ -558,19 +616,32 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
           recommendPlaylists: res.data.recommendPlaylists.length ? res.data.recommendPlaylists : original.recommendPlaylists,
           curatedPlaylists: res.data.curatedPlaylists.length ? res.data.curatedPlaylists : original.curatedPlaylists
         } : res.data;
-        set({ homeDiscover, homePreview: batch, loadingHome: false });
+        set((s) => ({
+          homeDiscoverByProvider: { ...s.homeDiscoverByProvider, [provider]: homeDiscover },
+          homePreviewByProvider: { ...s.homePreviewByProvider, [provider]: batch },
+          loadingHomeByProvider: { ...s.loadingHomeByProvider, [provider]: false },
+          ...(s.homeProvider === provider
+            ? { homeDiscover, homePreview: batch, loadingHome: false }
+            : {})
+        }));
         if (manual && batch.dailyTracks[0]?.uid === existing?.dailyTracks[0]?.uid &&
             batch.recommendPlaylists[0]?.uid === existing?.recommendPlaylists[0]?.uid &&
             batch.curatedPlaylists[0]?.uid === existing?.curatedPlaylists[0]?.uid) {
           useUiStore.getState().showToast('暂无更多推荐，请稍后再试');
         }
       } else {
-        set({ loadingHome: false });
+        set((s) => ({
+          loadingHomeByProvider: { ...s.loadingHomeByProvider, [provider]: false },
+          ...(s.homeProvider === provider ? { loadingHome: false } : {})
+        }));
         if (manual) useUiStore.getState().showToast('推荐刷新失败，请稍后重试');
       }
     } catch {
-      if (mySeq !== homeReqSeq) return;
-      set({ loadingHome: false });
+      if (mySeq !== homeReqSeqByProvider[provider]) return;
+      set((s) => ({
+        loadingHomeByProvider: { ...s.loadingHomeByProvider, [provider]: false },
+        ...(s.homeProvider === provider ? { loadingHome: false } : {})
+      }));
       if (manual) useUiStore.getState().showToast('推荐刷新失败，请稍后重试');
     }
   },
@@ -605,8 +676,9 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     useUiStore.getState().forgetPlaylists(undefined, provider);
     const state = get();
     const clearPlaylist = state.activePlaylist?.provider === provider;
-    const clearHome = state.homeProvider === provider;
+    const clearHomeMirror = state.homeProvider === provider;
     const clearFm = hasProviderCapability(provider, 'discover.personalFm');
+    const clearFmMirror = clearFm && state.fmProvider === provider;
     const clearCloud = hasProviderCapability(provider, 'discover.cloudDisk');
     const clearRecent = hasProviderCapability(provider, 'discover.recentPlayed');
     sync[provider].playlistsListReqSeq++;
@@ -618,13 +690,13 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     sync[provider].likedMutationOverlay.clear();
     sync[provider].likedTrackOpSeq.clear();
     if (clearPlaylist) playlistReqSeq++;
-    if (clearHome) homeReqSeq++;
+    homeReqSeqByProvider[provider]++;
     if (clearFm) {
-      fmReqSeq++;
-      fmAppendSeq = 0;
-      fmAppendPromise = null;
-      trashedFmIds.clear();
-      usePlayerStore.getState().setFmQueueMode(false);
+      fmReqSeqByProvider[provider]++;
+      fmAppendSeqByProvider[provider] = 0;
+      fmAppendPromiseByProvider[provider] = null;
+      trashedFmIdsByProvider[provider].clear();
+      usePlayerStore.getState().setFmQueueMode(false, provider);
     }
     if (clearCloud) {
       cloudReqSeq++;
@@ -640,10 +712,17 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       playlists: { ...s.playlists, [provider]: [] },
       likedIds: { ...s.likedIds, [provider]: [] },
       loadingPlaylists: { ...s.loadingPlaylists, [provider]: false },
+      homeDiscoverByProvider: { ...s.homeDiscoverByProvider, [provider]: null },
+      homePreviewByProvider: { ...s.homePreviewByProvider, [provider]: null },
+      loadingHomeByProvider: { ...s.loadingHomeByProvider, [provider]: false },
       ...(s.likingTrackUid?.startsWith(provider + ':') && { likingTrackUid: null }),
       ...(s.collectingTrackUid?.startsWith(provider + ':') && { collectingTrackUid: null }),
-      ...(clearHome && { homeDiscover: null, homePreview: null, loadingHome: false }),
-      ...(clearFm && { fmTracks: [], loadingFm: false }),
+      ...(clearHomeMirror && { homeDiscover: null, homePreview: null, loadingHome: false }),
+      ...(clearFm && {
+        fmTracksByProvider: { ...s.fmTracksByProvider, [provider]: [] },
+        loadingFmByProvider: { ...s.loadingFmByProvider, [provider]: false }
+      }),
+      ...(clearFmMirror && { fmTracks: [], loadingFm: false }),
       ...(clearCloud && {
         cloudTracks: [],
         cloudMeta: { count: 0, sizeBytes: 0, maxSizeBytes: 0, hasMore: false },
@@ -1667,48 +1746,87 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
 
   async fetchToplists(force = false, provider = get().toplistProvider) {
     if (!hasProviderCapability(provider, 'discover.toplist')) return;
-    const same = provider === get().toplistProvider;
-    if (same && !force && (get().toplists.length > 0 || get().loadingToplists)) return;
-    const mySeq = ++toplistsReqSeq;
-    set({ toplistProvider: provider, toplists: same ? get().toplists : [], loadingToplists: true });
+    const state = get();
+    const isMirrorTarget = provider === state.toplistProvider;
+    const existing = state.toplistsByProvider[provider].length
+      ? state.toplistsByProvider[provider]
+      : isMirrorTarget
+        ? state.toplists
+        : [];
+    const isLoading = state.loadingToplistsByProvider[provider] || (isMirrorTarget && state.loadingToplists);
+    if (!force && (existing.length > 0 || isLoading)) return;
+    const mySeq = ++toplistsReqSeqByProvider[provider];
+    set((s) => ({
+      toplistsByProvider: { ...s.toplistsByProvider, [provider]: existing },
+      loadingToplistsByProvider: { ...s.loadingToplistsByProvider, [provider]: true },
+      ...(s.toplistProvider === provider ? { toplists: existing, loadingToplists: true } : {})
+    }));
     try {
       const res = await window.qianliAPI.getToplists(provider);
-      if (mySeq !== toplistsReqSeq) return;
+      if (mySeq !== toplistsReqSeqByProvider[provider]) return;
       if (res.ok && Array.isArray(res.data)) {
-        set({ toplists: res.data, loadingToplists: false });
+        const list = res.data;
+        set((s) => ({
+          toplistsByProvider: { ...s.toplistsByProvider, [provider]: list },
+          loadingToplistsByProvider: { ...s.loadingToplistsByProvider, [provider]: false },
+          ...(s.toplistProvider === provider ? { toplists: list, loadingToplists: false } : {})
+        }));
       } else {
-        set({ loadingToplists: false });
+        set((s) => ({
+          loadingToplistsByProvider: { ...s.loadingToplistsByProvider, [provider]: false },
+          ...(s.toplistProvider === provider ? { loadingToplists: false } : {})
+        }));
         useUiStore.getState().showToast(res.error?.message ?? '加载排行榜失败');
       }
     } catch {
-      if (mySeq !== toplistsReqSeq) return;
-      set({ loadingToplists: false });
+      if (mySeq !== toplistsReqSeqByProvider[provider]) return;
+      set((s) => ({
+        loadingToplistsByProvider: { ...s.loadingToplistsByProvider, [provider]: false },
+        ...(s.toplistProvider === provider ? { loadingToplists: false } : {})
+      }));
       useUiStore.getState().showToast('加载排行榜失败');
     }
   },
 
-  async fetchPersonalFm(append = false) {
-    if (append && fmAppendPromise) {
-      return fmAppendPromise;
+  async fetchPersonalFm(append = false, provider = get().fmProvider) {
+    if (!hasProviderCapability(provider, 'discover.personalFm')) return;
+    const fmLabel = provider === 'qq' ? '私人雷达' : '私人 FM';
+    if (append && fmAppendPromiseByProvider[provider]) {
+      return fmAppendPromiseByProvider[provider]!;
     }
-    const mySeq = ++fmReqSeq;
+    const mySeq = ++fmReqSeqByProvider[provider];
     if (!append) {
-      fmAppendSeq = 0;
-      fmAppendPromise = null;
-      trashedFmIds.clear();
+      fmAppendSeqByProvider[provider] = 0;
+      fmAppendPromiseByProvider[provider] = null;
+      trashedFmIdsByProvider[provider].clear();
     }
-    if (!append || get().fmTracks.length === 0) {
-      set({ loadingFm: true });
+    const initialState = get();
+    const initialList = initialState.fmTracksByProvider[provider].length
+      ? initialState.fmTracksByProvider[provider]
+      : provider === initialState.fmProvider
+        ? initialState.fmTracks
+        : [];
+    if (!append || initialList.length === 0) {
+      set((s) => ({
+        loadingFmByProvider: { ...s.loadingFmByProvider, [provider]: true },
+        ...(s.fmProvider === provider ? { loadingFm: true } : {})
+      }));
     }
     const task = (async () => {
       try {
-        const res = await window.qianliAPI.getPersonalFm();
-        if (mySeq !== fmReqSeq) return;
+        const res = await window.qianliAPI.getPersonalFm(provider);
+        if (mySeq !== fmReqSeqByProvider[provider]) return;
         if (res.ok && Array.isArray(res.data)) {
+          const trashed = trashedFmIdsByProvider[provider];
           const incoming = append
-            ? res.data.filter((track) => !trashedFmIds.has(track.id))
+            ? res.data.filter((track) => !trashed.has(track.id))
             : res.data;
-          const previous = get().fmTracks;
+          const latest = get();
+          const previous = latest.fmTracksByProvider[provider].length
+            ? latest.fmTracksByProvider[provider]
+            : provider === latest.fmProvider
+              ? latest.fmTracks
+              : [];
           let nextFm = append ? mergeUniqueTracks(previous, incoming).merged : incoming;
           if (!append && previous.length) {
             nextFm = nextBatch(previous, incoming, 1);
@@ -1717,55 +1835,78 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
             // FM 卡片会优先定位正在播放的歌曲，换批时别让它重新占据首位。
             if (current && nextFm.length > 1) nextFm = nextFm.filter((t) => t.uid !== current);
             if (nextFm[0]?.uid === previous[0]?.uid && nextFm.length === 1) {
-              useUiStore.getState().showToast('暂无更多 FM 推荐');
+              useUiStore.getState().showToast(`暂无更多${fmLabel}推荐`);
             }
           }
-          set({ fmTracks: nextFm, loadingFm: false });
-          if (append && incoming.length > 0 && usePlayerStore.getState().isFmQueue) {
-            usePlayerStore.getState().appendFmTracks(incoming);
+          set((s) => ({
+            fmTracksByProvider: { ...s.fmTracksByProvider, [provider]: nextFm },
+            loadingFmByProvider: { ...s.loadingFmByProvider, [provider]: false },
+            ...(s.fmProvider === provider ? { fmTracks: nextFm, loadingFm: false } : {})
+          }));
+          const playerState = usePlayerStore.getState();
+          const activeFmQueueProvider = playerState.fmQueueProvider ?? 'netease';
+          if (append && incoming.length > 0 && playerState.isFmQueue && activeFmQueueProvider === provider) {
+            playerState.appendFmTracks(incoming);
           }
         } else {
-          set({ loadingFm: false });
+          set((s) => ({
+            loadingFmByProvider: { ...s.loadingFmByProvider, [provider]: false },
+            ...(s.fmProvider === provider ? { loadingFm: false } : {})
+          }));
           if (!append && res.error?.code !== 'AUTH_REQUIRED') {
-            useUiStore.getState().showToast(res.error?.message ?? '加载私人 FM 失败');
+            useUiStore.getState().showToast(res.error?.message ?? `加载${fmLabel}失败`);
           }
         }
       } catch {
-        if (mySeq !== fmReqSeq) return;
-        set({ loadingFm: false });
+        if (mySeq !== fmReqSeqByProvider[provider]) return;
+        set((s) => ({
+          loadingFmByProvider: { ...s.loadingFmByProvider, [provider]: false },
+          ...(s.fmProvider === provider ? { loadingFm: false } : {})
+        }));
         if (!append) {
-          useUiStore.getState().showToast('加载私人 FM 失败');
+          useUiStore.getState().showToast(`加载${fmLabel}失败`);
         }
       } finally {
-        if (append && fmAppendSeq === mySeq) {
-          fmAppendSeq = 0;
-          fmAppendPromise = null;
+        if (append && fmAppendSeqByProvider[provider] === mySeq) {
+          fmAppendSeqByProvider[provider] = 0;
+          fmAppendPromiseByProvider[provider] = null;
         }
       }
     })();
 
     if (append) {
-      fmAppendSeq = mySeq;
-      fmAppendPromise = task;
+      fmAppendSeqByProvider[provider] = mySeq;
+      fmAppendPromiseByProvider[provider] = task;
     }
     return task;
   },
 
-  async trashFmTrack(trackId) {
-    const epoch = get().providerEpochs.netease;
-    trashedFmIds.add(trackId);
-    const prevTracks = get().fmTracks;
+  async trashFmTrack(trackId, provider = get().fmProvider) {
+    if (!hasProviderCapability(provider, 'discover.personalFm')) return;
+    const epoch = get().providerEpochs[provider];
+    trashedFmIdsByProvider[provider].add(trackId);
+    const stateNow = get();
+    const prevTracks = stateNow.fmTracksByProvider[provider].length
+      ? stateNow.fmTracksByProvider[provider]
+      : provider === stateNow.fmProvider
+        ? stateNow.fmTracks
+        : [];
     const trashedTrack = prevTracks.find((t) => t.id === trackId) ?? null;
     const remaining = prevTracks.filter((t) => t.id !== trackId);
-    set({ fmTracks: remaining });
+    set((s) => ({
+      fmTracksByProvider: { ...s.fmTracksByProvider, [provider]: remaining },
+      ...(s.fmProvider === provider ? { fmTracks: remaining } : {})
+    }));
 
     const player = usePlayerStore.getState();
     const currentTrack = player.currentIndex >= 0 ? player.queue[player.currentIndex] : null;
-    const trashedUid = trashedTrack?.uid ?? (currentTrack?.id === trackId ? currentTrack.uid : null);
+    const activeFmProvider = player.fmQueueProvider ?? 'netease';
+    const matchesFmProvider = player.isFmQueue && activeFmProvider === provider;
+    const trashedUid = trashedTrack?.uid ?? (currentTrack?.id === trackId && currentTrack.provider === provider ? currentTrack.uid : null);
     const isPlayingTrashedFm = Boolean(
-      player.isFmQueue &&
+      matchesFmProvider &&
         currentTrack &&
-        (currentTrack.id === trackId || (trashedUid && currentTrack.uid === trashedUid))
+        (currentTrack.provider === provider && currentTrack.id === trackId || (trashedUid && currentTrack.uid === trashedUid))
     );
 
     let needPlayAfterReplenish = false;
@@ -1786,13 +1927,13 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
         needPlayAfterReplenish = true;
         expectedQueueLenBeforeFetch = nextQueue.length;
       }
-    } else if (player.isFmQueue && trashedUid) {
+    } else if (matchesFmProvider && trashedUid) {
       usePlayerStore.getState().removeFromQueue(trashedUid, { preserveFmQueue: true });
     }
 
     const current = capturePlayback();
     try {
-      const res = await window.qianliAPI.trashPersonalFm(trackId);
+      const res = await window.qianliAPI.trashPersonalFm(trackId, provider);
       if (!res.ok) {
         useUiStore.getState().showToast(res.error?.message ?? '操作失败');
       }
@@ -1800,31 +1941,40 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       useUiStore.getState().showToast('操作失败');
     }
 
-    if (epoch !== get().providerEpochs.netease) return;
+    if (epoch !== get().providerEpochs[provider]) return;
     const latestPlayer = usePlayerStore.getState();
+    const stillMatchesFmProvider =
+      latestPlayer.isFmQueue && (latestPlayer.fmQueueProvider ?? 'netease') === provider;
+    const bucketTracks = get().fmTracksByProvider[provider] ?? [];
     const remainingPlayable =
-      latestPlayer.isFmQueue && latestPlayer.currentIndex >= 0
+      stillMatchesFmProvider && latestPlayer.currentIndex >= 0
         ? Math.max(0, latestPlayer.queue.length - 1 - latestPlayer.currentIndex)
-        : get().fmTracks.length;
+        : bucketTracks.length;
 
     if (
       needPlayAfterReplenish ||
-      get().fmTracks.length <= 2 ||
-      (latestPlayer.isFmQueue && remainingPlayable <= 2)
+      bucketTracks.length <= 2 ||
+      (stillMatchesFmProvider && remainingPlayable <= 2)
     ) {
-      const replenishTask = get().fetchPersonalFm(true);
+      const replenishTask = get().fetchPersonalFm(true, provider);
       if (needPlayAfterReplenish) {
         await replenishTask;
-        if (epoch !== get().providerEpochs.netease || !current()) return;
+        if (epoch !== get().providerEpochs[provider] || !current()) return;
         const afterPlayer = usePlayerStore.getState();
-        if (afterPlayer.isFmQueue && !afterPlayer.isPlaying && !afterPlayer.isLoadingStream) {
+        if (
+          afterPlayer.isFmQueue &&
+          (afterPlayer.fmQueueProvider ?? 'netease') === provider &&
+          !afterPlayer.isPlaying &&
+          !afterPlayer.isLoadingStream
+        ) {
+          const latestBucket = get().fmTracksByProvider[provider] ?? [];
           const targetTrack =
             afterPlayer.queue[expectedQueueLenBeforeFetch] ??
             afterPlayer.queue[0] ??
-            get().fmTracks[0] ??
+            latestBucket[0] ??
             null;
           if (targetTrack) {
-            const targetQueue = afterPlayer.queue.length > 0 ? afterPlayer.queue : get().fmTracks;
+            const targetQueue = afterPlayer.queue.length > 0 ? afterPlayer.queue : latestBucket;
             await usePlayerStore.getState().playTrack(targetTrack, targetQueue, {
               isFmQueue: true,
               skipFmReplenish: true
@@ -1931,12 +2081,17 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     set({ recentTracks: stateNext });
   },
 
-  async fetchRecentPlayed() {
+  async fetchRecentPlayed(provider) {
+    if (provider && !hasProviderCapability(provider, 'discover.recentPlayed')) {
+      const merged = mergeRecentTrackEntries(loadLocalRecentTracks(), get().recentTracks);
+      set({ recentTracks: merged, loadingRecent: false });
+      return;
+    }
     const mySeq = ++recentReqSeq;
     const localEntries = loadLocalRecentTracks();
     const { statuses } = useAuthStore.getState();
     const providers = getProvidersWithCapability('discover.recentPlayed').filter(
-      id => statuses[id]?.loggedIn && !statuses[id].expired
+      id => (!provider || id === provider) && statuses[id]?.loggedIn && !statuses[id].expired
     );
     const ownerKey = JSON.stringify(providers.map(id => [id, statuses[id].accountId, get().providerEpochs[id]]));
     const sameOwner = ownerKey === lastRecentOwnerKey;

@@ -5,6 +5,7 @@ export const MAX_CONSECUTIVE_FAILURES = 3;
 export type NextIndexReason = 'ended' | 'manual' | 'error';
 
 export interface ActiveProviderContext {
+  activeProvider?: ProviderId;
   currentTrack: UnifiedTrack | null;
   activePlaylistProvider: ProviderId | null;
   activeView: string;
@@ -34,6 +35,7 @@ export function resolveActiveQueueProvider(ctx: ActiveProviderContext): Provider
   }
   if (ctx.activePlaylistProvider) return ctx.activePlaylistProvider;
   if (ctx.searchFilter !== 'all') return ctx.searchFilter;
+  if (ctx.activeProvider) return ctx.activeProvider;
   if (ctx.loggedInProviders.length === 1) return ctx.loggedInProviders[0];
   return null;
 }

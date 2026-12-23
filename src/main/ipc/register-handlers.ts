@@ -1291,7 +1291,7 @@ export function registerIpcHandlers(deps: {
           raw.url,
           raw.headers,
           raw.ttlMs,
-          proxyOpts
+          raw.fallbackUrls?.length ? { ...proxyOpts, fallbackUrls: raw.fallbackUrls } : proxyOpts
         );
         return {
           streamUrl,

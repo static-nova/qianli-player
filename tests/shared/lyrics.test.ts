@@ -1,11 +1,43 @@
 import { describe, expect, it } from 'vitest';
 import {
+  preparePlaybackLyrics,
   findActiveLyricIndex,
   getInterludeState,
   parseLrc,
   parseLyricsBundle,
   parseYrc
 } from '@shared/lyrics';
+
+describe('preparePlaybackLyrics', () => {
+  it('逐行歌词依次扫过中英文与组合字符，保留原文和翻译', () => {
+    const raw = [{ timeMs: 1000, text: "你 don't 👩‍🚀", translation: '译文' }, { timeMs: 4500, text: '尾声' }];
+    const [first, last] = preparePlaybackLyrics(raw, 5500);
+    expect(first.translation).toBe('译文');
+    expect(first.words?.map(w => w.text).join('')).toBe(raw[0].text);
+    expect(first.words?.map(w => w.text)).toEqual(['你 ', "don't ", '👩‍🚀']);
+    let time = 1000;
+    for (const word of first.words!) {
+      expect(word.startMs).toBe(time);
+      time += word.durationMs;
+    }
+    expect(time).toBe(4500);
+    expect(last.endMs).toBe(5500);
+    expect(raw[0]).not.toHaveProperty('words');
+  });
+
+  it('保留精确时间，跳过同时间戳并在间奏前完成', () => {
+    const exact = parseYrc('[16000,800](16000,800,0)唱')[0];
+    const lines = preparePlaybackLyrics([...parseLrc('[00:01]甲\n[00:01]乙'), exact], 20000);
+    expect(lines[0].endMs).toBe(5500);
+    expect(lines[2]).toBe(exact);
+  });
+
+  it('纯文本按曲长分配，避免停在首句', () => {
+    const lines = preparePlaybackLyrics(parseLrc('你好\n世界'), 8000);
+    expect(lines.map(line => line.timeMs)).toEqual([0, 4000]);
+    expect(lines[1].endMs).toBe(8000);
+  });
+});
 
 describe('parseLrc', () => {
   it('解析标准 LRC、多时间戳合并行与 2/3 位毫秒', () => {

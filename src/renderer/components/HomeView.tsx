@@ -1,5 +1,6 @@
-import { getProvidersWithCapability, hasProviderCapability, PROVIDER_META } from '@shared/providers';
-import { ProviderTabs } from './ProviderTabs';
+import { useDisplayedEntry } from './NavigationPage';
+import { artworkName, SafeViewTransition as ViewTransition } from '@renderer/utils/view-transition';
+import { hasProviderCapability, PROVIDER_META } from '@shared/providers';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ChevronLeft,
@@ -97,6 +98,9 @@ function shuffleCopy(tracks: UnifiedTrack[]): UnifiedTrack[] {
   return copy;
 }
 
+// Keep the originating page available for the reverse artwork transition.
+const shelfPages = new WeakMap<ReturnType<typeof useDisplayedEntry>, Map<string, number>>();
+
 interface PlaylistShelfProps {
   title: string;
   subtitle?: string;
@@ -120,11 +124,23 @@ function PlaylistShelf({
   onOpenPlaylist,
   onPlayPlaylist
 }: PlaylistShelfProps) {
+  const morph = useUiStore((s) => s.morphArtwork);
+  const setMorphArtwork = useUiStore((s) => s.setMorphArtwork);
   const columns = collapsed ? 6 : 5;
   const pageSize = columns;
-  const [page, setPage] = useState(0);
+  const entry = useDisplayedEntry();
+  const [page, setPage] = useState(() => shelfPages.get(entry)?.get(title) ?? 0);
+  const [direction, setDirection] = useState<'next' | 'prev'>();
   const maxPage = Math.max(0, Math.ceil(items.length / pageSize) - 1);
   const safePage = Math.min(page, maxPage);
+  const changePage = (step: -1 | 1) => {
+    const next = safePage + step;
+    const pages = shelfPages.get(entry) ?? new Map<string, number>();
+    pages.set(title, next);
+    shelfPages.set(entry, pages);
+    setDirection(step > 0 ? 'next' : 'prev');
+    setPage(next);
+  };
   const visibleItems = items.slice(safePage * pageSize, safePage * pageSize + pageSize);
 
   return (
@@ -148,7 +164,7 @@ function PlaylistShelf({
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
-              onClick={() => setPage((p) => Math.max(0, p - 1))}
+              onClick={() => changePage(-1)}
               disabled={safePage === 0}
               aria-label={`上一组${title}`}
               className="qianli-press-icon qianli-ripple w-6 h-6 rounded-full flex items-center justify-center acrylic-hover disabled:opacity-30 cursor-pointer"
@@ -158,7 +174,7 @@ function PlaylistShelf({
             </button>
             <button
               type="button"
-              onClick={() => setPage((p) => Math.min(maxPage, p + 1))}
+              onClick={() => changePage(1)}
               disabled={safePage >= maxPage}
               aria-label={`下一组${title}`}
               className="qianli-press-icon qianli-ripple w-6 h-6 rounded-full flex items-center justify-center acrylic-hover disabled:opacity-30 cursor-pointer"
@@ -176,7 +192,7 @@ function PlaylistShelf({
           style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
         >
           {Array.from({ length: pageSize }).map((_, idx) => (
-            <div key={idx} className="space-y-2 animate-pulse">
+            <div key={idx} className="space-y-2 glaze-skeleton">
               <div
                 className="aspect-square rounded-[10px]"
                 style={{ background: 'var(--surface-1)' }}
@@ -193,7 +209,8 @@ function PlaylistShelf({
           className="grid gap-3.5 xl:gap-4"
           style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
         >
-          {visibleItems.map((pl) => {
+          {visibleItems.map((pl, idx) => {
+            const slot = `home-${title}-${safePage}-${idx}`;
             const showImg = Boolean(pl.coverUrl) && !brokenCovers[pl.uid];
             const playText = formatPlayCount(pl.playCount);
             const badgeText = playText || (pl.trackCount > 0 ? `${pl.trackCount}首` : '');
@@ -201,8 +218,12 @@ function PlaylistShelf({
             return (
               <div
                 key={pl.uid}
-                className="qianli-card-lift group cursor-pointer min-w-0"
-                onClick={() => onOpenPlaylist(pl)}
+                className={`qianli-card-lift group cursor-pointer min-w-0 ${direction ? 'glaze-shelf-enter-' + direction : 'glaze-reveal'}`}
+                style={{ animationDelay: `${Math.min(idx * 22, 110)}ms` }}
+                onClick={() => {
+                  setMorphArtwork({ uid: pl.uid, slot });
+                  onOpenPlaylist(pl);
+                }}
               >
                 <div
                   className="am-artwork-ring relative aspect-square rounded-[10px] overflow-hidden mb-2 flex items-center justify-center"
@@ -211,13 +232,15 @@ function PlaylistShelf({
                   }}
                 >
                   {showImg ? (
-                    <img
-                      src={pl.coverUrl}
-                      alt={pl.name}
-                      loading="lazy"
-                      onError={() => onMarkBroken(pl.uid)}
-                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
-                    />
+                    <ViewTransition name={artworkName(morph, pl.uid, slot)} default="none" share="glaze-art-morph">
+                      <img
+                        src={pl.coverUrl}
+                        alt={pl.name}
+                        loading="lazy"
+                        onError={() => onMarkBroken(pl.uid)}
+                        className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
+                      />
+                    </ViewTransition>
                   ) : pl.isLiked ? (
                     <Heart
                       className="w-9 h-9 fill-current"
@@ -265,20 +288,40 @@ function PlaylistShelf({
   );
 }
 
-const sources = getProvidersWithCapability('discover.home');
+const EMPTY_TRACKS: UnifiedTrack[] = [];
 
 export function HomeView() {
-  const provider = useLibraryStore(s => s.homeProvider);
-  const toplistProvider = useLibraryStore(s => s.toplistProvider);
+  const morph = useUiStore((s) => s.morphArtwork);
+  const setMorphArtwork = useUiStore((s) => s.setMorphArtwork);
+  const provider = useUiStore((s) => s.activeProvider);
+  const isQq = provider === 'qq';
   const meta = PROVIDER_META[provider];
   const daily = hasProviderCapability(provider, 'discover.daily');
   const fm = hasProviderCapability(provider, 'discover.personalFm');
   const statuses = useAuthStore((s) => s.statuses);
-  const homeDiscover = useLibraryStore((s) => s.homePreview ?? s.homeDiscover);
-  const sourceTracks = useLibraryStore((s) => s.homeDiscover?.dailyTracks) ?? [];
-  const loadingHome = useLibraryStore((s) => s.loadingHome);
+  const homeDiscover = useLibraryStore(
+    (s) =>
+      s.homePreviewByProvider[provider] ??
+      s.homeDiscoverByProvider[provider] ??
+      (s.homeProvider === provider ? (s.homePreview ?? s.homeDiscover) : null)
+  );
+  const sourceTracks =
+    useLibraryStore(
+      (s) =>
+        (s.homeDiscoverByProvider[provider] ?? (s.homeProvider === provider ? s.homeDiscover : null))
+          ?.dailyTracks
+    ) ?? EMPTY_TRACKS;
+  const loadingHome = useLibraryStore(
+    (s) => s.loadingHomeByProvider[provider] || (s.homeProvider === provider && s.loadingHome)
+  );
   const fetchHomeDiscover = useLibraryStore((s) => s.fetchHomeDiscover);
-  const toplists = useLibraryStore((s) => s.toplists);
+  const toplists = useLibraryStore((s) =>
+    s.toplistsByProvider[provider].length > 0
+      ? s.toplistsByProvider[provider]
+      : s.toplistProvider === provider
+        ? s.toplists
+        : s.toplistsByProvider[provider]
+  );
   const fetchToplists = useLibraryStore((s) => s.fetchToplists);
   const selectPlaylist = useLibraryStore((s) => s.selectPlaylist);
   const playPlaylistDirect = useLibraryStore((s) => s.playPlaylistDirect);
@@ -313,10 +356,9 @@ export function HomeView() {
   }, []);
 
   useEffect(() => {
-    if (toplists.length === 0) {
-      void fetchToplists();
-    }
-  }, [toplists.length, fetchToplists]);
+    void fetchHomeDiscover(false, provider);
+    void fetchToplists(false, provider);
+  }, [provider, fetchHomeDiscover, fetchToplists]);
 
   const dateParts = useMemo(() => getHomeHeading(clockTick), [clockTick]);
 
@@ -349,7 +391,7 @@ export function HomeView() {
 
   const handlePlayDailyAll = () => {
     if (sourceTracks.length === 0) {
-      void fetchHomeDiscover(true);
+      void fetchHomeDiscover(true, provider);
       return;
     }
     const playable = sourceTracks.filter((t) => t.playable);
@@ -390,15 +432,9 @@ export function HomeView() {
             </h1>
           </div>
 
-          <ProviderTabs
-            label="推荐来源"
-            options={sources}
-            selected={provider}
-            onSelect={id => void fetchHomeDiscover(false, id)}
-          />
           <button
             type="button"
-            onClick={() => void fetchHomeDiscover('next')}
+            onClick={() => void fetchHomeDiscover('next', provider)}
             disabled={loadingHome}
             title="刷新推荐内容"
             className="qianli-press qianli-ripple h-8 px-3 rounded-[9px] text-[12px] font-medium inline-flex items-center gap-1.5 acrylic-hover disabled:opacity-50 cursor-pointer shrink-0"
@@ -445,13 +481,13 @@ export function HomeView() {
                 <span>
                   {homeDiscover?.dailyIsPersonalized
                     ? `${meta.shortName} · 今日 ${dailyTracks.length} 首专属`
-                    : `${meta.shortName}精选新歌推荐`}
+                    : `${meta.shortName} · 今日精选新歌`}
                 </span>
               </div>
 
               <button
                 type="button"
-                onClick={() => setActiveView('daily')}
+                onClick={() => setActiveView('daily', undefined, undefined, { navType: 'nav-forward' })}
                 className="block text-left group cursor-pointer"
               >
                 <h2
@@ -503,7 +539,7 @@ export function HomeView() {
                   {[0, 1, 2].map((idx) => (
                     <div
                       key={idx}
-                      className="h-5 rounded-lg animate-pulse"
+                      className="h-5 rounded-lg glaze-skeleton"
                       style={{
                         width: `${76 - idx * 10}%`,
                         background: 'var(--surface-1)'
@@ -595,7 +631,7 @@ export function HomeView() {
               className="qianli-press relative w-[118px] h-[94px] xl:w-[132px] xl:h-[108px] shrink-0 flex items-center justify-end pr-1 cursor-pointer group"
             >
               <div
-                className="am-artwork-ring w-[68px] h-[68px] xl:w-[78px] xl:h-[78px] rounded-[10px] overflow-hidden absolute left-1 top-1/2 -translate-y-1/2 -rotate-6 opacity-85 flex items-center justify-center"
+                className="am-artwork-ring w-[68px] h-[68px] xl:w-[78px] xl:h-[78px] rounded-[10px] overflow-hidden absolute left-1 top-1/2 -translate-y-1/2 -rotate-6 transition-transform duration-300 group-hover:-rotate-12 group-hover:-translate-x-1.5 opacity-85 flex items-center justify-center"
                 style={{
                   background: 'var(--surface-2)'
                 }}
@@ -613,7 +649,7 @@ export function HomeView() {
               </div>
 
               <div
-                className="am-artwork-hero relative z-10 w-[88px] h-[88px] xl:w-[100px] xl:h-[100px] rounded-[11px] overflow-hidden flex items-center justify-center transition-transform duration-300 group-hover:scale-[1.03]"
+                className="am-artwork-hero relative z-10 w-[88px] h-[88px] xl:w-[100px] xl:h-[100px] rounded-[11px] overflow-hidden flex items-center justify-center group-hover:-translate-y-1 transition-transform duration-300 group-hover:scale-[1.03]"
                 style={{
                   background: 'var(--surface-2)'
                 }}
@@ -653,25 +689,27 @@ export function HomeView() {
                 style={{ color: 'var(--text-secondary)' }}
               >
                 <Radio className="w-3.5 h-3.5" />
-                <span>{meta.shortName} · PERSONAL RADIO</span>
+                <span>{isQq ? 'QQ · PERSONAL RADAR' : `${meta.shortName} · PERSONAL RADIO`}</span>
               </div>
               <h2
                 className="text-[19px] xl:text-[21px] font-bold tracking-tight leading-snug"
                 style={{ color: 'var(--text-primary)' }}
               >
-                私人 FM
+                {isQq ? '私人雷达' : '私人 FM'}
               </h2>
               <p
                 className="text-[11.5px] xl:text-[12px] mt-1 leading-relaxed"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                顺着你的口味持续播放，随时遇见下一首喜欢的歌
+                {isQq
+                  ? '匿名也可畅听，顺着好歌持续发现惊喜'
+                  : '顺着你的口味持续播放，随时遇见下一首喜欢的歌'}
               </p>
             </div>
 
             <button
               type="button"
-              onClick={() => setActiveView('fm')}
+              onClick={() => setActiveView('fm', undefined, undefined, { navType: 'nav-forward' })}
               className="relative z-10 qianli-press qianli-ripple w-full h-9 px-3.5 rounded-[10px] flex items-center justify-between text-[12.5px] font-semibold acrylic-hover cursor-pointer"
               style={{
                 background: 'var(--surface-2)',
@@ -705,7 +743,7 @@ export function HomeView() {
               </div>
               <button
                 type="button"
-                onClick={() => setActiveView('daily')}
+                onClick={() => setActiveView('daily', undefined, undefined, { navType: 'nav-forward' })}
                 className="qianli-press inline-flex items-center gap-0.5 text-[12px] font-medium cursor-pointer hover:opacity-80 transition-opacity"
                 style={{ color: 'var(--text-secondary)' }}
               >
@@ -818,12 +856,12 @@ export function HomeView() {
                   热门榜单
                 </h2>
                 <span className="text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
-                  {PROVIDER_META[toplistProvider].name}
+                  {meta.name}
                 </span>
               </div>
               <button
                 type="button"
-                onClick={() => setActiveView('toplist')}
+                onClick={() => setActiveView('toplist', undefined, undefined, { navType: 'nav-forward' })}
                 className="qianli-press inline-flex items-center gap-0.5 text-[12px] font-medium cursor-pointer hover:opacity-80 transition-opacity"
                 style={{ color: 'var(--text-secondary)' }}
               >
@@ -833,13 +871,17 @@ export function HomeView() {
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-              {featuredCharts.map((item) => {
+              {featuredCharts.map((item, index) => {
+                const slot = `featured-${index}`;
                 const pl = item.playlist;
                 const showImg = Boolean(pl.coverUrl) && !brokenCovers[`chart-${pl.uid}`];
                 return (
                   <div
                     key={pl.uid}
-                    onClick={() => void selectPlaylist(pl)}
+                    onClick={() => {
+                      setMorphArtwork({ uid: pl.uid, slot });
+                      void selectPlaylist(pl);
+                    }}
                     className="qianli-card-lift group p-3 rounded-[14px] flex items-center gap-3.5 cursor-pointer acrylic-hover min-w-0"
                     style={{
                       background: 'var(--surface-1)',
@@ -851,13 +893,15 @@ export function HomeView() {
                       style={{ background: 'var(--surface-2)' }}
                     >
                       {showImg ? (
-                        <img
-                          src={pl.coverUrl}
-                          alt={pl.name}
-                          loading="lazy"
-                          onError={() => markBroken(`chart-${pl.uid}`)}
-                          className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
-                        />
+                        <ViewTransition name={artworkName(morph, pl.uid, slot)} default="none" share="glaze-art-morph">
+                          <img
+                            src={pl.coverUrl}
+                            alt={pl.name}
+                            loading="lazy"
+                            onError={() => markBroken(`chart-${pl.uid}`)}
+                            className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+                          />
+                        </ViewTransition>
                       ) : (
                         <Disc3 className="w-7 h-7 opacity-35" style={{ color: 'var(--text-secondary)' }} />
                       )}

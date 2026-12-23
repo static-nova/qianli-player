@@ -1,3 +1,6 @@
+import { useDisplayedEntry } from './NavigationPage';
+import { SlidingPill } from './SlidingIndicator';
+import { artworkName, SafeViewTransition as ViewTransition } from '@renderer/utils/view-transition';
 import { PROVIDER_META } from '@shared/providers';
 import { useCallback, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Disc3, Loader2, User } from 'lucide-react';
@@ -27,6 +30,8 @@ function formatYear(publishTime?: number): string {
 }
 
 export function ArtistView() {
+  const morph = useUiStore((s) => s.morphArtwork);
+  const setMorphArtwork = useUiStore((s) => s.setMorphArtwork);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const activeArtist = useLibraryStore((s) => s.activeArtist);
   const loadingArtist = useLibraryStore((s) => s.loadingArtist);
@@ -41,7 +46,7 @@ export function ArtistView() {
   const addToQueue = usePlayerStore((s) => s.addToQueue);
   const showToast = useUiStore((s) => s.showToast);
 
-  const entry = useUiStore((s) => s.navHistory[s.navIndex]);
+  const entry = useDisplayedEntry();
   const [tab, changeTab] = useState<ArtistTab>(entry.artistTab ?? 'songs');
   const setTab = (value: ArtistTab) => {
     entry.artistTab = value;
@@ -89,11 +94,19 @@ export function ArtistView() {
 
   if (loadingArtist && !activeArtist) {
     return (
-      <div className="h-full flex flex-col items-center justify-center gap-2.5 pb-8">
-        <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--text-secondary)' }} />
-        <span className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
-          正在加载歌手主页…
-        </span>
+      <div role="status" className="h-full overflow-hidden w-full max-w-[1440px] mx-auto px-7 xl:px-10 pt-3">
+        <span className="sr-only">正在加载歌手主页…</span>
+        <div className="flex flex-col sm:flex-row sm:items-end gap-6 xl:gap-7 pb-7">
+          <div className="glaze-skeleton w-[136px] h-[136px] xl:w-[158px] xl:h-[158px] rounded-full" />
+          <div className="flex-1 space-y-4">
+            <div className="glaze-skeleton h-8 w-2/3 rounded-lg" />
+            <div className="glaze-skeleton h-4 w-1/3 rounded-lg" />
+            <div className="glaze-skeleton h-9 w-48 rounded-lg" />
+          </div>
+        </div>
+        {Array.from({ length: 8 }, (_, i) => (
+          <div key={i} className="glaze-skeleton rounded-lg h-10 mb-3" />
+        ))}
       </div>
     );
   }
@@ -132,7 +145,7 @@ export function ArtistView() {
 
   return (
     <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-7">
-      <div className="w-full max-w-[1440px] mx-auto">
+      <div className="glaze-reveal w-full max-w-[1440px] mx-auto">
         {/* Apple Music 风格歌手头部 */}
         <div className="px-7 xl:px-10 pt-3 pb-7 flex flex-col sm:flex-row sm:items-end gap-6">
           <div
@@ -235,12 +248,13 @@ export function ArtistView() {
               <div
                 role="tablist"
                 aria-label="歌手内容分类"
-                className="inline-flex items-center gap-0.5 p-[3px] rounded-[9px]"
+                className="relative isolate glaze-tabs inline-flex items-center gap-0.5 p-[3px] rounded-[9px]"
                 style={{
                   background: 'var(--surface-1)',
                   border: '1px solid var(--divider)'
                 }}
               >
+                <SlidingPill className="rounded-[7px]" />
                 <button
                   type="button"
                   role="tab"
@@ -289,13 +303,16 @@ export function ArtistView() {
             )
           ) : albums.length > 0 ? (
             <div className="px-2 xl:px-3 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
-              {albums.map((album) => {
+              {albums.map((album, index) => {
+                const slot = `artist-${artist.uid}-${index}`;
                 const showImg = Boolean(album.coverUrl) && !brokenCovers[`al:${album.uid}`];
                 const year = formatYear(album.publishTime);
                 const albumId = album.id?.trim() ?? '';
                 const canOpen = canOpenDetail(album.provider, 'album', albumId);
                 const handleOpenAlbumCard = () => {
-                  if (canOpen) void openAlbum(albumId, album.provider);
+                  if (!canOpen) return;
+                  setMorphArtwork({ uid: album.uid, slot });
+                  void openAlbum(albumId, album.provider);
                 };
                 return (
                   <div
@@ -319,15 +336,17 @@ export function ArtistView() {
                       }}
                     >
                       {showImg ? (
-                        <img
-                          src={album.coverUrl}
-                          alt={album.name}
-                          loading="lazy"
-                          onError={() =>
-                            setBrokenCovers((prev) => ({ ...prev, [`al:${album.uid}`]: true }))
-                          }
-                          className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
-                        />
+                        <ViewTransition name={artworkName(morph, album.uid, slot)} default="none" share="glaze-art-morph">
+                          <img
+                            src={album.coverUrl}
+                            alt={album.name}
+                            loading="lazy"
+                            onError={() =>
+                              setBrokenCovers((prev) => ({ ...prev, [`al:${album.uid}`]: true }))
+                            }
+                            className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+                          />
+                        </ViewTransition>
                       ) : (
                         <Disc3 className="w-9 h-9 opacity-35" style={{ color: 'var(--text-secondary)' }} />
                       )}

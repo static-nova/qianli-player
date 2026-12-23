@@ -3,17 +3,32 @@ import { detectShareTarget } from '@shared/share-url';
 import { parseLyricsBundle } from '@shared/lyrics';
 import type {
   SearchSuggestResult, HotSearchItem, UnifiedPlaylist, ToplistItem, ArtistDetailData, AlbumDetailData,
-  ShareResolveResult, LyricLine, AudioQuality
+  ShareResolveResult, LyricLine, AudioQuality, HomeDiscoverData, AuthStatus
 } from '@shared/types';
 import type { ProviderCredentialPayload as Payload } from '@main/storage/credential-store';
 import { ProviderError, type MusicProvider, type RawStreamResult } from '@main/providers/provider.interface';
-import { GuestRestriction, QQ_REFERER, invalidResponse } from './qq-client';
+import { GuestRestriction, QQ_REFERER, invalidResponse, musicKey } from './qq-client';
 import { type QQData, text, entityId, mapQQSuggestions, mapQQToplist, decodeQQLyric } from './qq-mapper';
 import { randomBytes } from 'node:crypto';
 import { PROVIDER_DESCRIPTORS } from '@shared/providers';
 import type { SearchType, SearchPageResult, UnifiedTrack } from '@shared/types';
 import { QQAuth } from './qq-auth';
-import { count, record, rows, mapQQTrack, mapQQPlaylist, mapQQArtist, mapQQAlbum } from './qq-mapper';
+import { count, record, rows, qqSongRecord, mapQQTrack, mapQQPlaylist, mapQQArtist, mapQQAlbum } from './qq-mapper';
+
+interface SongFileMeta {
+  songId: number;
+  mediaMid: string;
+  sizes: Partial<Record<AudioQuality, unknown>>;
+  isPreviewHint: boolean;
+  expiresAt: number;
+}
+
+function mirrors(url: URL): string[] {
+  const mirror = new URL(url);
+  mirror.hostname = 'ws.stream.qqmusic.qq.com';
+  const urls = mirror.href === url.href ? [url.href] : [url.href, mirror.href];
+  return [...urls.slice(1), ...urls.map(value => value.replace(/^https:/, 'http:'))];
+}
 
 const formats: Partial<Record<AudioQuality, [string, string, number]>> = {
   hires: ['RS01', 'flac', 2304000], lossless: ['F000', 'flac', 1411200],
@@ -27,6 +42,28 @@ function optionalGuestData(error: unknown): QQData {
 
 function tracks(list: unknown): UnifiedTrack[] {
   return rows(list).map(mapQQTrack).filter(t => t.id);
+}
+
+function dedupeTracks(list: UnifiedTrack[]): UnifiedTrack[] {
+  const seen = new Set<string>();
+  const result: UnifiedTrack[] = [];
+  for (const track of list) {
+    if (!track.id || seen.has(track.id)) continue;
+    seen.add(track.id);
+    result.push(track);
+  }
+  return result;
+}
+
+function dedupePlaylists(list: UnifiedPlaylist[], exclude?: Set<string>): UnifiedPlaylist[] {
+  const seen = new Set<string>();
+  const result: UnifiedPlaylist[] = [];
+  for (const pl of list) {
+    if (!pl.id || seen.has(pl.id) || exclude?.has(pl.id)) continue;
+    seen.add(pl.id);
+    result.push(pl);
+  }
+  return result;
 }
 
 function mediaUrl(value: unknown, sip: unknown): URL | undefined {
@@ -54,6 +91,158 @@ const searchFields = {
 export class QQProvider extends QQAuth implements MusicProvider {
   readonly id = 'qq';
   readonly capabilities = PROVIDER_DESCRIPTORS.qq.capabilities;
+  private readonly songFileMetaCache = new Map<string, SongFileMeta>();
+
+  private cacheSong(id: string, raw: QQData, track: UnifiedTrack): SongFileMeta {
+    const item = qqSongRecord(raw);
+    const file = record(item.file);
+    const meta: SongFileMeta = {
+      songId: count(item.id ?? item.songid),
+      mediaMid: entityId(file.media_mid) || track.id || id,
+      sizes: {
+        hires: file.size_hires, lossless: file.size_flac, exhigh: file.size_320mp3,
+        higher: file.size_128mp3, standard: file.size_96aac ?? file.size_48aac
+      },
+      isPreviewHint: !!track.isPreviewOnly,
+      expiresAt: Date.now() + 30 * 60_000
+    };
+    this.songFileMetaCache.delete(id);
+    this.songFileMetaCache.set(id, meta);
+    if (this.songFileMetaCache.size > 500) {
+      this.songFileMetaCache.delete(this.songFileMetaCache.keys().next().value!);
+    }
+    return meta;
+  }
+
+  private cachedSong(id: string): SongFileMeta | undefined {
+    const meta = this.songFileMetaCache.get(id);
+    if (!meta) return;
+    this.songFileMetaCache.delete(id);
+    if (meta.expiresAt <= Date.now()) return;
+    this.songFileMetaCache.set(id, meta);
+    return meta;
+  }
+  private recommendOffset = 0;
+  private radarPage = 0;
+  private readonly dismissedRadarIds = new Set<string>();
+
+  async logout(): Promise<AuthStatus> {
+    this.radarPage = 0;
+    this.dismissedRadarIds.clear();
+    this.songFileMetaCache.clear();
+    return super.logout();
+  }
+
+  async getHomeDiscover(): Promise<HomeDiscoverData> {
+    return this.withSession(async auth => {
+      const loggedIn = Boolean(auth && musicKey(auth.cookie));
+      const curatedFrom = 12 + this.recommendOffset;
+      this.recommendOffset = (this.recommendOffset + 12) % 96;
+
+      const loadDaily = async (): Promise<{ tracks: UnifiedTrack[]; personalized: boolean }> => {
+        if (loggedIn) {
+          try {
+            const data = await this.client.rpc('music.srfDissInfo.aiDissInfo', 'uniform_get_Dissinfo', {
+              dirid: 202, optype: 3, tag: 1, userinfo: 0, pic_dpi: 300
+            }, auth);
+            const list = dedupeTracks(tracks(data.songlist));
+            if (list.length > 0) return { tracks: list, personalized: true };
+          } catch (err) {
+            if (!(err instanceof GuestRestriction) && !(err instanceof ProviderError && err.code === 'NETWORK_ERROR')) {
+              throw err;
+            }
+          }
+        }
+        try {
+          const data = await this.client.rpc('newsong.NewSongServer', 'get_new_song_info', { type: 5 }, auth);
+          const list = dedupeTracks(tracks(data.songlist));
+          if (list.length > 0) return { tracks: list, personalized: false };
+        } catch (err) {
+          if (!(err instanceof GuestRestriction) && !(err instanceof ProviderError && err.code === 'NETWORK_ERROR')) {
+            throw err;
+          }
+        }
+        const fallback = await this.client.rpc('musicToplist.ToplistInfoServer', 'GetDetail', {
+          topId: 26, offset: 0, num: 30, period: ''
+        }, auth);
+        return { tracks: dedupeTracks(tracks(fallback.songInfoList)), personalized: false };
+      };
+
+      const loadRecommendFeed = async (from: number): Promise<UnifiedPlaylist[]> => {
+        const data = await this.client.rpc('music.playlist.PlaylistSquare', 'GetRecommendFeed', {
+          From: from, Size: 12
+        }, auth);
+        return rows(data.List)
+          .map(item => mapQQPlaylist(record(record(item.Playlist).basic)))
+          .filter(p => p.id);
+      };
+
+      const [dailyRes, recRes, curatedRes] = await Promise.allSettled([
+        loadDaily(),
+        loadRecommendFeed(0),
+        loadRecommendFeed(curatedFrom)
+      ]);
+
+      const dailyTracks = dailyRes.status === 'fulfilled' ? dailyRes.value.tracks : [];
+      const dailyIsPersonalized = dailyRes.status === 'fulfilled' ? dailyRes.value.personalized : false;
+      const recommendPlaylists = recRes.status === 'fulfilled' ? dedupePlaylists(recRes.value) : [];
+      const recIds = new Set(recommendPlaylists.map(p => p.id));
+      const curatedPlaylists = curatedRes.status === 'fulfilled' ? dedupePlaylists(curatedRes.value, recIds) : [];
+
+      if (
+        dailyTracks.length === 0 &&
+        recommendPlaylists.length === 0 &&
+        curatedPlaylists.length === 0
+      ) {
+        const firstRejected = [dailyRes, recRes, curatedRes].find(
+          (res): res is PromiseRejectedResult => res.status === 'rejected'
+        );
+        if (firstRejected) throw firstRejected.reason;
+      }
+
+      return {
+        dailyTracks,
+        dailyIsPersonalized,
+        recommendPlaylists,
+        curatedPlaylists,
+        updatedAt: Date.now()
+      };
+    });
+  }
+
+  async getPersonalFm(): Promise<UnifiedTrack[]> {
+    return this.withSession(async auth => {
+      const fetchRadar = async (page: number): Promise<UnifiedTrack[]> => {
+        const data = await this.client.rpc('music.recommend.TrackRelationServer', 'GetRadarSong', {
+          Page: page, ReqType: 0, FavSongs: [], EntranceSongs: []
+        }, auth);
+        return dedupeTracks(tracks(data.VecSongs)).filter(t => !this.dismissedRadarIds.has(t.id));
+      };
+
+      const page = this.radarPage > 0 ? this.radarPage : 1;
+      let list = await fetchRadar(page);
+      if (list.length === 0 && page > 1) {
+        list = await fetchRadar(1);
+        this.radarPage = 2;
+      } else {
+        this.radarPage = (page % 20) + 1;
+      }
+      return list;
+    });
+  }
+
+  async trashPersonalFm(trackId: string): Promise<boolean> {
+    if (this.dismissedRadarIds.has(trackId)) {
+      this.dismissedRadarIds.delete(trackId);
+    }
+    while (this.dismissedRadarIds.size >= 200) {
+      const oldest = this.dismissedRadarIds.values().next().value;
+      if (oldest === undefined) break;
+      this.dismissedRadarIds.delete(oldest);
+    }
+    this.dismissedRadarIds.add(trackId);
+    return true;
+  }
 
   async searchTracks(keyword: string, limit = 25, offset = 0): Promise<UnifiedTrack[]> {
     return (await this.searchComposite(keyword, 'song', limit, offset)).tracks;
@@ -107,7 +296,7 @@ export class QQProvider extends QQAuth implements MusicProvider {
       const details = await Promise.allSettled(page.map(item => this.song(item.id)));
       result.tracks = details.flatMap((detail, i) => {
         const item = page[i];
-        const track = detail.status === 'fulfilled' ? mapQQTrack(detail.value) : undefined;
+        const track = detail.status === 'fulfilled' ? detail.value.track : undefined;
         return track?.id === item.id ? [track] : [mapQQTrack({mid:item.id, name:item.name,
           singer: 'artist' in item ? [{name:item.artist}] : []})];
       });
@@ -199,7 +388,8 @@ export class QQProvider extends QQAuth implements MusicProvider {
     const parsedId = Number(id);
     const disstid = /^\d+$/.test(id) && Number.isSafeInteger(parsedId) ? parsedId : id;
     return this.client.rpc('music.srfDissInfo.DissInfo', 'CgiGetDiss', {
-      disstid, enc_host_uin: '', tag: true, userinfo: true, song_begin: offset, song_num: limit,
+      disstid, enc_host_uin: auth?.extra?.encryptUin || auth?.extra?.encrypt_uin || '',
+      tag: true, userinfo: true, song_begin: offset, song_num: limit,
       onlysonglist: false, orderlist: true
     }, auth);
   }
@@ -254,7 +444,14 @@ export class QQProvider extends QQAuth implements MusicProvider {
     if (rawTotal !== undefined && rawTotal !== null) {
       reportTotal?.(count(rawTotal), safeOffset + rawList.length);
     }
-    return tracks(rawList);
+    const unique = new Map<string, UnifiedTrack>();
+    for (const raw of rawList) {
+      const track = mapQQTrack(raw);
+      if (!track.id) continue;
+      if (!unique.has(track.id)) unique.set(track.id, track);
+      if (qqSongRecord(raw).file) this.cacheSong(track.id, raw, track);
+    }
+    return [...unique.values()];
   }
 
   async getArtistDetail(id: string): Promise<ArtistDetailData> {
@@ -264,7 +461,7 @@ export class QQProvider extends QQAuth implements MusicProvider {
         singer_mids: [id], pic: 1, group_singer: 1, wiki_singer: 1, ex_singer: 1
       }, auth).catch(optionalGuestData),
       this.client.rpc('music.musichallSong.SongListInter', 'GetSingerSongList', params, auth),
-      this.client.rpc('music.musichallAlbum.AlbumListServer', 'GetAlbumList', params, auth).catch(optionalGuestData)
+      this.client.webRpcFallback('music.musichallAlbum.AlbumListServer', 'GetAlbumList', params, auth).catch(optionalGuestData)
     ]));
     const singer = rows(detail.singer_list)[0];
     const fallback = rows(songs.songList).flatMap(item => rows(record(item.songInfo ?? item).singer))
@@ -281,7 +478,7 @@ export class QQProvider extends QQAuth implements MusicProvider {
   async getAlbumDetail(id: string): Promise<AlbumDetailData> {
     const [detail, songs] = await this.withSession(auth => Promise.all([
       this.client.rpc('music.musichallAlbum.AlbumInfoServer', 'GetAlbumDetail', { albumMid: id }, auth),
-      this.client.rpc('music.musichallAlbum.AlbumSongList', 'GetAlbumSongList', {
+      this.client.webRpcFallback('music.musichallAlbum.AlbumSongList', 'GetAlbumSongList', {
         albumMid: id, begin: 0, num: 1000, order: 2
       }, auth).catch(optionalGuestData)
     ]));
@@ -292,10 +489,12 @@ export class QQProvider extends QQAuth implements MusicProvider {
     };
   }
 
-  private async song(id: string, auth?: Payload): Promise<QQData> {
+  private async song(id: string, auth?: Payload) {
     const data = await this.client.rpc('music.pf_song_detail_svr', 'get_song_detail_yqq',
       /^\d+$/.test(id) ? { song_id: Number(id) } : { song_mid: id }, auth);
-    return record(data.track_info ?? rows(data.tracks)[0]);
+    const raw = record(data.track_info ?? rows(data.tracks)[0]);
+    const track = mapQQTrack(raw);
+    return { track, meta: this.cacheSong(track.id || id, raw, track) };
   }
 
   async resolveShare(kind: 'track' | 'playlist' | 'shortlink', input: string): Promise<ShareResolveResult> {
@@ -316,7 +515,7 @@ export class QQProvider extends QQAuth implements MusicProvider {
     }
     if (!entityId(input, kind)) throw invalid();
     if (kind === 'track') {
-      const track = mapQQTrack(await this.withSession(auth => this.song(input, auth)));
+      const { track } = await this.withSession(auth => this.song(input, auth));
       if (!track.id) throw invalid();
       return { provider: 'qq', track };
     }
@@ -330,12 +529,20 @@ export class QQProvider extends QQAuth implements MusicProvider {
     return this.withSession(async auth => {
       let data: QQData;
       try {
-        data = await this.client.rpc('music.musichallSong.PlayLyricInfo', 'GetPlayLyricInfo', {
-          songMID: trackId, trans: 1, roma: 0, crypt: 0, qrc: 1
+        let songID = this.cachedSong(trackId)?.songId;
+        if (!songID) {
+          songID = await this.song(trackId, auth).then(song => song.meta.songId).catch(err => {
+            if (err instanceof GuestRestriction || (err instanceof ProviderError && err.code === 'NETWORK_ERROR')) return 0;
+            throw err;
+          });
+        }
+        data = await this.client.webRpcFallback('music.musichallSong.PlayLyricInfo', 'GetPlayLyricInfo', {
+          songMID: trackId, songID, trans: 1, roma: 1, crypt: 0, qrc: 1
         }, auth);
         const lyric = decodeQQLyric(data.lyric);
         const lines = parseLyricsBundle({
-          qrc: decodeQQLyric(data.qrc) || lyric, lrc: lyric, tlyric: decodeQQLyric(data.trans)
+          qrc: decodeQQLyric(data.qrc) || lyric, lrc: lyric, tlyric: decodeQQLyric(data.trans),
+          romalrc: decodeQQLyric(data.roma)
         });
         if (lines.length) return lines;
       } catch (err) {
@@ -350,31 +557,40 @@ export class QQProvider extends QQAuth implements MusicProvider {
 
   async resolveRawStream(trackId: string, quality: AudioQuality = 'exhigh'): Promise<RawStreamResult> {
     return this.withSession(async auth => {
-      const track = await this.song(trackId, auth);
-      const file = record(track.file);
-      const mid = entityId(file.media_mid) || trackId;
-      const sizes: Partial<Record<AudioQuality, unknown>> = {
-        hires: file.size_hires,
-        lossless: file.size_flac,
-        exhigh: file.size_320mp3,
-        higher: file.size_128mp3,
-        standard: file.size_96aac ?? file.size_48aac
-      };
+      const { mediaMid: mid, sizes, isPreviewHint: hint } =
+        this.cachedSong(trackId) ?? (await this.song(trackId, auth)).meta;
       const candidates = getQualityFallbackOrder('qq', quality).filter(level => sizes[level] !== 0);
       if (!candidates.length) candidates.push('standard');
-      const hint = mapQQTrack(track).isPreviewOnly;
       let hadValidResponse = false;
       let lastError: unknown;
-      for (const level of candidates) {
+      const base = {
+        guid: this.client.vkeyGuid(auth), songmid: [trackId], songtype: [0], uin: auth?.accountId ?? '0',
+        loginflag: auth ? 1 : 0, platform: '20', ctx: 0
+      };
+      const attempts = [
+        ...candidates.map(level => ({ level, mode: 'primary' })),
+        ...candidates.map(level => ({ level, mode: 'filename' })),
+        { level: 'standard' as const, mode: 'automatic' },
+        { level: 'standard' as const, mode: 'web' }
+      ];
+      for (const { level, mode } of attempts) {
         const format = formats[level];
         if (!format) continue;
         const [prefix, ext] = format;
         let data: QQData;
         try {
-          data = await this.client.rpc('music.vkey.GetVkey', 'UrlGetVkey', {
-            guid: this.client.vkeyGuid(auth), songmid: [trackId], songtype: [0], uin: auth?.accountId ?? '0',
-            loginflag: auth ? 1 : 0, platform: '20', filename: [prefix + mid + mid + '.' + ext], ctx: 0
-          }, auth);
+          if (mode === 'primary') {
+            data = await this.client.rpc('music.vkey.GetVkey', 'UrlGetVkey', {
+              ...base, filename: [prefix + mid + mid + '.' + ext]
+            }, auth);
+          } else if (mode === 'web') {
+            data = await this.client.webRpc('vkey.GetVkeyServer', 'CgiGetVkey', {
+              ...base, guid: this.client.vkeyGuid(), uin: '0', loginflag: 0
+            });
+          } else {
+            const param = mode === 'filename' ? { ...base, filename: [prefix + mid + '.' + ext] } : base;
+            data = await this.client.rpc('vkey.GetVkeyServer', 'CgiGetVkey', param, auth);
+          }
           hadValidResponse = true;
         } catch (err) {
           if (err instanceof ProviderError && (err.code === 'AUTH_EXPIRED' || err.code === 'RATE_LIMITED')) {
@@ -384,11 +600,15 @@ export class QQProvider extends QQAuth implements MusicProvider {
           continue;
         }
         const item = rows(data.midurlinfo)[0];
+        if (Number(item?.result) === -1314) {
+          throw new ProviderError('UNAVAILABLE_TRACK', 'QQ 音乐歌曲版权受限', 'qq');
+        }
         if (!item || Number(item.result ?? 0) !== 0) continue;
         const url = mediaUrl(item.purl, data.sip);
         if (!url) continue;
         const name = url.pathname.split('/').pop() ?? '';
         const upperName = name.toUpperCase();
+        if (upperName.startsWith('RS01') && !(await this.client.probe(url.href))) continue;
         const actual = Object.entries(formats).find(([, f]) => upperName.startsWith(f[0]));
         const isL400 = upperName.startsWith('L400');
         const rawTrialFlag = item.is_try ?? item.isTrial;
@@ -405,6 +625,7 @@ export class QQProvider extends QQAuth implements MusicProvider {
           count(item.bitrate) || (actual ? actual[1][2] : isL400 ? 96000 : format[2]);
         return {
           url: url.href,
+          fallbackUrls: mirrors(url),
           headers: { Referer: QQ_REFERER },
           ttlMs: 10 * 60_000,
           isPreviewOnly,

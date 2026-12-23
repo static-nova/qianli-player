@@ -1,4 +1,5 @@
-import { ONLINE_PROVIDERS, getProviderDescriptor, getProvidersWithCapability } from '@shared/providers';
+import { SlidingPill } from './SlidingIndicator';
+import { ONLINE_PROVIDERS, getProviderDescriptor, hasProviderCapability } from '@shared/providers';
 import { SettingsBackup } from './SettingsBackup';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
@@ -26,7 +27,11 @@ import {
   X
 } from 'lucide-react';
 import { PLAYBACK_RATE_OPTIONS } from '@shared/audio-eq';
-import { AUDIO_QUALITY_OPTIONS, QQ_QUALITIES, type AudioQualityOption } from '@shared/audio-quality';
+import {
+  clampQualityForProvider,
+  getProviderQualityOptions,
+  type AudioQualityOption
+} from '@shared/audio-quality';
 import {
   DEFAULT_APP_SETTINGS,
   DESKTOP_LYRICS_FONT_SIZE_MAX,
@@ -48,24 +53,19 @@ import type {
 } from '@shared/types';
 import { useAuthStore } from '@renderer/stores/auth-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
+import { switchActiveProvider } from '@renderer/stores/provider-switch';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { usePresence } from '@renderer/utils/use-presence';
 
 type SettingsTab = 'appearance' | 'playback' | 'lyrics' | 'window' | 'account' | 'about';
 
-function qualityDescription({ value, desc }: AudioQualityOption): string {
-  if (!QQ_QUALITIES.includes(value)) return `${desc} · 仅网易云支持，QQ 音乐自动回退 Hi-Res`;
-  if (value === 'higher') return '网易云 192k / QQ 128k MP3';
-  if (value === 'standard') return '网易云 128k / QQ 96k M4A';
+function qualityDescription(provider: 'netease' | 'qq', { value, desc }: AudioQualityOption): string {
+  if (provider === 'qq') {
+    if (value === 'higher') return '128 kbps · MP3';
+    if (value === 'standard') return '96 kbps · M4A';
+  }
   return desc;
 }
-
-const romanizationProviders = getProvidersWithCapability('lyrics.romanization');
-const romanizationHint = romanizationProviders.length === ONLINE_PROVIDERS.length
-  ? ''
-  : romanizationProviders.length
-    ? `，当前仅支持${romanizationProviders.map(id => getProviderDescriptor(id).name).join('、')}`
-    : '，当前暂无平台支持';
 
 interface TabMeta {
   id: SettingsTab;
@@ -337,7 +337,8 @@ function SettingSegmented<T extends string>({
   onChange: (next: T) => void;
 }) {
   return (
-    <div className="qianli-settings-segmented inline-flex max-w-full flex-wrap gap-0.5 rounded-xl p-1">
+    <div className="qianli-settings-segmented relative isolate inline-flex max-w-full flex-wrap gap-0.5 rounded-xl p-1">
+      <SlidingPill style={{ borderRadius: 8, background: 'var(--pill-active-bg)' }} />
       {options.map((item) => (
         <button
           key={item.value}
@@ -381,14 +382,21 @@ export function SettingsModal() {
   const setSidebarCollapsed = useUiStore((s) => s.setSidebarCollapsed);
   const openAuthModal = useUiStore((s) => s.openAuthModal);
 
-  const audioQuality = usePlayerStore((s) => s.audioQuality);
+  const activeProvider = useUiStore((s) => s.activeProvider);
+  const activeMeta = getProviderDescriptor(activeProvider);
+  const rawActiveQuality = usePlayerStore((s) => s.audioQualityByProvider?.[activeProvider] ?? s.audioQuality);
+  const activeQuality = clampQualityForProvider(activeProvider, rawActiveQuality);
+  const qualityOptions = getProviderQualityOptions(activeProvider);
   const setAudioQuality = usePlayerStore((s) => s.setAudioQuality);
   const statuses = useAuthStore((s) => s.statuses);
-  const primaryStatus = statuses[
-    ONLINE_PROVIDERS.find(p => statuses[p]?.loggedIn)
-      ?? ONLINE_PROVIDERS.find(p => statuses[p]?.expired)
-      ?? ONLINE_PROVIDERS.find(p => statuses[p]?.offline)
-      ?? ONLINE_PROVIDERS[0]
+  const primaryStatus = statuses[activeProvider];
+  const supportsRomanization = hasProviderCapability(activeProvider, 'lyrics.romanization');
+  const romanizationDesc = supportsRomanization
+    ? '在主歌词下方显示平台提供的罗马音'
+    : `在主歌词下方显示平台提供的罗马音（当前 ${activeMeta.name} 暂不支持）`;
+  const orderedProviders = [
+    activeProvider,
+    ...ONLINE_PROVIDERS.filter((id) => id !== activeProvider)
   ];
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('appearance');
@@ -620,7 +628,8 @@ export function SettingsModal() {
             </div>
           </div>
 
-          <nav className="thin-scroll min-h-0 space-y-1 overflow-y-auto p-1" aria-label="设置分类">
+          <nav className="thin-scroll relative isolate min-h-0 flex flex-col gap-1 overflow-y-auto p-1" aria-label="设置分类">
+            <SlidingPill className="glaze-settings-selection" style={{ borderRadius: 10, background: 'var(--nav-active-bg)' }} />
             {TABS.map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
@@ -631,7 +640,7 @@ export function SettingsModal() {
                   onClick={() => setActiveTab(tab.id)}
                   aria-current={active ? 'page' : undefined}
                   data-active={active}
-                  className="qianli-nav-item qianli-ripple flex w-full items-center gap-3 rounded-xl px-3 text-left"
+                  className="shrink-0 qianli-nav-item qianli-ripple flex w-full items-center gap-3 rounded-xl px-3 text-left"
                 >
                   <Icon aria-hidden="true" className="size-[18px] shrink-0" strokeWidth={active ? 2.1 : 1.85} />
                   <span className="min-w-0">
@@ -694,7 +703,7 @@ export function SettingsModal() {
 
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="qianli-settings-header flex shrink-0 items-center justify-between gap-4">
-            <div className="min-w-0">
+            <div key={activeTab} className="min-w-0 glaze-settings-enter">
               <h2 className="qianli-settings-title am-display-title font-bold">{activeTabMeta.title}</h2>
               <p className="qianli-settings-row-desc mt-1">{activeTabMeta.subtitle}</p>
             </div>
@@ -712,7 +721,7 @@ export function SettingsModal() {
           <div
             key={activeTab}
             data-tab={activeTab}
-            className="qianli-view-enter qianli-settings-body thin-scroll flex min-h-0 flex-1 flex-col overflow-y-auto"
+            className="glaze-settings-enter qianli-settings-body thin-scroll flex min-h-0 flex-1 flex-col overflow-y-auto"
           >
             {activeTab === 'appearance' && (
               <>
@@ -785,16 +794,16 @@ export function SettingsModal() {
             {activeTab === 'playback' && (
               <>
                 <section>
-                  <CardHeader title="优先播放音质" hint="不可用时自动平滑降级" />
+                  <CardHeader title={`${activeMeta.name} · 优先播放音质`} hint="不可用时自动平滑降级" />
                   <div className="qianli-settings-quality-grid grid grid-cols-3 gap-2.5">
-                    {AUDIO_QUALITY_OPTIONS.map((opt) => {
-                      const active = audioQuality === opt.value;
-                      const description = qualityDescription(opt);
+                    {qualityOptions.map((opt) => {
+                      const active = activeQuality === opt.value;
+                      const description = qualityDescription(activeProvider, opt);
                       return (
                         <button
                           key={opt.value}
                           type="button"
-                          onClick={() => void setAudioQuality(opt.value)}
+                          onClick={() => void setAudioQuality(opt.value, activeProvider)}
                           aria-pressed={active}
                           title={description}
                           className="qianli-press qianli-ripple qianli-settings-choice flex min-w-0 flex-col text-left"
@@ -867,8 +876,8 @@ export function SettingsModal() {
                   <CardHeader title="播放行为" />
                   <GlassCard>
                     <SettingSwitchRow
-                      title="自动跳过 30 秒试听曲目"
-                      desc="歌单连播时，遇到只能试听的曲目自动播放下一首"
+                      title="自动跳过试听曲目"
+                      desc="歌单连播时，遇到仅限试听的曲目自动播放下一首"
                       checked={settings.skipPreviewTracks}
                       onChange={(v) => updateSettings({ skipPreviewTracks: v })}
                     />
@@ -960,7 +969,7 @@ export function SettingsModal() {
                     }
                   />
                   <GlassCard>
-                    <SettingRow title="缓存空间上限" desc="完整播放的曲目会缓存到本地，30 秒试听片段除外">
+                    <SettingRow title="缓存空间上限" desc="完整播放的曲目会缓存到本地，试听片段除外">
                       <SettingSegmented
                         options={AUDIO_CACHE_LIMIT_OPTIONS}
                         value={String(settings.audioCacheMaxMb)}
@@ -1096,7 +1105,7 @@ export function SettingsModal() {
                     />
                     <SettingSwitchRow
                       title="显示日韩歌词罗马音"
-                      desc={`在主歌词下方显示平台提供的罗马音${romanizationHint}`}
+                      desc={romanizationDesc}
                       checked={settings.lyricShowRomanization}
                       onChange={(v) => updateSettings({ lyricShowRomanization: v })}
                     />
@@ -1291,10 +1300,11 @@ export function SettingsModal() {
 
             {activeTab === 'account' && (
               <>
-                {ONLINE_PROVIDERS.map(provider => {
+                {orderedProviders.map(provider => {
                   const status = statuses[provider];
                   const descriptor = getProviderDescriptor(provider);
                   const connected = status.loggedIn && !status.expired;
+                  const isActivePartition = provider === activeProvider;
                   return (
                     <GlassCard key={provider} className="qianli-settings-profile flex items-center gap-4 py-6">
                       <div className="grid size-14 shrink-0 place-items-center overflow-hidden rounded-full bg-[var(--surface-2)]">
@@ -1311,12 +1321,20 @@ export function SettingsModal() {
                       </div>
 
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="truncate text-base font-bold" title={status.nickname}>
                             {status.loggedIn
                               ? status.nickname || descriptor.name + '账号'
                               : descriptor.name + '未登录'}
                           </span>
+                          {isActivePartition && (
+                            <span
+                              className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                              style={{ background: 'var(--am-accent-soft)', color: 'var(--am-accent-text)' }}
+                            >
+                              当前分区
+                            </span>
+                          )}
                           {connected && status.vipLabel && (
                             <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium" style={{background: descriptor.badgeBg, color: descriptor.badgeText}}>
                               {status.vipLabel}
@@ -1331,13 +1349,24 @@ export function SettingsModal() {
                               : '扫码或导入 Cookie 即可同步个人歌单、红心收藏'}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => openAuthModal(provider)}
-                        className="qianli-press qianli-ripple qianli-settings-action am-btn-primary"
-                      >
-                        {status.loggedIn ? '管理账号' : '去登录'}
-                      </button>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {!isActivePartition && (
+                          <button
+                            type="button"
+                            onClick={() => switchActiveProvider(provider)}
+                            className="qianli-press qianli-ripple am-btn-secondary h-9 px-3 rounded-[10px] text-[12px] font-medium cursor-pointer"
+                          >
+                            切换到此平台
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openAuthModal(provider)}
+                          className="qianli-press qianli-ripple qianli-settings-action am-btn-primary"
+                        >
+                          {status.loggedIn ? '管理账号' : '去登录'}
+                        </button>
+                      </div>
                     </GlassCard>
                   );
                 })}
