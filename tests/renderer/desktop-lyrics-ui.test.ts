@@ -528,7 +528,7 @@ it('冷启动空状态及跨平台未同步时 HomeView / ToplistView / FmView �
     expect(container.textContent).toContain('每日推荐');
 
     // 模拟 activeProvider 切到 qq，但 legacy provider 镜像仍停留在 netease 的空分桶场景
-    useUiStore.setState({ activeProvider: 'qq' });
+    await act(async () => { useUiStore.setState({ activeProvider: 'qq' }); });
     await act(async () => root.render(createElement(HomeView)));
     expect(container.textContent).toContain('每日推荐');
     await act(async () => root.render(createElement(ToplistView)));

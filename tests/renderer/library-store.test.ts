@@ -110,29 +110,16 @@ function createMockApi(overrides: Partial<QianliAPI> = {}): QianliAPI {
   } as QianliAPI;
 }
 
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  useLibraryStore.setState(useLibraryStore.getInitialState(), true);
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
+  useUiStore.setState(useUiStore.getInitialState(), true);
+  usePlayerStore.setState(usePlayerStore.getInitialState(), true);
+});
+
 describe('library-store', () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    usePlayerStore.setState({ playTrack: usePlayerStore.getInitialState().playTrack });
-    vi.unstubAllGlobals();
-    useLibraryStore.setState(useLibraryStore.getInitialState());
-    useAuthStore.setState(useAuthStore.getInitialState());
-    useUiStore.setState({
-      activeView: 'home',
-      navHistory: [{ view: 'home' }],
-      navIndex: 0,
-      authModalProvider: null,
-      toast: null
-    });
-    usePlayerStore.setState({
-      queue: [],
-      currentIndex: -1,
-      isFmQueue: false,
-      isPlaying: false,
-      isLoadingStream: false,
-      hasLoadedCurrentTrack: false
-    });
-  });
 
 
   it('两平台并发刷新不互相覆盖，退出单个平台保留另一平台的列表和导航', async () => {
@@ -1406,10 +1393,7 @@ describe('library-store', () => {
 });
 
 describe('extractAmbientColors', () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+
 
   it('在已取消 signal 或空 URL 时返回标准 #rrggbb 兜底色', async () => {
     const ac = new AbortController();
@@ -1488,6 +1472,9 @@ describe('extractAmbientColors', () => {
     expect(lastImage?.src).toBe('');
   });
 
+});
+
+describe('曲库写入、分页与平台隔离', () => {
   it('Item 07: WRITE_UNCONFIRMED 不确认本地变更且触发读取核对而不自动重发写请求', async () => {
     const pl = makePlaylist('55', { name: '待删除', isMine: true, isLiked: false });
     const deletePlaylist = vi.fn(async () => ({
@@ -1740,7 +1727,14 @@ describe('extractAmbientColors', () => {
     vi.stubGlobal('window', { qianliAPI: createMockApi() });
     usePlayerStore.setState({ audioQualityByProvider: { netease: 'lossless', qq: 'hires' }, audioQuality: 'lossless' });
     useUiStore.setState({ activeProvider: 'netease', activeView: 'cloud', navHistory: [{ view: 'cloud' }], navIndex: 0 });
+    const home = vi.fn(useLibraryStore.getState().fetchHomeDiscover);
+    const charts = vi.fn(useLibraryStore.getState().fetchToplists);
+    useLibraryStore.setState({ fetchHomeDiscover: home, fetchToplists: charts });
     switchActiveProvider('qq', { silent: true });
+    expect(home).toHaveBeenCalledWith(false, 'qq');
+    expect(charts).toHaveBeenCalledWith(false, 'qq');
+    await Promise.all([home.mock.results[0].value, charts.mock.results[0].value]);
+    expect(useLibraryStore.getState().homeDiscoverByProvider.qq).not.toBeNull();
     expect(useUiStore.getState().activeProvider).toBe('qq');
     expect(useUiStore.getState().activeView).toBe('home');
     expect(useLibraryStore.getState().searchFilter).toBe('qq');
