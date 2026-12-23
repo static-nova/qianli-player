@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { retryDeadline } from '../providers/stream-budget';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -8,6 +9,7 @@ import type { AudioDiskCache, CacheRecord, CacheWriteSession } from './audio-cac
 type StreamEntry =
   | {
       kind: 'remote';
+      scope: string;
       targetUrl: string;
       fallbackUrls: string[];
       headers: Record<string, string>;
@@ -282,6 +284,7 @@ function classifyHost(rawHostname: string): 'loopback' | 'blocked' | 'public' {
 export class AudioProxyServer {
   private server: http.Server | null = null;
   private port = 0;
+  private readonly blockedUntil = new Map<string, number>();
   private readonly tokens = new Map<string, StreamEntry>();
   private coverReader?: (id: string, digest: string) => Promise<LocalCoverEntry | null>;
 
@@ -386,7 +389,7 @@ export class AudioProxyServer {
     targetUrl: string,
     headers: Record<string, string> = {},
     ttlMs: number = DEFAULT_TTL_MS,
-    options?: { cacheKey?: string; bypassCache?: boolean; fallbackUrls?: string[] }
+    options?: { cacheKey?: string; bypassCache?: boolean; fallbackUrls?: string[]; scope?: string }
   ): { streamUrl: string; expiresAt: number } {
     if (!this.port) throw new Error('AudioProxyServer is not started');
     if (!Number.isFinite(ttlMs)) {
@@ -413,6 +416,7 @@ export class AudioProxyServer {
     const bypassCache = Boolean(options?.bypassCache);
     this.tokens.set(token, {
       kind: 'remote',
+      scope: options?.scope ?? 'guest',
       targetUrl: parsedUrl.toString(),
       fallbackUrls: [...candidates],
       headers,
@@ -500,12 +504,16 @@ export class AudioProxyServer {
     initialUrl: string,
     method: 'GET' | 'HEAD',
     headers: Headers,
-    signal: AbortSignal
+    signal: AbortSignal,
+    scope: string
   ): Promise<Response> {
     let currentUrl = this.assertAllowedUpstreamUrl(initialUrl);
     let requestHeaders = new Headers(headers);
 
     for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+      signal.throwIfAborted();
+      const channel = `${scope}:${currentUrl.origin}`;
+      if ((this.blockedUntil.get(channel) ?? 0) > Date.now()) return new Response(null, { status: 429 });
       const res = await this.fetchImpl(currentUrl, {
         method,
         headers: requestHeaders,
@@ -513,6 +521,10 @@ export class AudioProxyServer {
         signal
       });
 
+      if (res.status === 429) {
+        for (const [key, until] of this.blockedUntil) if (until <= Date.now()) this.blockedUntil.delete(key);
+        this.blockedUntil.set(channel, retryDeadline(res.headers.get('retry-after')));
+      }
       if (!REDIRECT_STATUSES.has(res.status)) {
         return res;
       }
@@ -782,7 +794,7 @@ export class AudioProxyServer {
         timer.unref?.();
         try {
           const response = await this.fetchWithManualRedirects(url, isHead ? 'HEAD' : 'GET',
-            headers, AbortSignal.any([controller.signal, timeout.signal]));
+            headers, AbortSignal.any([controller.signal, timeout.signal]), entry.scope);
           if (!last && (response.status === 403 || response.status === 404 || response.status >= 500)) {
             await response.body?.cancel().catch(() => {});
             continue;

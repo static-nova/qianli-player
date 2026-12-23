@@ -487,7 +487,7 @@ export class NeteaseProvider implements MusicProvider {
     return sanitizeNeteaseCookie(this.credentials.getCookie('netease'));
   }
 
-  private async ensureAnonymousCookie(): Promise<string> {
+  private async ensureAnonymousCookie(budget?: StreamBudget): Promise<string> {
     if (this.anonymousCookie !== null) return this.anonymousCookie;
     if (!this.anonymousInitPromise) {
       this.anonymousInitPromise = (async () => {
@@ -497,7 +497,8 @@ export class NeteaseProvider implements MusicProvider {
           return '';
         }
         try {
-          const res = await fn({ timeout: API_TIMEOUT_MS });
+          const res = await fn({ timeout: budget ? Math.min(API_TIMEOUT_MS, budget.next()) : API_TIMEOUT_MS });
+          if (riskCodes.has(Number(res?.status)) || riskCodes.has(Number(res?.body?.code))) throw res;
           const rawCookie =
             typeof res?.body?.cookie === 'string'
               ? res.body.cookie
@@ -507,7 +508,9 @@ export class NeteaseProvider implements MusicProvider {
           const cleaned = sanitizeNeteaseCookie(rawCookie);
           this.anonymousCookie = cleaned;
           return cleaned;
-        } catch {
+        } catch (err) {
+          if (toNeteaseProviderError(err).code === 'RATE_LIMITED') throw err;
+          if (budget) throw new ProviderError('AUTH_REQUIRED', '匿名会话初始化失败，请稍后重试', 'netease');
           return '';
         } finally {
           this.anonymousInitPromise = null;
@@ -535,7 +538,7 @@ export class NeteaseProvider implements MusicProvider {
         if (sessionCookie) {
           payload.cookie = sessionCookie;
         } else {
-          const anonCookie = await this.ensureAnonymousCookie();
+          const anonCookie = await this.ensureAnonymousCookie(budget);
           if (anonCookie) {
             payload.cookie = anonCookie;
           }

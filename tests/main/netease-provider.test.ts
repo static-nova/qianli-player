@@ -1764,6 +1764,14 @@ describe('网易云 PC 取链和离线会话', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('匿名注册限流后不重发注册也不继续取流', async () => {
+    ncmMocks.register_anonimous.mockRejectedValue({ status: 429 });
+    const provider = new NeteaseProvider(createCredentialStore(''));
+    for (const id of ['1', '2']) await expect(provider.resolveRawStream(id)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+    expect(ncmMocks.register_anonimous).toHaveBeenCalledOnce();
+    expect(ncmMocks.song_url_v1).not.toHaveBeenCalled();
+  });
+
   it('SDK 返回限流时读取响应头，到期前禁止取流', async () => {
     vi.useFakeTimers();
     try {

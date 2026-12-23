@@ -838,6 +838,19 @@ describe('AudioProxyServer', () => {
   });
 });
 
+it('同一会话的 Range 请求遵守 429 冷却，其他会话可继续', async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response(null, { status: 429, headers: { 'Retry-After': '2' } }));
+  const server = new AudioProxyServer({ fetchImpl });
+  await server.start();
+  try {
+    for (const scope of ['qq:1', 'qq:1', 'qq:2']) {
+      const { streamUrl } = server.registerStream('https://main.example/a', {}, 60000, { scope });
+      expect((await fetch(streamUrl, { headers: { Range: 'bytes=1-' } })).status).toBe(429);
+    }
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  } finally { await server.stop(); }
+});
+
 it('耗尽连接总时限后不再访问备用地址', async () => {
   const now = Date.now();
   const clock = vi.spyOn(Date, 'now').mockReturnValue(now);

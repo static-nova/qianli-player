@@ -4,6 +4,15 @@ import { QQProvider } from '@main/providers/qq/qq-provider';
 
 import { QQClient } from '@main/providers/qq/qq-client';
 
+it('探测收到 429 后同域名的下一首也需等待', async () => {
+  const transport = vi.fn<typeof fetch>(async () => new Response(null, { status: 429 }));
+  const client = new QQClient(transport);
+  for (const song of ['a', 'b']) {
+    await expect(client.probe('https://audio.example/' + song, new AbortController().signal)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+  }
+  expect(transport).toHaveBeenCalledOnce();
+});
+
 it('已取消的请求不访问网络', async () => {
   const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response());
   await expect(new QQClient(transport).request('https://example.com', { signal: AbortSignal.abort() })).rejects.toMatchObject({ name: 'AbortError' });
@@ -249,6 +258,15 @@ it('only expands QQ short links on allowlisted hosts, never forwarding account c
   await expect(provider.resolveShare('shortlink', short)).resolves.toMatchObject({ track: { id: 'SongId' } });
   expect(new Headers(fetchImpl.mock.calls[1][1]?.headers).has('Cookie')).toBe(false);
   await expect(provider.resolveShare('playlist', '88')).resolves.toMatchObject({ playlist: { id: '88', trackCount: 10 } });
+});
+
+it('续期、元数据、音质和探测合计最多请求 16 次', async () => {
+  const { provider, fetchImpl } = fixture({ ...session, expiresAt: Date.now() + 100 });
+  fetchImpl.mockResolvedValueOnce(rpc(login)).mockResolvedValueOnce(rpc({ track_info: track }))
+    .mockImplementation(async (_, init) => init?.method === 'HEAD' ? new Response(null, { status: 404 })
+      : rpc({ midurlinfo: [{ purl: 'RS01FileId.flac?k=1' }] }));
+  await expect(provider.resolveRawStream(track.mid, 'hires')).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+  expect(fetchImpl).toHaveBeenCalledTimes(16);
 });
 
 it('切歌取消后不再请求其他音质', async () => {

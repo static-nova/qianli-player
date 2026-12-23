@@ -254,13 +254,16 @@ export class QQAuth {
   }
 
   // 仅在操作前主动续期。明确失效时清理原会话，网络故障保留凭据。
-  protected async withSession<T>(operation: (auth?: Payload) => Promise<T>): Promise<T> {
+  protected async withSession<T>(operation: (auth?: Payload) => Promise<T>, beforeRefresh?: () => void): Promise<T> {
     const revision = this.sessionRevision;
     let auth = this.store.getCredentialPayload('qq');
     const canRefresh = Boolean(auth?.refreshToken || auth?.extra?.refresh_key);
     const soon = canRefresh && auth?.expiresAt && auth.expiresAt < Date.now() + 60000;
     try {
-      if (auth && soon) auth = await this.refresh(auth, revision);
+      if (auth && soon) {
+        beforeRefresh?.();
+        auth = await this.refresh(auth, revision);
+      }
       this.checkRevision(revision);
       const value = await operation(auth);
       this.checkRevision(revision);

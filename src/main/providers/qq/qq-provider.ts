@@ -620,7 +620,7 @@ export class QQProvider extends QQAuth implements MusicProvider {
         const upperName = name.toUpperCase();
         if (upperName.startsWith('RS01')) {
           budget.next();
-          if (!(await this.client.probe(url.href, budget.signal))) continue;
+          if (!(await this.client.probe(url.href, budget.signal, auth?.accountId))) continue;
         }
         const actual = Object.entries(formats).find(([, f]) => upperName.startsWith(f[0]));
         const isL400 = upperName.startsWith('L400');
@@ -649,6 +649,6 @@ export class QQProvider extends QQAuth implements MusicProvider {
       }
       if (!hadValidResponse && lastError) throw lastError;
       throw new ProviderError('UNAVAILABLE_TRACK', 'QQ 音乐暂无可播放音源', 'qq');
-    });
+    }, () => budget.next());
   }
 }

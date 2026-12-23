@@ -125,7 +125,11 @@ export class QQClient {
     }
   }
 
-  async probe(url: string, signal: AbortSignal): Promise<boolean> {
+  async probe(url: string, signal: AbortSignal, account = 'guest'): Promise<boolean> {
+    signal.throwIfAborted();
+    const channel = `${account}:HEAD:${new URL(url).origin}`;
+    if ((this.blockedUntil.get(channel) ?? 0) > Date.now()) throw new RateLimit();
+    this.blockedUntil.delete(channel);
     try {
       const response = await this.fetchImpl(url, {
         method: 'HEAD', headers: { Referer: QQ_REFERER }, redirect: 'manual', signal: AbortSignal.any([signal, AbortSignal.timeout(4000)])
@@ -134,7 +138,10 @@ export class QQClient {
       return ![403, 404, 410].includes(response.status);
     } catch (err) {
       signal.throwIfAborted();
-      if (err instanceof RateLimit) throw err;
+      if (err instanceof RateLimit) {
+        this.blockedUntil.set(channel, err.until);
+        throw err;
+      }
       return true;
     }
   }

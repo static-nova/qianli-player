@@ -455,50 +455,21 @@ describe('queue-logic', () => {
   });
 });
 
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  clearLyricsCache();
+  usePlayerStore.setState(usePlayerStore.getInitialState(), true);
+  audioEngine.setFadeEnabled(false);
+  audioEngine.setSmartTransitionEnabled(false);
+  useUiStore.setState(useUiStore.getInitialState(), true);
+  useLibraryStore.getState().clearPrivateLibrary('netease');
+  useLibraryStore.getState().clearPrivateLibrary('qq');
+});
+
+
 describe('player-store & audio-engine', () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
-    clearLyricsCache();
-    usePlayerStore.setState({
-      queue: [],
-      currentIndex: -1,
-      isFmQueue: false,
-      fmQueueProvider: null,
-      isPlaying: false,
-      isLoadingStream: false,
-      isTransitioning: false,
-      hasLoadedCurrentTrack: false,
-      currentTimeMs: 0,
-      durationMs: 0,
-      volume: 0.72,
-      lastNonZeroVolume: 0.72,
-      playMode: 'list',
-      audioQuality: 'exhigh',
-      audioQualityByProvider: { netease: 'exhigh', qq: 'exhigh' },
-      resolvedQuality: null,
-      currentBitrate: null,
-      isPreviewOnly: false,
-      previewStartMs: 0,
-      previewEndMs: 0,
-      lyrics: [],
-      lyricsStatus: 'idle',
-      lyricsTrackUid: null,
-      consecutiveFailures: 0,
-      shuffleOrder: [],
-      playHistory: [],
-      sleepTimerEndAt: null,
-      sleepTimerDurationMin: null
-    });
-    audioEngine.setFadeEnabled(false);
-    audioEngine.setSmartTransitionEnabled(false);
-    useUiStore.setState({ theme: 'dark', activeProvider: 'netease', hasExplicitActiveProvider: false, settings: { ...DEFAULT_APP_SETTINGS }, toast: null });
-    useLibraryStore.getState().clearPrivateLibrary('netease');
-    useLibraryStore.getState().clearPrivateLibrary('qq');
-  });
-
-
   it('切换同一首歌的音质不丢弃在途歌词', async () => {
     let finish!: () => void;
     const api = createMockQianliAPI({

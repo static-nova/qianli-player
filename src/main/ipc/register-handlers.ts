@@ -1304,11 +1304,14 @@ export function registerIpcHandlers(deps: {
             ? { cacheKey, bypassCache: true }
             : { cacheKey }
           : undefined;
+        request.signal.throwIfAborted();
+        const revision = registry.get?.(validProvider)?.getSessionRevision?.();
+        const streamOptions = revision === undefined ? proxyOpts : { ...proxyOpts, scope: `${validProvider}:${revision}` };
         const { streamUrl, expiresAt } = audioProxy.registerStream(
           raw.url,
           raw.headers,
           raw.ttlMs,
-          raw.fallbackUrls?.length ? { ...proxyOpts, fallbackUrls: raw.fallbackUrls } : proxyOpts
+          raw.fallbackUrls?.length ? { ...streamOptions, fallbackUrls: raw.fallbackUrls } : streamOptions
         );
         return {
           streamUrl,
