@@ -167,9 +167,9 @@ export class ProviderRegistry {
     return requireMethod(p, 'toggleSubscribePlaylist', p.capabilities.library.subscribePlaylist)(playlistId, subscribe);
   }
 
-  async resolveRawStream(provider: OnlineProviderId, trackId: string, quality?: AudioQuality): Promise<RawStreamResult> {
+  async resolveRawStream(provider: OnlineProviderId, trackId: string, quality?: AudioQuality, signal?: AbortSignal): Promise<RawStreamResult> {
     const p = this.get(provider);
-    return requireMethod(p, 'resolveRawStream', p.capabilities.playback.stream)(trackId, quality);
+    return requireMethod(p, 'resolveRawStream', p.capabilities.playback.stream)(trackId, quality, signal);
   }
 
   async getLyrics(provider: OnlineProviderId, trackId: string): Promise<LyricLine[]> {

@@ -1,3 +1,4 @@
+import { StreamBudget } from '../stream-budget';
 import { getQualityFallbackOrder } from '@shared/audio-quality';
 import { detectShareTarget } from '@shared/share-url';
 import { parseLyricsBundle } from '@shared/lyrics';
@@ -489,9 +490,9 @@ export class QQProvider extends QQAuth implements MusicProvider {
     };
   }
 
-  private async song(id: string, auth?: Payload) {
+  private async song(id: string, auth?: Payload, signal?: AbortSignal) {
     const data = await this.client.rpc('music.pf_song_detail_svr', 'get_song_detail_yqq',
-      /^\d+$/.test(id) ? { song_id: Number(id) } : { song_mid: id }, auth);
+      /^\d+$/.test(id) ? { song_id: Number(id) } : { song_mid: id }, auth, {}, signal);
     const raw = record(data.track_info ?? rows(data.tracks)[0]);
     const track = mapQQTrack(raw);
     return { track, meta: this.cacheSong(track.id || id, raw, track) };
@@ -555,10 +556,16 @@ export class QQProvider extends QQAuth implements MusicProvider {
     });
   }
 
-  async resolveRawStream(trackId: string, quality: AudioQuality = 'exhigh'): Promise<RawStreamResult> {
+  async resolveRawStream(trackId: string, quality: AudioQuality = 'exhigh', signal?: AbortSignal): Promise<RawStreamResult> {
+    const budget = new StreamBudget('qq', signal);
+    budget.signal.throwIfAborted();
     return this.withSession(async auth => {
-      const { mediaMid: mid, sizes, isPreviewHint: hint } =
-        this.cachedSong(trackId) ?? (await this.song(trackId, auth)).meta;
+      let meta = this.cachedSong(trackId);
+      if (!meta) {
+        budget.next();
+        meta = (await this.song(trackId, auth, budget.signal)).meta;
+      }
+      const { mediaMid: mid, sizes, isPreviewHint: hint } = meta;
       const candidates = getQualityFallbackOrder('qq', quality).filter(level => sizes[level] !== 0);
       if (!candidates.length) candidates.push('standard');
       let hadValidResponse = false;
@@ -576,26 +583,29 @@ export class QQProvider extends QQAuth implements MusicProvider {
       for (const { level, mode } of attempts) {
         const format = formats[level];
         if (!format) continue;
+        budget.next();
         const [prefix, ext] = format;
         let data: QQData;
         try {
           if (mode === 'primary') {
             data = await this.client.rpc('music.vkey.GetVkey', 'UrlGetVkey', {
               ...base, filename: [prefix + mid + mid + '.' + ext]
-            }, auth);
+            }, auth, {}, budget.signal);
           } else if (mode === 'web') {
             data = await this.client.webRpc('vkey.GetVkeyServer', 'CgiGetVkey', {
               ...base, guid: this.client.vkeyGuid(), uin: '0', loginflag: 0
-            });
+            }, budget.signal);
           } else {
             const param = mode === 'filename' ? { ...base, filename: [prefix + mid + '.' + ext] } : base;
-            data = await this.client.rpc('vkey.GetVkeyServer', 'CgiGetVkey', param, auth);
+            data = await this.client.rpc('vkey.GetVkeyServer', 'CgiGetVkey', param, auth, {}, budget.signal);
           }
           hadValidResponse = true;
         } catch (err) {
           if (err instanceof ProviderError && (err.code === 'AUTH_EXPIRED' || err.code === 'RATE_LIMITED')) {
             throw err;
           }
+          budget.signal.throwIfAborted();
+          if (err instanceof Error && err.name === 'AbortError') throw err;
           lastError = err;
           continue;
         }
@@ -608,7 +618,10 @@ export class QQProvider extends QQAuth implements MusicProvider {
         if (!url) continue;
         const name = url.pathname.split('/').pop() ?? '';
         const upperName = name.toUpperCase();
-        if (upperName.startsWith('RS01') && !(await this.client.probe(url.href))) continue;
+        if (upperName.startsWith('RS01')) {
+          budget.next();
+          if (!(await this.client.probe(url.href, budget.signal))) continue;
+        }
         const actual = Object.entries(formats).find(([, f]) => upperName.startsWith(f[0]));
         const isL400 = upperName.startsWith('L400');
         const rawTrialFlag = item.is_try ?? item.isTrial;

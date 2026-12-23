@@ -55,7 +55,7 @@ export interface MusicProvider {
   logout(): Promise<AuthStatus>;
   setManualCookie(cookie: string): Promise<AuthStatus>;
   searchTracks(keyword: string, limit?: number, offset?: number): Promise<UnifiedTrack[]>;
-  resolveRawStream(trackId: string, quality?: AudioQuality): Promise<RawStreamResult>;
+  resolveRawStream(trackId: string, quality?: AudioQuality, signal?: AbortSignal): Promise<RawStreamResult>;
   getLyrics(trackId: string): Promise<LyricLine[]>;
 
   startQrLogin?(variant?: string): Promise<QrLoginSession>;

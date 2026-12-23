@@ -9,7 +9,7 @@ export function encryptEapi(apiPath: string, payload: Record<string, unknown>): 
 }
 
 export async function postNeteaseEapi(apiPath: string, payload: Record<string, unknown>, cookie: string,
-  options: { fetchImpl?: typeof fetch; deviceId?: string } = {}) {
+  options: { fetchImpl?: typeof fetch; deviceId?: string; signal?: AbortSignal } = {}) {
   const header: Record<string, string> = {
     os: 'pc', appver: '3.1.6.203415', osver: 'Microsoft-Windows-10-64bit', channel: 'netease',
     __csrf: '', requestId: Date.now() + '_' + randomInt(1000, 10000), deviceId: options.deviceId ?? ''
@@ -21,11 +21,11 @@ export async function postNeteaseEapi(apiPath: string, payload: Record<string, u
   const params = encryptEapi(apiPath, { ...payload, header });
   const response = await (options.fetchImpl ?? fetch)(
     'https://interfacepc.music.163.com' + apiPath.replace('/api/', '/eapi/'), {
-      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10000),
+      method: 'POST', redirect: 'manual', signal: AbortSignal.any([AbortSignal.timeout(10000), ...(options.signal ? [options.signal] : [])]),
       headers: { Cookie: Object.entries(header).map(([k, v]) => k + '=' + v).join('; '),
         'Content-Type': 'application/x-www-form-urlencoded', Referer: 'https://music.163.com/' },
       body: new URLSearchParams({ params })
     });
-  if (!response.ok) throw { status: response.status };
+  if (!response.ok) throw { status: response.status, headers: response.headers };
   return await response.json() as { code?: number; data?: Record<string, unknown>[] };
 }

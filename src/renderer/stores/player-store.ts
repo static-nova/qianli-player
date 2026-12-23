@@ -1139,7 +1139,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     preloadInFlightKey = inFlightKey;
 
     void fetchTrackLyricsCached(nextTrack);
-    void window.qianliAPI.getTrackStream(nextTrack.provider, nextTrack.id, capturedQuality)
+    void window.qianliAPI.getTrackStream(nextTrack.provider, nextTrack.id, capturedQuality, { preload: true })
       .then((streamRes) => {
         if (capturedSeq !== requestSeq || capturedPreloadGen !== preloadGeneration) return;
         if (!useUiStore.getState().settings.smartTransition) return;

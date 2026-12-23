@@ -2,6 +2,30 @@ import { expect, it, vi } from 'vitest';
 import type { ProviderCredentialPayload } from '@main/storage/credential-store';
 import { QQProvider } from '@main/providers/qq/qq-provider';
 
+import { QQClient } from '@main/providers/qq/qq-client';
+
+it('已取消的请求不访问网络', async () => {
+  const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response());
+  await expect(new QQClient(transport).request('https://example.com', { signal: AbortSignal.abort() })).rejects.toMatchObject({ name: 'AbortError' });
+  expect(transport).not.toHaveBeenCalled();
+});
+
+it('同账号同接口遵守 Retry-After，冷却结束恢复', async () => {
+  vi.useFakeTimers();
+  try {
+    const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '2' } }))
+      .mockResolvedValueOnce(rpc({ ok: true }));
+    const client = new QQClient(transport);
+    const run = () => client.rpc('test', 'read', {}, session);
+    await expect(run()).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+    vi.advanceTimersByTime(1999);
+    await expect(run()).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+    expect(transport).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(1);
+    await expect(run()).resolves.toEqual({ ok: true });
+  } finally { vi.useRealTimers(); }
+});
+
 const session = {
   v: 1, cookie: 'uin=12345; qm_keyst=original', accountId: '12345', loginType: 'qq', refreshToken: 'secret'
 } as const;
@@ -76,14 +100,11 @@ it('shares a near-expiry refresh across authenticated requests, rotating the str
   expect(saved()?.expiresAt).toBeGreaterThan(Date.now());
 });
 
-it('retries a rejected business request once and expires only the QQ session on definitive denial', async () => {
-  const { provider, fetchImpl, body, saved } = fixture(session);
-  fetchImpl.mockResolvedValueOnce(rpc({}, 1000)).mockResolvedValueOnce(rpc(login))
-    .mockResolvedValueOnce(rpc({ body: { song: { list: [track] } } }));
-  expect((await provider.searchTracks('夜'))[0].uid).toBe('qq:SongId');
-  expect(body(2).comm.authst).toBe('renewed');
-  fetchImpl.mockImplementation(async () => rpc({}, 104401));
+it.each([1000, 104401])('明确失效 %i 后不续期、不重放', async code => {
+  const { provider, fetchImpl, saved } = fixture(session);
+  fetchImpl.mockImplementation(async () => rpc({}, code));
   await expect(provider.searchTracks('夜')).rejects.toMatchObject({ code: 'AUTH_EXPIRED', provider: 'qq' });
+  expect(fetchImpl).toHaveBeenCalledOnce();
   expect(saved()).toBeUndefined();
 });
 
@@ -228,6 +249,17 @@ it('only expands QQ short links on allowlisted hosts, never forwarding account c
   await expect(provider.resolveShare('shortlink', short)).resolves.toMatchObject({ track: { id: 'SongId' } });
   expect(new Headers(fetchImpl.mock.calls[1][1]?.headers).has('Cookie')).toBe(false);
   await expect(provider.resolveShare('playlist', '88')).resolves.toMatchObject({ playlist: { id: '88', trackCount: 10 } });
+});
+
+it('切歌取消后不再请求其他音质', async () => {
+  const { provider, fetchImpl } = fixture();
+  const controller = new AbortController();
+  fetchImpl.mockResolvedValueOnce(rpc({ track_info: track })).mockImplementationOnce(async () => {
+    controller.abort();
+    throw controller.signal.reason;
+  });
+  await expect(provider.resolveRawStream('SongId', 'hires', controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
 });
 
 it('falls back through clear formats using the file MID and filters encrypted or unsafe streams', async () => {

@@ -1788,6 +1788,20 @@ describe('IPC Validation & registerIpcHandlers', () => {
     await streamH(validEvent, 'netease', '186018', 'lossless');
     expect(registerStream.mock.calls[2][3]).toBeUndefined();
     expect(registerStream.mock.calls[2][2]).toBe(4567);
+
+    let finish!: (value: unknown) => void;
+    resolveRawStream.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue({ url: 'https://example.com/b.mp3' });
+    const pending = streamH(validEvent, 'netease', '186019');
+    await streamH(validEvent, 'netease', '186020', 'standard', { preload: true });
+    const signal = resolveRawStream.mock.calls[3][3];
+    const before = signal?.aborted;
+    await streamH(validEvent, 'netease', '186021');
+    finish({ url: 'https://example.com/stale.mp3' });
+    expect(await pending).toMatchObject({ ok: false });
+    expect(before).toBe(false);
+    expect(signal.aborted).toBe(true);
+    expect(registerStream).toHaveBeenCalledTimes(5);
   });
 
 
@@ -2037,13 +2051,17 @@ describe('IPC Validation & registerIpcHandlers', () => {
       getLogDir: vi.fn(() => logDir),
       log: vi.fn()
     };
+    const { AppUpdater } = await import('@main/system/updater');
+    const { EventEmitter } = await import('node:events');
+    const engine = Object.assign(new EventEmitter(), {
+      autoDownload: true, checkForUpdates: vi.fn(async () => ({ isUpdateAvailable: true, updateInfo: { version: '0.2.1' } })),
+      downloadUpdate: vi.fn(async () => ['installer.exe']), quitAndInstall: vi.fn()
+    });
+    const loadAutoUpdater = vi.fn(async () => engine);
+    let updater: InstanceType<typeof AppUpdater>;
     const mockUpdater = {
-      checkForUpdates: vi.fn(async () => ({
-        status: 'unsupported' as const,
-        currentVersion: '0.1.0',
-        message: '当前为开发模式或未配置在线更新源'
-      })),
-      downloadAndInstall: vi.fn(async () => false)
+      checkForUpdates: () => updater.checkForUpdates(),
+      downloadAndInstall: () => updater.downloadAndInstall()
     };
 
     registerIpcHandlers({
@@ -2105,13 +2123,27 @@ describe('IPC Validation & registerIpcHandlers', () => {
     expect(diagRes.data?.logDir).toBe(logDir);
     expect(diagRes.data?.isPackaged).toBe(false);
 
-    const checkRes = (await checkUpdatesH(mainEvent)) as { ok: boolean; data?: { status: string } };
-    expect(checkRes.ok).toBe(true);
-    expect(checkRes.data?.status).toBe('unsupported');
-
-    const installRes = (await installUpdateH(mainEvent)) as { ok: boolean; data?: boolean };
-    expect(installRes.ok).toBe(true);
-    expect(installRes.data).toBe(false);
+    for (const mode of ['dev', 'rc', 'file', 'dir', 'both', 'manual', 'off', 'missing']) {
+      try {
+        if (mode === 'file' || mode === 'both') vi.stubEnv('PORTABLE_EXECUTABLE_FILE', 'portable.exe');
+        if (mode === 'dir' || mode === 'both') vi.stubEnv('PORTABLE_EXECUTABLE_DIR', 'portable');
+        updater = new AppUpdater({ isPackaged: mode !== 'dev', currentVersion: mode === 'rc' ? '0.2.0-rc.1' : '0.2.0',
+          onlineUpdates: mode === 'manual' ? undefined : mode !== 'off', hasUpdateConfig: () => mode !== 'missing', loadAutoUpdater });
+        expect(await installUpdateH(mainEvent), mode).toMatchObject({ ok: true, data: false });
+        expect(await checkUpdatesH(mainEvent), mode).toMatchObject({ ok: true, data: { status: 'unsupported' } });
+        expect(await installUpdateH(mainEvent), mode).toMatchObject({ ok: true, data: false });
+        Object.assign(updater, { lastCheckResult: { status: 'available', latestVersion: '0.2.1' } });
+        expect(await installUpdateH(mainEvent), mode).toMatchObject({ ok: true, data: false });
+        expect(loadAutoUpdater).not.toHaveBeenCalled();
+        expect(engine.downloadUpdate).not.toHaveBeenCalled();
+        expect(engine.quitAndInstall).not.toHaveBeenCalled();
+      } finally { vi.unstubAllEnvs(); }
+    }
+    updater = new AppUpdater({ isPackaged: true, currentVersion: '0.2.0', onlineUpdates: true, hasUpdateConfig: () => true, loadAutoUpdater });
+    expect(await checkUpdatesH(mainEvent)).toMatchObject({ ok: true, data: { status: 'available' } });
+    expect(await installUpdateH(mainEvent)).toMatchObject({ ok: true, data: true });
+    expect(engine.downloadUpdate).toHaveBeenCalledOnce();
+    expect(engine.quitAndInstall).toHaveBeenCalledOnce();
   });
 });
 

@@ -1,6 +1,8 @@
 interface FetchOptions {
   primaryFetch?: typeof fetch;
   directFetch?: typeof fetch;
+  allowDirect?: boolean;
+  isReadOnly?: (request: Request) => boolean;
 }
 
 export function createResilientFetch(options: FetchOptions = {}): typeof fetch {
@@ -8,22 +10,20 @@ export function createResilientFetch(options: FetchOptions = {}): typeof fetch {
   const primary = options.primaryFetch ?? (process.versions.electron
     ? (input, init) => (require('electron') as typeof import('electron')).net.fetch(input instanceof URL ? input.href : input, init)
     : globalThis.fetch);
-  if (primary === direct) return direct;
+  if (primary === direct || !options.allowDirect || !options.isReadOnly) return primary;
+  const isReadOnly = options.isReadOnly;
 
   return async (input, init) => {
     const request = new Request(input, init);
     request.signal.throwIfAborted();
-    // Clone before the first transport can consume a POST body.
+    if (!isReadOnly(request)) return primary(request);
     const backup = request.clone();
     try {
       const response = await primary(request);
-      if (response.status !== 407) {
-        void backup.body?.cancel().catch(() => {});
-        return response;
-      }
-      void response.body?.cancel().catch(() => {});
+      void backup.body?.cancel().catch(() => {});
+      return response;
     } catch (err) {
-      if (request.signal.aborted || (err as Error | null)?.name === 'AbortError') {
+      if (request.signal.aborted || !(err instanceof TypeError) || err.name !== 'TypeError') {
         void backup.body?.cancel().catch(() => {});
         throw err;
       }

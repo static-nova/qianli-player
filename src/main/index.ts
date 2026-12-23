@@ -262,12 +262,12 @@ if (!gotLock) {
         path.join(app.getPath('userData'), 'audio-cache'),
         initialSettings.audioCacheMaxMb * 1024 * 1024
       );
-      const fetchImpl = createResilientFetch();
+      const fetchImpl = createResilientFetch({ allowDirect: false });
       audioProxy = new AudioProxyServer({ diskCache: audioCache, fetchImpl });
       await audioProxy.start();
       configureSessionSecurity(audioProxy.getPort());
 
-      const netease = new NeteaseProvider(credentialStore, { fetchImpl });
+      const netease = new NeteaseProvider(credentialStore, { fetchImpl, enablePcEapi: true });
       const qq = new QQProvider(credentialStore, fetchImpl);
       const registry = new ProviderRegistry([netease, qq]);
       const localLibrary = new LocalLibrary(

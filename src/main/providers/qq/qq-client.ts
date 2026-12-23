@@ -1,3 +1,4 @@
+import { retryDeadline } from '../stream-budget';
 import { randomBytes, randomInt } from 'node:crypto';
 import type { ProviderCredentialPayload } from '@main/storage/credential-store';
 import { ProviderError } from '@main/providers/provider.interface';
@@ -31,12 +32,20 @@ export class GuestRestriction extends ProviderError {
 
 class WebRestriction extends ProviderError {}
 
+class RateLimit extends ProviderError {
+  readonly until: number;
+  constructor(retryAfter: string | null = null) {
+    super('RATE_LIMITED', 'QQ 音乐请求过于频繁，请稍后再试', 'qq');
+    this.until = retryDeadline(retryAfter);
+  }
+}
+
 function checkCode(code: unknown, authenticated: boolean): void {
   if (code == null || Number(code) === 0) return;
   if (!authenticated && [2001, 104403].includes(Number(code))) throw new GuestRestriction();
   if (authenticated && Number(code) === 104403) throw new WebRestriction('NETWORK_ERROR', 'QQ 音乐接口暂不可用', 'qq');
   if (authenticated && [1000, 104400, 104401, 401].includes(Number(code))) throw invalidSession();
-  if ([104604, 429].includes(Number(code))) throw new ProviderError('RATE_LIMITED', 'QQ 音乐请求过于频繁', 'qq');
+  if ([104604, 429].includes(Number(code))) throw new RateLimit();
   throw invalidResponse();
 }
 
@@ -48,6 +57,8 @@ export class QQClient {
     return musicKey(auth?.cookie) ? this.desktopGuid : this.guid;
   }
 
+  private readonly blockedUntil = new Map<string, number>();
+
   constructor(private readonly fetchImpl: typeof fetch = fetch) {}
 
   async request(url: string, init: RequestInit = {}, allowRedirect = false): Promise<Response> {
@@ -56,15 +67,20 @@ export class QQClient {
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36');
     if (!headers.has('Referer')) headers.set('Referer', QQ_REFERER);
     if (!headers.has('Origin')) headers.set('Origin', 'https://y.qq.com');
+    init.signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(15000);
     let result: Response;
     try {
       result = await this.fetchImpl(url, {
-        ...init, headers, credentials: 'omit', redirect: 'manual', signal: AbortSignal.timeout(15000)
+        ...init, headers, credentials: 'omit', redirect: 'manual', signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
       });
-    } catch {
+    } catch (err) {
+      init.signal?.throwIfAborted();
+      if (err instanceof Error && err.name === 'AbortError') throw err;
       throw invalidResponse();
     }
     if (!result.ok && !(allowRedirect && result.status >= 300 && result.status < 400)) {
+      if (result.status === 429) throw new RateLimit(result.headers.get('retry-after'));
       checkCode(result.status, headers.has('Cookie'));
     }
     return result;
@@ -78,7 +94,7 @@ export class QQClient {
   }
 
   async rpc(module: string, method: string, param: QQData, auth?: ProviderCredentialPayload,
-            overrides: QQData = {}): Promise<QQData> {
+            overrides: QQData = {}, signal?: AbortSignal): Promise<QQData> {
     const uin = auth?.accountId ?? '0';
     const key = musicKey(auth?.cookie);
     const loginType = auth?.loginType === 'wx' || cookieValue(auth?.cookie ?? '', 'tmeLoginType') === '1' ? 1 : 2;
@@ -91,13 +107,13 @@ export class QQClient {
       ...platform, tmeAppID: 'qqmusic', format: 'json', inCharset: 'utf-8', outCharset: 'utf-8',
       uin, qq: uin, authst: key, g_tk: hash33(key),
       ...(loginType === 1 && openid ? { openid } : {}), ...overrides
-    }, auth);
+    }, auth, signal);
   }
 
-  webRpc(module: string, method: string, param: QQData): Promise<QQData> {
+  webRpc(module: string, method: string, param: QQData, signal?: AbortSignal): Promise<QQData> {
     return this.sendRpc(module, method, param, {
       ct: 24, cv: 0, format: 'json', inCharset: 'utf-8', outCharset: 'utf-8'
-    });
+    }, undefined, signal);
   }
 
   async webRpcFallback(module: string, method: string, param: QQData, auth?: ProviderCredentialPayload) {
@@ -109,21 +125,36 @@ export class QQClient {
     }
   }
 
-  async probe(url: string): Promise<boolean> {
+  async probe(url: string, signal: AbortSignal): Promise<boolean> {
     try {
       const response = await this.fetchImpl(url, {
-        method: 'HEAD', headers: { Referer: QQ_REFERER }, redirect: 'manual', signal: AbortSignal.timeout(4000)
+        method: 'HEAD', headers: { Referer: QQ_REFERER }, redirect: 'manual', signal: AbortSignal.any([signal, AbortSignal.timeout(4000)])
       });
+      if (response.status === 429) throw new RateLimit(response.headers.get('retry-after'));
       return ![403, 404, 410].includes(response.status);
-    } catch {
+    } catch (err) {
+      signal.throwIfAborted();
+      if (err instanceof RateLimit) throw err;
       return true;
     }
   }
 
-  private async sendRpc(module: string, method: string, param: QQData, comm: QQData, auth?: ProviderCredentialPayload) {
+  private async sendRpc(module: string, method: string, param: QQData, comm: QQData, auth?: ProviderCredentialPayload, signal?: AbortSignal) {
+    const channel = `${auth?.accountId ?? 'guest'}:${module}:${method}`;
+    if ((this.blockedUntil.get(channel) ?? 0) > Date.now()) throw new RateLimit();
+    this.blockedUntil.delete(channel);
+    try {
+      return await this.executeRpc(module, method, param, comm, auth, signal);
+    } catch (err) {
+      if (err instanceof RateLimit) this.blockedUntil.set(channel, err.until);
+      throw err;
+    }
+  }
+
+  private async executeRpc(module: string, method: string, param: QQData, comm: QQData, auth?: ProviderCredentialPayload, signal?: AbortSignal) {
     const key = musicKey(auth?.cookie);
     const response = await this.request('https://u.y.qq.com/cgi-bin/musicu.fcg', {
-      method: 'POST',
+      method: 'POST', signal,
       headers: { 'Content-Type': 'application/json', ...(auth?.cookie ? { Cookie: auth.cookie } : {}) },
       body: JSON.stringify({ comm, req_0: { module, method, param } })
     });

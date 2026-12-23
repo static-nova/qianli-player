@@ -1221,6 +1221,8 @@ export function registerIpcHandlers(deps: {
       })
   );
 
+  let activeStream: AbortController | undefined;
+  let preloadStream: AbortController | undefined;
   ipcMain.handle(
     IPC_CHANNELS.TRACK_GET_STREAM,
     (e, provider: unknown, trackId: unknown, quality?: unknown, options?: unknown) =>
@@ -1228,11 +1230,16 @@ export function registerIpcHandlers(deps: {
         checkSender(e);
         const validProvider = assertProviderId(provider);
         let bypassCache = false;
+        let preload = false;
         if (options !== undefined && options !== null) {
           if (typeof options !== 'object' || Array.isArray(options)) {
             throw new ProviderError('UNKNOWN_ERROR', 'options 参数格式非法');
           }
-          const optObj = options as { bypassCache?: unknown };
+          const optObj = options as { bypassCache?: unknown; preload?: unknown };
+          if (optObj.preload !== undefined && typeof optObj.preload !== 'boolean') {
+            throw new ProviderError('UNKNOWN_ERROR', 'preload 参数必须为布尔值');
+          }
+          preload = optObj.preload === true;
           if (optObj.bypassCache !== undefined && typeof optObj.bypassCache !== 'boolean') {
             throw new ProviderError('UNKNOWN_ERROR', 'bypassCache 参数必须为布尔值');
           }
@@ -1240,6 +1247,8 @@ export function registerIpcHandlers(deps: {
         }
         if (validProvider === 'local') {
           const validTrackId = assertLocalTrackId(trackId, 'trackId');
+          if (!preload) activeStream?.abort();
+          preloadStream?.abort();
           if (!localLibrary) {
             throw new ProviderError('UNAVAILABLE_TRACK', '本地曲库服务不可用', 'local');
           }
@@ -1265,7 +1274,15 @@ export function registerIpcHandlers(deps: {
 
         const validTrackId = assertProviderEntityId(validProvider, 'track', trackId, 'trackId');
         const validQuality = assertOptionalAudioQuality(quality);
-        const raw = await registry.resolveRawStream(validProvider, validTrackId, validQuality);
+        const request = new AbortController();
+        preloadStream?.abort();
+        if (preload) preloadStream = request;
+        else {
+          activeStream?.abort();
+          activeStream = request;
+        }
+        const raw = await registry.resolveRawStream(validProvider, validTrackId, validQuality, request.signal);
+        request.signal.throwIfAborted();
         // 30 秒 VIP 试听流绝不写入正式曲目缓存键，避免开通 VIP 后命中旧试听片段
         const cacheQuality = streamCacheQuality(raw);
         const cacheKey = cacheQuality
@@ -1406,7 +1423,7 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC_CHANNELS.SYSTEM_GET_DIAGNOSTICS, (e) =>
     wrapResult(async () => {
       checkSender(e);
-      const version = typeof app.getVersion === 'function' ? app.getVersion() : '0.1.0';
+      const version = app.getVersion();
       const electronVersion = process.versions.electron || 'unknown';
       const platform = `${process.platform} (${process.arch})`;
       const logDir = logger ? logger.getLogDir() : path.join(app.getPath('userData'), 'logs');
@@ -1440,7 +1457,7 @@ export function registerIpcHandlers(deps: {
       if (!appUpdater) {
         return {
           status: 'unsupported' as const,
-          currentVersion: typeof app.getVersion === 'function' ? app.getVersion() : '0.1.0',
+          currentVersion: app.getVersion(),
           message: '当前为开发模式或未配置在线更新源'
         };
       }

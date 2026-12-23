@@ -764,6 +764,7 @@ export class AudioProxyServer {
 
     try {
       let upstream: Response | undefined;
+      const deadline = Date.now() + this.connectTimeoutMs;
       const urls = [entry.targetUrl, ...entry.fallbackUrls];
       const origin = new URL(entry.targetUrl).origin;
       for (const [index, url] of urls.entries()) {
@@ -774,7 +775,10 @@ export class AudioProxyServer {
         }
         const last = index === urls.length - 1;
         const timeout = new AbortController();
-        const timer = setTimeout(() => timeout.abort(), this.connectTimeoutMs);
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new Error('Upstream connection timed out');
+        controller.signal.throwIfAborted();
+        const timer = setTimeout(() => timeout.abort(), remaining);
         timer.unref?.();
         try {
           const response = await this.fetchWithManualRedirects(url, isHead ? 'HEAD' : 'GET',

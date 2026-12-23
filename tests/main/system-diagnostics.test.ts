@@ -183,10 +183,25 @@ describe('AppLogger', () => {
 });
 
 describe('AppUpdater', () => {
+  it.each(['manual', 'off', 'rc', 'file', 'dir', 'both'])('阻止不支持的安装入口 %s', async mode => {
+    const loadAutoUpdater = vi.fn();
+    try {
+      if (mode === 'file' || mode === 'both') vi.stubEnv('PORTABLE_EXECUTABLE_FILE', 'player.exe');
+      if (mode === 'dir' || mode === 'both') vi.stubEnv('PORTABLE_EXECUTABLE_DIR', 'portable');
+      const updater = new AppUpdater({ isPackaged: true, currentVersion: mode === 'rc' ? '0.2.0-rc.1' : '0.2.0',
+        onlineUpdates: mode === 'manual' ? undefined : mode !== 'off', hasUpdateConfig: () => true, loadAutoUpdater });
+      expect(await updater.downloadAndInstall()).toBe(false);
+      expect(await updater.checkForUpdates()).toMatchObject({ status: 'unsupported' });
+      expect(await updater.downloadAndInstall()).toBe(false);
+      expect(loadAutoUpdater).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it('returns unsupported in dev mode or when app-update.yml is missing', async () => {
     const loadAutoUpdater = vi.fn();
 
     const devUpdater = new AppUpdater({
+      onlineUpdates: true,
       isPackaged: false,
       currentVersion: '0.1.0',
       hasUpdateConfig: () => true,
@@ -202,6 +217,7 @@ describe('AppUpdater', () => {
 
     const noConfigUpdater = new AppUpdater({
       isPackaged: true,
+      onlineUpdates: true,
       currentVersion: '0.1.0',
       hasUpdateConfig: () => false,
       loadAutoUpdater
@@ -224,6 +240,7 @@ describe('AppUpdater', () => {
 
     const updater = new AppUpdater({
       isPackaged: true,
+      onlineUpdates: true,
       currentVersion: '0.1.0',
       hasUpdateConfig: () => true,
       loadAutoUpdater: async () => fakeAutoUpdater
@@ -235,6 +252,12 @@ describe('AppUpdater', () => {
     });
     const availRes = await updater.checkForUpdates();
     expect(fakeAutoUpdater.autoDownload).toBe(false);
+    try {
+      vi.stubEnv('PORTABLE_EXECUTABLE_DIR', 'portable');
+      expect(await updater.downloadAndInstall()).toBe(false);
+      expect(fakeAutoUpdater.downloadUpdate).not.toHaveBeenCalled();
+      expect(fakeAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
     expect(availRes).toEqual({
       status: 'available',
       currentVersion: '0.1.0',
@@ -295,6 +318,7 @@ describe('AppUpdater', () => {
 
     const updater = new AppUpdater({
       isPackaged: true,
+      onlineUpdates: true,
       currentVersion: '0.1.0',
       hasUpdateConfig: () => true,
       loadAutoUpdater: async () => fakeAutoUpdater,
@@ -329,6 +353,7 @@ describe('AppUpdater', () => {
     });
     const updater = new AppUpdater({
       isPackaged: true,
+      onlineUpdates: true,
       currentVersion: '0.1.0',
       hasUpdateConfig: () => true,
       loadAutoUpdater: async () => fakeAutoUpdater
@@ -353,6 +378,7 @@ describe('AppUpdater', () => {
       .mockResolvedValueOnce({ isUpdateAvailable: true, updateInfo: { version: '0.3.0' } });
     const retryUpdater = new AppUpdater({
       isPackaged: true,
+      onlineUpdates: true,
       currentVersion: '0.1.0',
       hasUpdateConfig: () => true,
       loadAutoUpdater: async () =>

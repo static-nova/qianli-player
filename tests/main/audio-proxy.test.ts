@@ -838,6 +838,22 @@ describe('AudioProxyServer', () => {
   });
 });
 
+it('耗尽连接总时限后不再访问备用地址', async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  const fetchImpl = vi.fn<typeof fetch>(async () => {
+    clock.mockReturnValue(now + 15001);
+    return new Response(null, { status: 503 });
+  });
+  const server = new AudioProxyServer({ fetchImpl });
+  await server.start();
+  try {
+    const { streamUrl } = server.registerStream('https://main.example/a', {}, 60000, { fallbackUrls: ['https://backup.example/a'] });
+    expect((await fetch(streamUrl)).ok).toBe(false);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  } finally { clock.mockRestore(); await server.stop(); }
+});
+
 it.each([403, 404, 503, 0])('switches upstream after %i and caches only successful audio', async status => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qianli-mirror-'));
   const diskCache = new AudioDiskCache(dir, 1024 * 1024);

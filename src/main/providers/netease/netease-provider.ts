@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { StreamBudget, retryDeadline } from '../stream-budget';
 import { postNeteaseEapi } from './netease-eapi';
 import * as ncmApi from '@neteasecloudmusicapienhanced/api';
 import {
@@ -40,7 +41,7 @@ import {
   mapNeteaseTrack
 } from './netease-mapper';
 
-type NcmFn = (params: Record<string, unknown>) => Promise<{ status: number; body: Record<string, any>; cookie?: string[] }>;
+type NcmFn = (params: Record<string, unknown>) => Promise<{ status: number; body: Record<string, any>; cookie?: string[]; headers?: HeadersInit }>;
 
 const API_TIMEOUT_MS = 12_000;
 const MAX_SHORTLINK_REDIRECTS = 5;
@@ -387,6 +388,22 @@ export class NeteaseProvider implements MusicProvider {
   readonly id = 'netease' as const;
   readonly capabilities = PROVIDER_DESCRIPTORS.netease.capabilities;
   private sessionRevision = 0;
+  private streamLimit?: { revision: number; until: number };
+
+  private streamError(err: unknown, revision: number, budget: StreamBudget): ProviderError {
+    budget.signal.throwIfAborted();
+    if (revision !== this.sessionRevision) throw new ProviderError('AUTH_REQUIRED', '账号已切换，请重试', 'netease');
+    const pe = toNeteaseProviderError(err);
+    if (pe.code === 'RATE_LIMITED') {
+      const response = err as { headers?: HeadersInit; response?: { headers?: HeadersInit } };
+      const headers = response?.headers ?? response?.response?.headers;
+      const until = retryDeadline(new Headers(headers).get('retry-after'));
+      this.streamLimit = { revision, until };
+      throw pe;
+    }
+    if (pe.code === 'AUTH_EXPIRED' || pe.code === 'AUTH_REQUIRED') throw pe;
+    return pe;
+  }
   private loginAttemptSeq = 0;
   private activeLoginAttemptId = 0;
   private activeQrSession: { key: string; attemptId: number } | null = null;
@@ -500,7 +517,7 @@ export class NeteaseProvider implements MusicProvider {
     return this.anonymousInitPromise;
   }
 
-  private async callApi(name: string, params: Record<string, unknown> = {}): Promise<Record<string, any>> {
+  private async callApi(name: string, params: Record<string, unknown> = {}, budget?: StreamBudget): Promise<Record<string, any>> {
     const fn = (ncmApi as unknown as Record<string, NcmFn | undefined>)[name];
     if (typeof fn !== 'function') {
       throw new ProviderError('UNKNOWN_ERROR', `网易云接口 ${name} 不可用`, 'netease');
@@ -524,7 +541,13 @@ export class NeteaseProvider implements MusicProvider {
           }
         }
       }
+      if (budget) {
+        if (revision !== this.sessionRevision) throw new ProviderError('AUTH_REQUIRED', '账号已切换，请重试', 'netease');
+        payload.timeout = Math.min(API_TIMEOUT_MS, budget.next());
+      }
       const res = await fn(payload);
+      budget?.signal.throwIfAborted();
+      if (budget && revision !== this.sessionRevision) throw new ProviderError('AUTH_REQUIRED', '账号已切换，请重试', 'netease');
       if (name === 'playlist_tracks' || name === 'playlist_delete' || name === 'like') {
         this.playlistDetailSeq++;
         this.playlistPageCache = undefined;
@@ -534,11 +557,13 @@ export class NeteaseProvider implements MusicProvider {
         rawBody.body && typeof rawBody.body === 'object' ? (rawBody.body as Record<string, any>) : null;
       const outerCode = parseStrictCode(rawBody.code);
       const innerCode = innerBody ? parseStrictCode(innerBody.code) : null;
-      if (outerCode === 301 || innerCode === 301) {
+      if (outerCode === 301 || innerCode === 301 || (budget && [outerCode, innerCode, res?.status].includes(401))) {
         throw new ProviderError('AUTH_EXPIRED', '网易云登录状态已失效，请重新扫码登录', 'netease');
       }
-      for (const code of [outerCode, innerCode, Number(res?.status)]) {
-        if (code !== null && riskCodes.has(code)) throw riskError(code);
+      const streamCode = budget ? parseStrictCode(rawBody.data?.[0]?.code) : null;
+      if (streamCode === 301 || streamCode === 401) throw new ProviderError('AUTH_EXPIRED', '网易云登录状态已失效，请重新扫码登录', 'netease');
+      for (const code of [outerCode, innerCode, Number(res?.status), streamCode]) {
+        if (code !== null && riskCodes.has(code)) throw Object.assign(riskError(code), { headers: res?.headers });
       }
       const rawMsg = innerBody?.message ?? innerBody?.msg ?? rawBody.message ?? rawBody.msg;
       if (
@@ -550,6 +575,7 @@ export class NeteaseProvider implements MusicProvider {
       }
       return rawBody;
     } catch (err) {
+      budget?.signal.throwIfAborted();
       // 上游 song_url.js 在 res.body.data 缺失时执行 result.sort() 会抛出 TypeError，视为无可用音源
       if (name === 'song_url' && err instanceof TypeError) {
         return { data: [] };
@@ -566,6 +592,7 @@ export class NeteaseProvider implements MusicProvider {
         this.authExpired = true;
         this.cachedUid = null;
       }
+      if (budget) throw this.streamError(err, revision, budget);
       throw pe;
     }
   }
@@ -1454,29 +1481,39 @@ export class NeteaseProvider implements MusicProvider {
     };
   }
 
-  async resolveRawStream(trackId: string, quality: AudioQuality = 'exhigh'): Promise<RawStreamResult> {
+  async resolveRawStream(trackId: string, quality: AudioQuality = 'exhigh', signal?: AbortSignal): Promise<RawStreamResult> {
+    const budget = new StreamBudget('netease', signal);
+    budget.signal.throwIfAborted();
+    if (this.streamLimit?.revision === this.sessionRevision && this.streamLimit.until > Date.now()) {
+      throw new ProviderError('RATE_LIMITED', '网易云取流受限，请稍后再试', 'netease');
+    }
     const cloudId = this.cloudIdMap.get(trackId);
     if (cloudId && cloudId !== trackId) {
       try {
-        return await this.resolveSingleStream(cloudId, quality);
+        return await this.resolveSingleStream(cloudId, quality, budget);
       } catch (err) {
         const pe = toNeteaseProviderError(err);
         if (pe.code === 'AUTH_EXPIRED' || pe.code === 'AUTH_REQUIRED' || pe.code === 'RATE_LIMITED') throw pe;
       }
     }
-    return this.resolveSingleStream(trackId, quality);
+    return this.resolveSingleStream(trackId, quality, budget);
   }
 
-  private async resolveSingleStream(trackId: string, quality: AudioQuality): Promise<RawStreamResult> {
+  private async resolveSingleStream(trackId: string, quality: AudioQuality, budget: StreamBudget): Promise<RawStreamResult> {
+    budget.signal.throwIfAborted();
+    const revision = this.sessionRevision;
     let lastError: ProviderError | null = null;
 
     const cookie = this.cookie();
-    if ((this.options.enablePcEapi ?? !!this.options.fetchImpl) && hasNeteaseMusicU(cookie)) {
+    if (this.options.enablePcEapi && hasNeteaseMusicU(cookie)) {
       try {
+        budget.next();
         const body = await postNeteaseEapi('/api/song/enhance/player/url/v1', {
           ids: JSON.stringify([trackId]), level: quality, encodeType: 'flac',
           ...(quality === 'sky' ? { immerseType: 'c51' } : {})
-        }, cookie, { fetchImpl: this.options.fetchImpl, deviceId: this.deviceId });
+        }, cookie, { fetchImpl: this.options.fetchImpl, deviceId: this.deviceId, signal: budget.signal });
+        budget.signal.throwIfAborted();
+        if (revision !== this.sessionRevision) throw new ProviderError('AUTH_REQUIRED', '账号已切换，请重试', 'netease');
         const item = body.data?.[0];
         for (const code of [body.code, item?.code]) {
           if (riskCodes.has(Number(code)) || [301, 401].includes(Number(code))) throw toNeteaseProviderError({ code });
@@ -1486,8 +1523,7 @@ export class NeteaseProvider implements MusicProvider {
           if (resolved) return resolved;
         }
       } catch (err) {
-        const pe = toNeteaseProviderError(err);
-        if (pe.code === 'AUTH_EXPIRED' || pe.code === 'RATE_LIMITED') throw pe;
+        this.streamError(err, revision, budget);
       }
     }
 
@@ -1496,13 +1532,14 @@ export class NeteaseProvider implements MusicProvider {
       try {
         const params: Record<string, unknown> = { id: trackId, level, crypto: 'weapi' };
         if (level === 'sky') params.immerseType = 'c51';
-        const body = await this.callApi('song_url_v1', params);
+        const body = await this.callApi('song_url_v1', params, budget);
         const item = Array.isArray(body.data) ? body.data[0] : null;
         const resolved = this.mapRawStreamItem(item);
         if (resolved) return resolved;
       } catch (err) {
+        budget.signal.throwIfAborted();
         const pe = toNeteaseProviderError(err);
-        if (pe.code === 'AUTH_EXPIRED' || pe.code === 'RATE_LIMITED') throw pe;
+        if (pe.code === 'AUTH_EXPIRED' || pe.code === 'AUTH_REQUIRED' || pe.code === 'RATE_LIMITED') throw pe;
         lastError = pe;
       }
     }
@@ -1510,13 +1547,14 @@ export class NeteaseProvider implements MusicProvider {
     // 兜底回退经典 song_url（/api/song/enhance/player/url）
     for (const br of getNeteaseFallbackBitrates(quality)) {
       try {
-        const body = await this.callApi('song_url', { id: trackId, br });
+        const body = await this.callApi('song_url', { id: trackId, br }, budget);
         const item = Array.isArray(body.data) ? body.data[0] : null;
         const resolved = this.mapRawStreamItem(item);
         if (resolved) return resolved;
       } catch (err) {
+        budget.signal.throwIfAborted();
         const pe = toNeteaseProviderError(err);
-        if (pe.code === 'AUTH_EXPIRED' || pe.code === 'RATE_LIMITED') throw pe;
+        if (pe.code === 'AUTH_EXPIRED' || pe.code === 'AUTH_REQUIRED' || pe.code === 'RATE_LIMITED') throw pe;
         lastError = pe;
       }
     }

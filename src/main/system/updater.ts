@@ -42,6 +42,7 @@ export interface AutoUpdaterLike {
 
 export interface AppUpdaterOptions {
   isPackaged?: boolean;
+  onlineUpdates?: boolean;
   currentVersion?: string;
   hasUpdateConfig?: () => boolean;
   loadAutoUpdater?: () => Promise<AutoUpdaterLike>;
@@ -99,6 +100,7 @@ function toDownloadProgress(info: AutoUpdaterProgressLike): UpdateDownloadProgre
 
 export class AppUpdater {
   private readonly isPackaged: boolean;
+  private readonly onlineUpdates: boolean;
   private readonly currentVersion: string;
   private readonly hasUpdateConfig: () => boolean;
   private readonly loadAutoUpdater: () => Promise<AutoUpdaterLike>;
@@ -110,16 +112,21 @@ export class AppUpdater {
 
   constructor(options?: AppUpdaterOptions) {
     this.isPackaged = options?.isPackaged ?? Boolean(app.isPackaged);
-    this.currentVersion =
-      options?.currentVersion ?? (typeof app.getVersion === 'function' ? app.getVersion() : '0.1.0');
+    this.onlineUpdates = options?.onlineUpdates === true;
+    this.currentVersion = options?.currentVersion ?? app.getVersion();
     this.hasUpdateConfig = options?.hasUpdateConfig ?? defaultHasUpdateConfig;
     this.loadAutoUpdater = options?.loadAutoUpdater ?? defaultLoadAutoUpdater;
     this.onProgress = options?.onProgress;
     this.logger = options?.logger;
   }
 
-  private isSupported(): boolean {
-    return this.isPackaged && this.hasUpdateConfig();
+  private unsupportedReason(): string | undefined {
+    if (!this.isPackaged) return '当前为开发模式或未配置在线更新源';
+    if (process.env.PORTABLE_EXECUTABLE_FILE !== undefined || process.env.PORTABLE_EXECUTABLE_DIR !== undefined) {
+      return '便携版请完全退出后手动替换便携包。';
+    }
+    if (!/^\d+\.\d+\.\d+$/.test(this.currentVersion)) return '预发布版请手动安装正式版。';
+    if (!this.onlineUpdates || !this.hasUpdateConfig()) return '请备份数据，完全退出后手动安装新版。';
   }
 
   private async getConfiguredAutoUpdater(): Promise<AutoUpdaterLike> {
@@ -136,11 +143,12 @@ export class AppUpdater {
   }
 
   async checkForUpdates(): Promise<UpdateCheckResult> {
-    if (!this.isSupported()) {
+    const reason = this.unsupportedReason();
+    if (reason) {
       const unsupported: UpdateCheckResult = {
         status: 'unsupported',
         currentVersion: this.currentVersion,
-        message: '当前为开发模式或未配置在线更新源'
+        message: reason
       };
       this.lastCheckResult = unsupported;
       return unsupported;
@@ -198,7 +206,7 @@ export class AppUpdater {
   }
 
   downloadAndInstall(): Promise<boolean> {
-    if (!this.isSupported()) {
+    if (this.unsupportedReason()) {
       return Promise.resolve(false);
     }
     if (this.installPromise) {

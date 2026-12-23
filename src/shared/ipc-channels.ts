@@ -224,7 +224,7 @@ export interface QianliAPI {
     provider: ProviderId,
     trackId: string,
     quality?: AudioQuality,
-    options?: { bypassCache?: boolean }
+    options?: { bypassCache?: boolean; preload?: boolean }
   ): Promise<AppResult<StreamResolution>>;
   getTrackLyrics(provider: ProviderId, trackId: string): Promise<AppResult<LyricLine[]>>;
 

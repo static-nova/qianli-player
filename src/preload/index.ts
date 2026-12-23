@@ -167,7 +167,7 @@ const api: QianliAPI = {
     provider: ProviderId,
     trackId: string,
     quality?: AudioQuality,
-    options?: { bypassCache?: boolean }
+    options?: { bypassCache?: boolean; preload?: boolean }
   ) =>
     options !== undefined
       ? ipcRenderer.invoke(IPC_CHANNELS.TRACK_GET_STREAM, provider, trackId, quality, options)

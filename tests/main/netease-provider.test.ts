@@ -78,7 +78,7 @@ describe('NeteaseProvider', () => {
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     ncmMocks.register_anonimous.mockResolvedValue({ status: 200, body: { cookie: '' } });
   });
 
@@ -300,17 +300,23 @@ describe('NeteaseProvider', () => {
       expect(ncmMocks.song_url_v1).toHaveBeenCalledTimes(1);
       expect(ncmMocks.song_url).not.toHaveBeenCalled();
 
-      // axios 封装的 429 与 -462 同样识别为 RATE_LIMITED
+      await expect(provider.resolveRawStream('2')).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+      expect(ncmMocks.song_url_v1).toHaveBeenCalledOnce();
+      // 各种上游响应使用独立会话，避免被上一场景的冷却拦截。
       ncmMocks.song_url_v1.mockRejectedValueOnce({
         status: 502,
         body: { code: 502, msg: 'Request failed with status code 429' }
       });
-      await expect(provider.resolveRawStream('347230')).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+      await expect(new NeteaseProvider(createCredentialStore()).resolveRawStream('347230')).rejects.toMatchObject({ code: 'RATE_LIMITED' });
 
       ncmMocks.song_url_v1.mockResolvedValueOnce({ status: 200, body: { code: -462, message: '需要安全验证' } });
-      await expect(provider.resolveRawStream('347230')).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+      await expect(new NeteaseProvider(createCredentialStore()).resolveRawStream('347230')).rejects.toMatchObject({ code: 'RATE_LIMITED' });
 
-      // song_url 缺失 data 抛出 TypeError 时不应掩盖 UNAVAILABLE_TRACK
+      expect(ncmMocks.song_url_v1).toHaveBeenCalledTimes(3);
+    });
+
+    it('经典接口缺失 data 时返回 UNAVAILABLE_TRACK', async () => {
+      const provider = new NeteaseProvider(createCredentialStore());
       ncmMocks.song_url_v1.mockResolvedValue({ status: 200, body: { data: [{ url: null }] } });
       ncmMocks.song_url.mockRejectedValue(new TypeError("Cannot read properties of undefined (reading 'sort')"));
       await expect(provider.resolveRawStream('347230', 'standard')).rejects.toMatchObject({
@@ -1743,12 +1749,64 @@ describe('网易云 PC 取链和离线会话', () => {
     );
   });
 
+  it('取流遇到 429 后切歌仍遵守服务端冷却时间', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '3' } }))
+        .mockResolvedValueOnce(Response.json({ data: [{ url: 'https://m7.music.126.net/a.mp3' }] }));
+      const provider = new NeteaseProvider(createCredentialStore(), { fetchImpl, enablePcEapi: true });
+      await expect(provider.resolveRawStream('1')).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+      vi.advanceTimersByTime(2999);
+      await expect(provider.resolveRawStream('2')).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      vi.advanceTimersByTime(1);
+      await expect(provider.resolveRawStream('2')).resolves.toHaveProperty('url');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('SDK 返回限流时读取响应头，到期前禁止取流', async () => {
+    vi.useFakeTimers();
+    try {
+      const provider = new NeteaseProvider(createCredentialStore());
+      ncmMocks.song_url_v1.mockResolvedValueOnce({ status: 429, headers: { 'retry-after': '2' } })
+        .mockResolvedValueOnce({ status: 200, body: { data: [{ url: 'https://m7.music.126.net/a.mp3' }] } });
+      await expect(provider.resolveRawStream('1')).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+      vi.advanceTimersByTime(1999);
+      await expect(provider.resolveRawStream('2')).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+      expect(ncmMocks.song_url_v1).toHaveBeenCalledOnce();
+      vi.advanceTimersByTime(1);
+      await expect(provider.resolveRawStream('2')).resolves.toHaveProperty('url');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('取流超时后不再尝试其他音质或经典接口', async () => {
+    vi.useFakeTimers();
+    try {
+      const provider = new NeteaseProvider(createCredentialStore());
+      ncmMocks.song_url_v1.mockImplementationOnce(async () => {
+        vi.advanceTimersByTime(30001);
+        return { body: { data: [] } };
+      });
+      await expect(provider.resolveRawStream('1', 'lossless')).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+      expect(ncmMocks.song_url_v1).toHaveBeenCalledOnce();
+      expect(ncmMocks.song_url).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('仅注入传输函数不启用 PC 取流', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const provider = new NeteaseProvider(createCredentialStore(), { fetchImpl });
+    ncmMocks.song_url_v1.mockResolvedValueOnce({ body: { data: [{ url: 'https://m7.music.126.net/a.mp3' }] } });
+    await provider.resolveRawStream('1');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it('优先 PC，异常或缺链接时依次使用 weapi 和经典接口', async () => {
     const url = 'https://m7.music.126.net/test.flac';
     const body = { code: 200, data: [{ url }] };
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(body))
       .mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce(Response.json({ data: [] }));
-    const provider = new NeteaseProvider(createCredentialStore(), { fetchImpl });
+    const provider = new NeteaseProvider(createCredentialStore(), { fetchImpl, enablePcEapi: true });
     expect((await provider.resolveRawStream('1', 'sky')).url).toBe(url);
     expect(fetchImpl.mock.calls[0][0]).toBe('https://interfacepc.music.163.com/eapi/song/enhance/player/url/v1');
     expect(new Headers(fetchImpl.mock.calls[0][1]?.headers).get('cookie')).toContain('os=pc');
@@ -1763,7 +1821,7 @@ describe('网易云 PC 取链和离线会话', () => {
 
   it.each([8821, 462, -462])('扫码和 PC 风控 %i 不重试、不透传响应文案', async code => {
     const body = { code, message: 'sensitive' };
-    const provider = new NeteaseProvider(createCredentialStore(), { fetchImpl: async () => Response.json(body) });
+    const provider = new NeteaseProvider(createCredentialStore(), { enablePcEapi: true, fetchImpl: async () => Response.json(body) });
     ncmMocks.login_qr_check.mockResolvedValueOnce({ body });
     await expect(provider.pollQrLogin('k')).rejects.toMatchObject({ code: 'RATE_LIMITED', message: '触发安全验证，建议改用 Cookie 登录' });
     await expect(provider.resolveRawStream('1')).rejects.toMatchObject({ code: 'RATE_LIMITED' });

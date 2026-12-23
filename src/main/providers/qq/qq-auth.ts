@@ -253,32 +253,21 @@ export class QQAuth {
     return this.refreshing;
   }
 
-  // Bind every operation and its single retry to the original account. Network failures
-  // leave the vault intact, including when the failing request was the refresh itself.
+  // 仅在操作前主动续期。明确失效时清理原会话，网络故障保留凭据。
   protected async withSession<T>(operation: (auth?: Payload) => Promise<T>): Promise<T> {
     const revision = this.sessionRevision;
     let auth = this.store.getCredentialPayload('qq');
     const canRefresh = Boolean(auth?.refreshToken || auth?.extra?.refresh_key);
-    let retrying = false;
     const soon = canRefresh && auth?.expiresAt && auth.expiresAt < Date.now() + 60000;
     try {
       if (auth && soon) auth = await this.refresh(auth, revision);
       this.checkRevision(revision);
-      let value: T;
-      try {
-        value = await operation(auth);
-      } catch (err) {
-        if (!expired(err) || !auth) throw err;
-        const renewed = canRefresh && !soon ? await this.refresh(auth, revision) : auth;
-        retrying = true;
-        this.checkRevision(revision);
-        value = await operation(renewed);
-      }
+      const value = await operation(auth);
       this.checkRevision(revision);
       return value;
     } catch (err) {
       this.checkRevision(revision);
-      if (retrying && expired(err) && auth) this.clear(true);
+      if (expired(err) && auth && this.store.getCredentialPayload('qq')?.cookie === auth.cookie) this.clear(true);
       throw err;
     }
   }
