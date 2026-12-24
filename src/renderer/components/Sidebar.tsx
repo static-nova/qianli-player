@@ -111,6 +111,9 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
   const settingsOpen = useUiStore((s) => s.settingsOpen);
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
   const openAuthModal = useUiStore((s) => s.openAuthModal);
+  const isDark = useUiStore((s) => s.theme === 'dark');
+  const ambientColors = useUiStore((s) => s.ambientColors);
+  const ambientGlow = useUiStore((s) => s.settings.ambientGlow);
 
   const activeMeta = getProviderDescriptor(activeProvider);
   const activeStatus = statuses[activeProvider];
@@ -469,109 +472,150 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
         <PlaylistGroup key={activeProvider} provider={activeProvider} />
       </div>
 
-      {/* 左下角悬浮琉璃账号与设置底栏（与右侧 FloatingDock 共享 14px 底边距、62px 高度与深浅磨砂材质） */}
+      {/* 左下角悬浮琉璃账号与设置底栏（与右侧 FloatingDock 共享 14px 底边距、62px 高度、玻璃底板与封面氛围微光） */}
       <div className={sidebarCollapsed ? 'shrink-0 px-2.5 pb-3.5 pt-2' : 'shrink-0 px-3 pb-3.5 pt-2'}>
         <div
           data-sidebar-footer="true"
           data-provider={activeProvider}
           data-connected={connectionState === 'online' ? 'true' : 'false'}
           data-collapsed={sidebarCollapsed ? 'true' : 'false'}
-          className={`qianli-sidebar-footer-card am-glass-vibrancy flex items-center ${
-            sidebarCollapsed
-              ? 'flex-col gap-1.5 rounded-[15px] px-1 py-1.5'
-              : 'h-[62px] gap-1 rounded-[18px] p-1.5'
+          className={`qianli-sidebar-footer-card relative ${
+            sidebarCollapsed ? 'rounded-[15px]' : 'rounded-[18px]'
           }`}
         >
-          <button
-            type="button"
-            onClick={() => openAuthModal(activeProvider)}
-            title={accountTooltip}
-            aria-label={activeUser ? `${accountTitle}，管理${activeMeta.name}账号` : `登录${activeMeta.name}`}
-            className={`qianli-sidebar-account-btn qianli-press qianli-ripple flex items-center min-w-0 cursor-pointer ${
-              sidebarCollapsed
-                ? 'w-[37px] h-[37px] justify-center rounded-[11px]'
-                : 'flex-1 h-full gap-2 rounded-[12px] pl-[5px] pr-1.5 text-left'
-            }`}
-          >
-            <div className="relative shrink-0">
+          {/* 与右侧 FloatingDock 完全一致的独立磨砂底板 */}
+          <div
+            data-sidebar-footer-plate="true"
+            className="am-glass-vibrancy pointer-events-none absolute inset-0 rounded-[inherit]"
+            style={{
+              background: 'var(--dock-surface-grad)',
+              border: '1px solid var(--dock-border)',
+              boxShadow: 'var(--shadow-dock), inset 0 1px 0 var(--dock-specular)'
+            }}
+            aria-hidden="true"
+          />
+          {/* 与右侧 FloatingDock 同步的封面氛围微光底衬（按侧栏宽度等比收敛） */}
+          {ambientGlow && (
+            <div
+              data-sidebar-footer-glow="true"
+              className="pointer-events-none absolute inset-0 rounded-[inherit] overflow-hidden"
+              aria-hidden="true"
+            >
               <div
-                className={`qianli-sidebar-avatar relative rounded-full overflow-hidden flex items-center justify-center ${
-                  sidebarCollapsed ? 'w-8 h-8' : 'w-9 h-9'
-                }`}
-              >
-                {showAvatar && activeUser?.avatarUrl ? (
-                  <img
-                    src={activeUser.avatarUrl}
-                    alt={activeUser.nickname ?? '用户头像'}
-                    onError={() => setBrokenAvatarUrl(activeUser.avatarUrl ?? null)}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div
-                    className="w-full h-full flex items-center justify-center"
-                    style={{
-                      background: activeUser ? activeMeta.badgeBg : 'var(--surface-2)'
-                    }}
-                  >
-                    <ProviderBrandIcon
-                      provider={activeProvider}
-                      size={sidebarCollapsed ? 17 : 19}
-                      className={activeUser ? 'opacity-100' : 'opacity-85'}
-                    />
-                  </div>
-                )}
-              </div>
-              <span
-                aria-hidden="true"
-                data-status={connectionState}
-                className="qianli-sidebar-status-dot w-2 h-2 rounded-full absolute bottom-0 right-0"
+                className="absolute -left-8 -bottom-12 w-[150px] h-[110px] rounded-full blur-[40px] transition-colors duration-1000"
+                style={{
+                  background: ambientColors[0],
+                  opacity: isDark ? 0.14 : 0.09
+                }}
+              />
+              <div
+                className="absolute right-2 -top-12 w-[130px] h-[100px] rounded-full blur-[40px] transition-colors duration-1000"
+                style={{
+                  background: ambientColors[1],
+                  opacity: isDark ? 0.11 : 0.08
+                }}
               />
             </div>
+          )}
 
-            {!sidebarCollapsed && (
-              <div className="am-sidebar-label-enter min-w-0 flex-1">
-                <div
-                  className="text-[13px] font-semibold tracking-[-0.012em] leading-[1.25] truncate"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  {accountTitle}
-                </div>
-                <div
-                  className="mt-[3px] text-[10.5px] font-medium leading-[1.2] flex items-center gap-1 min-w-0"
-                  style={{ color: subtitleColor }}
-                >
-                  {activeHealthy && (
-                    <ProviderBrandIcon
-                      provider={activeProvider}
-                      size={11}
-                      className={activeStatus.offline ? 'opacity-70 grayscale-[35%]' : 'opacity-95'}
-                    />
-                  )}
-                  <span className="truncate">{accountSubtitle}</span>
-                </div>
-              </div>
-            )}
-          </button>
-
-          <span
-            aria-hidden="true"
-            className={sidebarCollapsed ? 'w-5 h-px shrink-0' : 'w-px h-5 shrink-0'}
-            style={{ background: 'var(--divider)' }}
-          />
-
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            title="设置"
-            aria-label="打开设置"
-            aria-pressed={settingsOpen}
-            data-active={settingsOpen ? 'true' : 'false'}
-            className={`qianli-sidebar-settings-btn qianli-press-icon qianli-ripple shrink-0 rounded-[10px] flex items-center justify-center cursor-pointer ${
-              sidebarCollapsed ? 'w-[37px] h-[34px]' : 'w-8 h-8'
+          <div
+            className={`relative z-10 flex items-center ${
+              sidebarCollapsed
+                ? 'flex-col gap-1.5 px-1 py-1.5'
+                : 'h-[62px] gap-1 p-1.5'
             }`}
           >
-            <Settings className="qianli-sidebar-settings-icon w-[16px] h-[16px]" strokeWidth={1.85} />
-          </button>
+            <button
+              type="button"
+              onClick={() => openAuthModal(activeProvider)}
+              title={accountTooltip}
+              aria-label={activeUser ? `${accountTitle}，管理${activeMeta.name}账号` : `登录${activeMeta.name}`}
+              className={`qianli-sidebar-account-btn qianli-press qianli-ripple flex items-center min-w-0 cursor-pointer ${
+                sidebarCollapsed
+                  ? 'w-[37px] h-[37px] justify-center rounded-[11px]'
+                  : 'flex-1 h-full gap-2 rounded-[12px] pl-1.5 pr-1.5 text-left'
+              }`}
+            >
+              <div className="relative shrink-0">
+                <div
+                  className={`qianli-sidebar-avatar relative rounded-full overflow-hidden flex items-center justify-center ${
+                    sidebarCollapsed ? 'w-8 h-8' : 'w-9 h-9'
+                  }`}
+                >
+                  {showAvatar && activeUser?.avatarUrl ? (
+                    <img
+                      src={activeUser.avatarUrl}
+                      alt={activeUser.nickname ?? '用户头像'}
+                      onError={() => setBrokenAvatarUrl(activeUser.avatarUrl ?? null)}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div
+                      className="w-full h-full flex items-center justify-center"
+                      style={{
+                        background: activeUser ? activeMeta.badgeBg : 'var(--surface-2)'
+                      }}
+                    >
+                      <ProviderBrandIcon
+                        provider={activeProvider}
+                        size={sidebarCollapsed ? 17 : 19}
+                        className={activeUser ? 'opacity-100' : 'opacity-85'}
+                      />
+                    </div>
+                  )}
+                </div>
+                <span
+                  aria-hidden="true"
+                  data-status={connectionState}
+                  className="qianli-sidebar-status-dot w-2 h-2 rounded-full absolute bottom-0 right-0"
+                />
+              </div>
+
+              {!sidebarCollapsed && (
+                <div className="am-sidebar-label-enter min-w-0 flex-1">
+                  <div
+                    className="text-[13px] font-semibold tracking-[-0.012em] leading-[1.25] truncate"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    {accountTitle}
+                  </div>
+                  <div
+                    className="mt-[3px] text-[10.5px] font-medium leading-[1.2] flex items-center gap-1 min-w-0"
+                    style={{ color: subtitleColor }}
+                  >
+                    {activeHealthy && (
+                      <ProviderBrandIcon
+                        provider={activeProvider}
+                        size={11}
+                        className={activeStatus.offline ? 'opacity-70 grayscale-[35%]' : 'opacity-95'}
+                      />
+                    )}
+                    <span className="truncate">{accountSubtitle}</span>
+                  </div>
+                </div>
+              )}
+            </button>
+
+            <span
+              aria-hidden="true"
+              className={sidebarCollapsed ? 'w-5 h-px shrink-0' : 'w-px h-5 shrink-0'}
+              style={{ background: 'var(--divider)' }}
+            />
+
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              title="设置"
+              aria-label="打开设置"
+              aria-pressed={settingsOpen}
+              data-active={settingsOpen ? 'true' : 'false'}
+              className={`qianli-sidebar-settings-btn qianli-press-icon qianli-ripple shrink-0 rounded-[10px] flex items-center justify-center cursor-pointer ${
+                sidebarCollapsed ? 'w-[37px] h-[34px]' : 'w-8 h-8'
+              }`}
+            >
+              <Settings className="qianli-sidebar-settings-icon w-[16px] h-[16px]" strokeWidth={1.85} />
+            </button>
+          </div>
         </div>
       </div>
 

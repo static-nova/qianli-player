@@ -1071,14 +1071,6 @@ main > .qianli-view-enter > .overflow-y-auto.thin-scroll {
 
 .qianli-sidebar-footer-card {
   position: relative;
-  overflow: hidden;
-  background: var(--dock-surface-grad);
-  border: 1px solid var(--dock-border);
-  box-shadow: var(--shadow-dock), inset 0 1px 0 var(--dock-specular);
-  transition:
-    border-color 180ms ease,
-    box-shadow 220ms ease,
-    background 220ms ease;
 }
 
 .qianli-sidebar-account-btn {

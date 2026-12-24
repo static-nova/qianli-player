@@ -532,6 +532,18 @@ it('Sidebar 左下角底栏支持已连接态、头像降级、折叠态与弹�
   expect(footer).not.toBeNull();
   expect(footer?.dataset.connected).toBe('true');
   expect(footer?.dataset.provider).toBe('netease');
+  const plate = footer?.querySelector<HTMLElement>('[data-sidebar-footer-plate="true"]');
+  expect(plate?.getAttribute('style')).toContain('var(--dock-surface-grad)');
+  expect(plate?.getAttribute('style')).toContain('var(--dock-border)');
+  expect(footer?.querySelector('[data-sidebar-footer-glow="true"]')).not.toBeNull();
+  const prevSettings = useUiStore.getState().settings;
+  await act(async () => {
+    useUiStore.setState({ settings: { ...prevSettings, ambientGlow: false } });
+  });
+  expect(footer?.querySelector('[data-sidebar-footer-glow="true"]')).toBeNull();
+  await act(async () => {
+    useUiStore.setState({ settings: prevSettings });
+  });
   expect(container.querySelector('[data-status="online"]')).not.toBeNull();
   expect(container.textContent).toContain('bu_luu');
   expect(container.textContent).toContain('网易云 · 已连接');
