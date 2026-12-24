@@ -613,3 +613,108 @@ it('冷启动空状态及跨平台未同步时 HomeView / ToplistView / FmView �
     window.qianliAPI = prevApi;
   }
 });
+
+it('HomeView 在网易云与 QQ 音乐之间呈现差异化结构与语义标记', async () => {
+  const { HomeView } = await import('@renderer/components/HomeView');
+  const makeTracks = (provider: 'netease' | 'qq') =>
+    Array.from({ length: 8 }, (_, idx) => ({
+      uid: `${provider}:t-${idx}`,
+      id: `${idx + 1}`,
+      provider,
+      title: `${provider}曲目${idx + 1}`,
+      artists: [`歌手${idx + 1}`],
+      album: `专辑${idx + 1}`,
+      coverUrl: `https://example.com/${provider}-${idx}.jpg`,
+      durationMs: 210_000 + idx * 5_000,
+      playable: true
+    }));
+  const makePlaylists = (provider: 'netease' | 'qq') =>
+    Array.from({ length: 5 }, (_, idx) => ({
+      uid: `${provider}:p-${idx}`,
+      id: `${100 + idx}`,
+      provider,
+      name: `${provider}歌单${idx + 1}`,
+      description: '歌单简介',
+      copywriter: `编辑推荐语${idx + 1}`,
+      coverUrl: `https://example.com/${provider}-p-${idx}.jpg`,
+      trackCount: 20 + idx,
+      playCount: 150_000
+    }));
+  const makeToplists = (provider: 'netease' | 'qq') => [
+    {
+      playlist: makePlaylists(provider)[0],
+      updateFrequency: '每日更新',
+      previewTracks: [{ first: `${provider}热歌1`, second: '歌手A' }]
+    }
+  ];
+  const prevApi = window.qianliAPI;
+  vi.stubGlobal('qianliAPI', {
+    getHomeDiscover: vi.fn(async (provider: 'netease' | 'qq' = 'netease') => ({
+      ok: true as const,
+      data: {
+        dailyTracks: makeTracks(provider),
+        dailyIsPersonalized: true,
+        recommendPlaylists: makePlaylists(provider),
+        curatedPlaylists: makePlaylists(provider),
+        updatedAt: Date.now()
+      }
+    })),
+    getToplists: vi.fn(async (provider: 'netease' | 'qq' = 'netease') => ({
+      ok: true as const,
+      data: makeToplists(provider)
+    }))
+  });
+  try {
+    useLibraryStore.setState({
+      ...useLibraryStore.getInitialState(),
+      homeDiscoverByProvider: {
+        netease: {
+          dailyTracks: makeTracks('netease'),
+          dailyIsPersonalized: true,
+          recommendPlaylists: makePlaylists('netease'),
+          curatedPlaylists: makePlaylists('netease'),
+          updatedAt: Date.now()
+        },
+        qq: {
+          dailyTracks: makeTracks('qq'),
+          dailyIsPersonalized: true,
+          recommendPlaylists: makePlaylists('qq'),
+          curatedPlaylists: makePlaylists('qq'),
+          updatedAt: Date.now()
+        }
+      },
+      toplistsByProvider: {
+        netease: makeToplists('netease'),
+        qq: makeToplists('qq')
+      }
+    });
+    useAuthStore.setState(useAuthStore.getInitialState());
+
+    await act(async () => {
+      useUiStore.setState({ activeProvider: 'netease' });
+      root.render(createElement(HomeView));
+    });
+    expect(container.querySelector('[data-home-provider="netease"]')).not.toBeNull();
+    expect(container.querySelector('[data-home-vinyl="true"]')).not.toBeNull();
+    expect(container.querySelector('[data-home-fm-tuner="true"]')).not.toBeNull();
+    expect(container.querySelector('[data-home-magazine-lead="true"]')).not.toBeNull();
+    expect(container.querySelector('[data-home-liner-tracks="true"]')).not.toBeNull();
+    expect(container.querySelector('[data-home-sonar="true"]')).toBeNull();
+
+    await act(async () => {
+      useUiStore.setState({ activeProvider: 'qq' });
+      root.render(createElement(HomeView));
+    });
+    expect(container.querySelector('[data-home-provider="qq"]')).not.toBeNull();
+    expect(container.querySelector('[data-home-sonar="true"]')).not.toBeNull();
+    expect(container.querySelector('[data-home-trio-gallery="true"]')).not.toBeNull();
+    expect(container.querySelector('[data-home-quick-genres="true"]')).not.toBeNull();
+    expect(container.querySelector('[data-home-peak-charts="true"]')).not.toBeNull();
+    expect(container.querySelector('[data-home-vinyl="true"]')).toBeNull();
+    expect(container.textContent).toContain('QQ 音乐');
+    expect(container.textContent).toContain('私人雷达');
+    expect(container.textContent).toContain('每日推荐');
+  } finally {
+    window.qianliAPI = prevApi;
+  }
+});
