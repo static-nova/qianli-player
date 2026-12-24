@@ -93,7 +93,7 @@ body,
   --ease-exit: cubic-bezier(0.32, 0, 0.67, 0);
   /* 默认亚克力：左右共享原生磨砂底层。 */
   --win-bg: rgba(18, 20, 26, 0.50);
-  --sidebar-bg: rgba(255, 255, 255, 0.038);
+  --sidebar-bg: linear-gradient(180deg, rgba(10, 13, 20, 0.34) 0%, rgba(12, 16, 24, 0.44) 100%);
   --surface-1: rgba(255, 255, 255, 0.052);
   --surface-2: rgba(255, 255, 255, 0.092);
   --surface-hover: rgba(255, 255, 255, 0.075);
@@ -167,7 +167,7 @@ body,
 
 [data-theme="light"] {
   --win-bg: rgba(248, 250, 253, 0.56);
-  --sidebar-bg: rgba(255, 255, 255, 0.26);
+  --sidebar-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.50) 0%, rgba(246, 249, 253, 0.42) 100%);
   --surface-1: rgba(0, 0, 0, 0.038);
   --surface-2: rgba(0, 0, 0, 0.068);
   --surface-hover: rgba(0, 0, 0, 0.048);
@@ -1030,7 +1030,43 @@ main > .qianli-view-enter > .overflow-y-auto.thin-scroll {
 }
 
 .sidebar-shell {
+  --text-primary: rgba(255, 255, 255, 0.96);
+  --text-secondary: rgba(238, 242, 250, 0.78);
+  --text-muted: rgba(226, 232, 244, 0.64);
+  --surface-1: rgba(255, 255, 255, 0.075);
+  --surface-2: rgba(255, 255, 255, 0.115);
+  --border-subtle: rgba(255, 255, 255, 0.125);
+  --divider: rgba(255, 255, 255, 0.115);
+  --nav-hover-bg: rgba(255, 255, 255, 0.088);
+  --nav-active-bg: rgba(255, 255, 255, 0.15);
+  --pill-active-bg: rgba(255, 255, 255, 0.22);
+  --badge-netease-text: #ff6b7d;
+  --badge-qq-text: #62e8b5;
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.045);
   transition: width 280ms var(--ease-apple-sheet), background-color 240ms ease;
+}
+
+[data-theme="light"] .sidebar-shell {
+  --text-primary: rgba(20, 22, 28, 0.96);
+  --text-secondary: rgba(48, 52, 62, 0.80);
+  --text-muted: rgba(52, 56, 68, 0.64);
+  --surface-1: rgba(15, 23, 42, 0.055);
+  --surface-2: rgba(15, 23, 42, 0.085);
+  --border-subtle: rgba(15, 23, 42, 0.105);
+  --divider: rgba(15, 23, 42, 0.095);
+  --nav-hover-bg: rgba(15, 23, 42, 0.062);
+  --nav-active-bg: rgba(15, 23, 42, 0.105);
+  --badge-netease-text: #d60017;
+  --badge-qq-text: #00734c;
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.55);
+}
+
+:root:is([data-material="aurora"], [data-material="sunset"], [data-material="satin"]) .sidebar-shell {
+  --sidebar-bg: linear-gradient(180deg, rgba(8, 11, 18, 0.22) 0%, rgba(8, 11, 18, 0.30) 100%);
+}
+
+:root[data-theme="light"]:is([data-material="aurora"], [data-material="sunset"], [data-material="satin"]) .sidebar-shell {
+  --sidebar-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.38) 0%, rgba(255, 255, 255, 0.28) 100%);
 }
 
 .qianli-sidebar-footer-card {

@@ -792,10 +792,10 @@ function PlaylistGroup({ provider }: { provider: OnlineProviderId }) {
       {(!folded || sidebarCollapsed) && (
         <ViewTransition default="none" enter="glaze-disclosure-in" exit="glaze-disclosure-out">
       {!sidebarCollapsed && canSort && !editing && (
-        <div className="ml-3 mr-[7px] mb-1.5 px-3 h-7 rounded-[9px] flex items-center gap-2 bg-[var(--surface-1)] text-[var(--text-muted)]">
+        <div className="ml-3 mr-[7px] mb-1.5 px-3 h-7 rounded-[9px] flex items-center gap-2 bg-[var(--surface-1)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
           <Search size={13} />
           <input type="search" aria-label="搜索我的歌单" placeholder="搜索我的歌单" value={query}
-            onChange={e => setQuery(e.target.value)} className="min-w-0 flex-1 bg-transparent outline-none text-[12px] text-[var(--text-primary)]" />
+            onChange={e => setQuery(e.target.value)} className="min-w-0 flex-1 bg-transparent outline-none text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]" />
         </div>
       )}
       {editing && groupTarget && (
