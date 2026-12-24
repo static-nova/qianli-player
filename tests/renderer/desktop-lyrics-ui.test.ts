@@ -695,6 +695,8 @@ it('HomeView 在网易云与 QQ 音乐之间呈现差异化结构与语义标记
       root.render(createElement(HomeView));
     });
     expect(container.querySelector('[data-home-provider="netease"]')).not.toBeNull();
+    expect(container.querySelector('.qianli-home-cal-stamp')).toBeNull();
+    expect(container.textContent).toContain('现在就听');
     expect(container.querySelector('[data-home-vinyl="true"]')).not.toBeNull();
     expect(container.querySelector('[data-home-fm-tuner="true"]')).not.toBeNull();
     expect(container.querySelector('[data-home-magazine-lead="true"]')).not.toBeNull();
@@ -706,6 +708,7 @@ it('HomeView 在网易云与 QQ 音乐之间呈现差异化结构与语义标记
       root.render(createElement(HomeView));
     });
     expect(container.querySelector('[data-home-provider="qq"]')).not.toBeNull();
+    expect(container.textContent).toContain('浏览与热播');
     expect(container.querySelector('[data-home-sonar="true"]')).not.toBeNull();
     expect(container.querySelector('[data-home-trio-gallery="true"]')).not.toBeNull();
     expect(container.querySelector('[data-home-quick-genres="true"]')).not.toBeNull();

@@ -12,7 +12,6 @@ import {
   Play,
   Radio,
   RefreshCw,
-  Sparkles,
   Trophy
 } from 'lucide-react';
 import { PlayIcon, ShuffleIcon } from './PlaybackIcons';
@@ -24,12 +23,12 @@ import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 
 const NETEASE_MOOD_CARDS = [
-  { title: '民谣诗意', subtitle: '木吉他与旧故事', query: '华语民谣', amber: false },
-  { title: '独立摇滚', subtitle: '失真音墙', query: '独立摇滚', amber: true },
-  { title: '酒馆 R&B', subtitle: '微醺律动', query: 'R&B 灵魂', amber: false },
-  { title: '后摇纯音', subtitle: '辽阔器乐', query: '后摇 纯音乐', amber: true },
-  { title: '华语金曲', subtitle: '黄金年代', query: '华语经典', amber: false },
-  { title: 'ACG 幻想', subtitle: '动漫原声', query: '日语 ACG', amber: true }
+  { title: '民谣诗意', subtitle: '木吉他与故事', query: '华语民谣' },
+  { title: '独立摇滚', subtitle: '失真音墙', query: '独立摇滚' },
+  { title: '酒馆 R&B', subtitle: '微醺律动', query: 'R&B 灵魂' },
+  { title: '后摇纯音', subtitle: '辽阔器乐', query: '后摇 纯音乐' },
+  { title: '华语金曲', subtitle: '黄金年代', query: '华语经典' },
+  { title: 'ACG 幻想', subtitle: '动漫原声', query: '日语 ACG' }
 ] as const;
 
 const QQ_QUICK_GENRES = [
@@ -52,23 +51,9 @@ const WEEKDAY_LABELS = ['周日', '周一', '周二', '周三', '周四', '周�
 
 function getHomeHeading(timestamp: number) {
   const now = new Date(timestamp);
-  const hour = now.getHours();
-  const [neteaseHeadline, qqHeadline] =
-    hour < 6
-      ? ['深夜静下来，听一张耐听的老唱片', '深夜热播，捕捉此刻流行风向']
-      : hour < 11
-        ? ['晨间漫步，先放一张温柔开场唱片', '早间上线，开启今日潮流歌单']
-        : hour < 14
-          ? ['午间小憩，用舒缓旋律慢下来', '午间热歌，听见此刻流行风向']
-          : hour < 18
-            ? ['午后慢下来，挑一张耐听的好唱片', '午后热播，听见此刻流行风向']
-            : ['今夜慢下来，选一张陪你的好唱片', '今晚热播，听见此刻流行风向'];
   return {
-    month: String(now.getMonth() + 1),
     day: String(now.getDate()).padStart(2, '0'),
-    weekday: WEEKDAY_LABELS[now.getDay()],
-    neteaseHeadline,
-    qqHeadline
+    weekday: WEEKDAY_LABELS[now.getDay()]
   };
 }
 
@@ -173,7 +158,7 @@ function PlaylistShelf({
           {isNetease && <div className="qianli-home-vinyl-peek" aria-hidden="true" />}
           <div
             className={`am-artwork-ring relative z-10 aspect-square ${
-              isNetease ? 'rounded-[10px]' : 'rounded-[14px]'
+              isNetease ? 'rounded-[12px]' : 'rounded-[14px]'
             } overflow-hidden flex items-center justify-center`}
             style={{ background: 'var(--surface-2)' }}
           >
@@ -194,11 +179,14 @@ function PlaylistShelf({
             )}
 
             {badgeText && (
-              <span className="absolute top-2 right-2 px-1.5 py-[2px] rounded-full text-[10px] font-semibold text-white bg-black/50 backdrop-blur-md flex items-center gap-1 tabular-nums">
+              <span
+                className="absolute top-2 right-2 px-1.5 py-[2px] rounded-full text-[10px] font-semibold text-white backdrop-blur-md flex items-center gap-1 tabular-nums"
+                style={{ background: 'rgba(14, 16, 22, 0.56)' }}
+              >
                 {!isNetease && (
                   <span
-                    className="w-1.5 h-1.5 rounded-full shrink-0"
-                    style={{ background: 'var(--home-accent-hi)' }}
+                    className="w-[5px] h-[5px] rounded-full shrink-0"
+                    style={{ background: 'var(--home-jewel)' }}
                     aria-hidden="true"
                   />
                 )}
@@ -223,9 +211,7 @@ function PlaylistShelf({
         </div>
 
         <div
-          className={`text-[12.5px] xl:text-[13px] ${
-            isNetease ? 'font-semibold' : 'font-medium'
-          } leading-[1.35] tracking-[-0.006em] line-clamp-2`}
+          className="text-[12.5px] xl:text-[13px] font-semibold leading-[1.35] tracking-[-0.006em] line-clamp-2"
           style={{ color: 'var(--text-primary)' }}
         >
           {pl.name}
@@ -290,7 +276,7 @@ function PlaylistShelf({
           {Array.from({ length: columns }).map((_, idx) => (
             <div key={idx} className="space-y-2 glaze-skeleton">
               <div
-                className={`aspect-square ${variant === 'netease' ? 'rounded-[10px]' : 'rounded-[14px]'}`}
+                className={`aspect-square ${variant === 'netease' ? 'rounded-[12px]' : 'rounded-[14px]'}`}
                 style={{ background: 'var(--surface-1)' }}
               />
               <div className="h-3 w-4/5 rounded-md" style={{ background: 'var(--surface-1)' }} />
@@ -307,10 +293,7 @@ function PlaylistShelf({
             const slot = `home-${variant}-${title}-${safePage}-0`;
             const showImg = Boolean(lead.coverUrl) && !brokenCovers[lead.uid];
             const playText = formatPlayCount(lead.playCount);
-            const metaText = [
-              lead.trackCount > 0 ? `${lead.trackCount} 首` : '',
-              playText
-            ]
+            const metaText = [lead.trackCount > 0 ? `${lead.trackCount} 首` : '', playText]
               .filter(Boolean)
               .join(' · ');
 
@@ -322,12 +305,13 @@ function PlaylistShelf({
                   setMorphArtwork({ uid: lead.uid, slot });
                   onOpenPlaylist(lead);
                 }}
-                className={`col-span-2 qianli-card-lift group rounded-[14px] p-3 xl:p-3.5 flex items-center gap-3 xl:gap-3.5 cursor-pointer min-w-0 ${
+                className={`col-span-2 qianli-card-lift group rounded-[15px] p-3 xl:p-3.5 flex items-center gap-3 xl:gap-3.5 cursor-pointer min-w-0 ${
                   direction ? 'glaze-shelf-enter-' + direction : 'glaze-reveal'
                 }`}
                 style={{
-                  background: 'var(--home-card-bg)',
-                  border: '1px solid var(--home-accent-border)'
+                  background: 'var(--home-hero-bg)',
+                  border: '1px solid var(--home-hero-border)',
+                  boxShadow: 'var(--hero-shadow)'
                 }}
               >
                 <div
@@ -351,15 +335,9 @@ function PlaylistShelf({
 
                 <div className="min-w-0 flex-1 flex flex-col justify-between gap-1.5 self-stretch py-0.5">
                   <div className="min-w-0">
-                    <span
-                      className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold mb-1.5"
-                      style={{
-                        background: 'var(--home-accent-soft)',
-                        border: '1px solid var(--home-accent-border)',
-                        color: 'var(--home-accent-hi)'
-                      }}
-                    >
-                      云村编辑精选
+                    <span className="qianli-home-meta-pill mb-1.5">
+                      <span className="qianli-home-jewel-dot" aria-hidden="true" />
+                      <span>编辑精选</span>
                     </span>
                     <div
                       className="text-[13.5px] xl:text-[14.5px] font-bold leading-snug line-clamp-2"
@@ -389,7 +367,7 @@ function PlaylistShelf({
                       className="home-cta-brand qianli-ripple h-7 px-3 rounded-full text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
                     >
                       <Play className="w-3 h-3 fill-current" />
-                      <span>收听</span>
+                      <span>播放</span>
                     </button>
                   </div>
                 </div>
@@ -528,7 +506,7 @@ export function HomeView() {
     void playTrack(list[0], list);
   };
 
-  const renderPauseEq = (title: string, color: string) => (
+  const renderPauseEq = (title: string) => (
     <span
       role="button"
       tabIndex={0}
@@ -546,7 +524,7 @@ export function HomeView() {
       title="暂停"
       aria-label={`暂停 ${title}`}
       className="w-5 h-5 rounded-[5px] flex items-center justify-center shrink-0 cursor-pointer"
-      style={{ color }}
+      style={{ color: 'var(--home-jewel)' }}
     >
       <span className="flex items-end gap-[2px] h-3" aria-hidden="true">
         <span className="w-[2px] h-3 rounded-full bg-current eq-bar-1" />
@@ -614,33 +592,31 @@ export function HomeView() {
           className="qianli-home w-full max-w-[var(--stage-max-width)] mx-auto px-[var(--stage-gutter)] pt-1"
           data-home-provider="qq"
         >
-          {/* QQ 音乐报头：潮流导览台 + 顶栏快捷流派胶囊 */}
+          {/* QQ 音乐报头：Apple Music「浏览与热播」+ 中性分段流派条 */}
           <div
-            className="flex flex-wrap items-center justify-between gap-3 pb-3.5 mb-5 xl:mb-6"
-            style={{ borderBottom: '1px solid var(--home-accent-border)' }}
+            className="flex flex-wrap items-end justify-between gap-3 pb-3.5 mb-5 xl:mb-6"
+            style={{ borderBottom: '1px solid var(--divider)' }}
           >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <ProviderBrandIcon provider="qq" size={26} />
-              <div className="min-w-0">
-                <div
-                  className="text-[11px] font-bold tracking-[0.04em] truncate"
-                  style={{ color: 'var(--home-accent-hi)' }}
-                >
-                  QQ 音乐馆 · 潮流风向
-                </div>
-                <h1
-                  className="am-display-title text-[22px] xl:text-[26px] font-bold leading-tight truncate"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  {dateParts.qqHeadline}
-                </h1>
+            <div className="min-w-0">
+              <div
+                className="flex items-center gap-1.5 text-[11.5px] font-semibold mb-0.5 min-w-0"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <ProviderBrandIcon provider="qq" size={16} />
+                <span className="truncate">QQ 音乐馆 · 潮流发现</span>
               </div>
+              <h1
+                className="am-display-title text-[25px] xl:text-[28px] font-bold leading-tight tracking-[-0.03em] truncate"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                浏览与热播
+              </h1>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
               <div
                 data-home-quick-genres="true"
-                className="hidden lg:inline-flex items-center gap-1.5"
+                className="qianli-home-seg-strip hidden lg:inline-flex"
                 role="group"
                 aria-label="快捷流派"
               >
@@ -649,12 +625,7 @@ export function HomeView() {
                     key={genre.label}
                     type="button"
                     onClick={() => handleOpenMood(genre.query)}
-                    className="qianli-press qianli-ripple h-7 px-2.5 rounded-full text-[11.5px] font-medium cursor-pointer acrylic-hover whitespace-nowrap"
-                    style={{
-                      background: 'var(--surface-1)',
-                      border: '1px solid var(--home-accent-border)',
-                      color: 'var(--text-secondary)'
-                    }}
+                    className="qianli-home-seg-pill qianli-press qianli-ripple"
                   >
                     {genre.label}
                   </button>
@@ -664,7 +635,7 @@ export function HomeView() {
             </div>
           </div>
 
-          {/* QQ 首屏：三核声波 Bento（私人雷达 + 每日推荐阶梯三联 + 巅峰榜实时） */}
+          {/* QQ 首屏：三核中性烟熏玻璃声波 Bento */}
           <div className="qianli-home-qq-hero mb-6 xl:mb-8">
             {fm && (
               <section
@@ -676,26 +647,21 @@ export function HomeView() {
                   boxShadow: 'var(--hero-shadow)'
                 }}
               >
-                <div
-                  className="pointer-events-none absolute -left-8 -top-8 w-40 h-40 rounded-full blur-[54px] opacity-40"
-                  style={{ background: 'var(--home-glow-a)' }}
-                  aria-hidden="true"
-                />
                 <div className="relative z-10 flex items-center gap-3 min-w-0">
-                  <div className="relative w-[84px] h-[84px] xl:w-[94px] xl:h-[94px] shrink-0 flex items-center justify-center">
+                  <div className="relative w-[84px] h-[84px] xl:w-[92px] xl:h-[92px] shrink-0 flex items-center justify-center">
                     <span className="qianli-home-sonar-wave" aria-hidden="true" />
                     <span className="qianli-home-sonar-wave qianli-home-sonar-wave-2" aria-hidden="true" />
                     <svg viewBox="0 0 96 96" className="absolute inset-0 w-full h-full pointer-events-none" aria-hidden="true">
-                      <circle cx="48" cy="48" r="44" fill="none" stroke="var(--home-accent)" strokeOpacity="0.24" strokeDasharray="4 4" />
-                      <circle cx="48" cy="48" r="32" fill="none" stroke="var(--home-accent)" strokeOpacity="0.40" />
-                      <circle cx="71" cy="25" r="3.5" fill="var(--home-accent-hi)" />
+                      <circle cx="48" cy="48" r="44" fill="none" stroke="currentColor" strokeOpacity="0.16" strokeDasharray="3 4" />
+                      <circle cx="48" cy="48" r="32" fill="none" stroke="currentColor" strokeOpacity="0.24" />
+                      <circle cx="71" cy="25" r="3.2" fill="var(--home-jewel)" />
                     </svg>
                     <div
                       className="relative z-10 w-[44px] h-[44px] xl:w-[48px] xl:h-[48px] rounded-full overflow-hidden flex items-center justify-center"
                       style={{
-                        border: '2px solid var(--home-accent)',
+                        border: '1.5px solid rgba(255, 255, 255, 0.30)',
                         background: 'var(--surface-2)',
-                        boxShadow: '0 0 18px var(--home-glow-a)'
+                        boxShadow: '0 6px 18px rgba(0, 0, 0, 0.28)'
                       }}
                     >
                       {radarCoverTrack?.coverUrl && !brokenCovers[`radar-${radarCoverTrack.uid}`] ? (
@@ -706,18 +672,18 @@ export function HomeView() {
                           className="w-full h-full object-cover"
                         />
                       ) : (
-                        <Radio className="w-5 h-5" style={{ color: 'var(--home-accent-hi)' }} />
+                        <Radio className="w-5 h-5" style={{ color: 'var(--text-secondary)' }} />
                       )}
                     </div>
                   </div>
 
                   <div className="min-w-0 flex-1">
                     <div
-                      className="inline-flex items-center gap-1 text-[10.5px] font-semibold mb-0.5"
-                      style={{ color: 'var(--home-accent-hi)' }}
+                      className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold mb-0.5"
+                      style={{ color: 'var(--text-muted)' }}
                     >
-                      <Radio className="w-3 h-3" />
-                      <span>声波探测</span>
+                      <span className="qianli-home-jewel-dot" aria-hidden="true" />
+                      <span>声波电台</span>
                     </div>
                     <h2
                       className="text-[18px] xl:text-[20px] font-bold tracking-tight leading-snug"
@@ -729,7 +695,7 @@ export function HomeView() {
                       className="text-[11px] xl:text-[11.5px] mt-0.5 leading-relaxed line-clamp-2"
                       style={{ color: 'var(--text-secondary)' }}
                     >
-                      匿名也可畅听，顺着好歌锁定同频惊喜
+                      匿名畅听，发现同频惊喜
                     </p>
                   </div>
                 </div>
@@ -739,14 +705,14 @@ export function HomeView() {
                   onClick={() => setActiveView('fm', undefined, undefined, { navType: 'nav-forward' })}
                   className="relative z-10 qianli-press qianli-ripple w-full h-8 px-3 rounded-[10px] flex items-center justify-between text-[12px] font-semibold acrylic-hover cursor-pointer"
                   style={{
-                    background: 'var(--home-accent-soft)',
-                    border: '1px solid var(--home-accent-border)',
+                    background: 'var(--surface-2)',
+                    border: '1px solid var(--border-subtle)',
                     color: 'var(--text-primary)'
                   }}
                 >
                   <span className="inline-flex items-center gap-1.5">
                     <Play className="w-3 h-3 fill-current" />
-                    <span>开启雷达漫游</span>
+                    <span>开启雷达</span>
                   </span>
                   <ChevronRight className="w-3.5 h-3.5 opacity-75" />
                 </button>
@@ -763,25 +729,13 @@ export function HomeView() {
                   boxShadow: 'var(--hero-shadow)'
                 }}
               >
-                <div
-                  className="pointer-events-none absolute -right-8 -top-8 w-44 h-44 rounded-full blur-[58px] opacity-35"
-                  style={{ background: 'var(--home-glow-b)' }}
-                  aria-hidden="true"
-                />
                 <div className="relative z-10 flex items-start justify-between gap-2.5 min-w-0">
                   <div className="min-w-0 flex-1">
-                    <span
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold mb-1.5"
-                      style={{
-                        background: 'var(--home-accent-soft)',
-                        border: '1px solid var(--home-accent-border)',
-                        color: 'var(--home-accent-hi)'
-                      }}
-                    >
-                      <Sparkles className="w-2.5 h-2.5" />
+                    <span className="qianli-home-meta-pill mb-1.5">
+                      <span className="qianli-home-jewel-dot" aria-hidden="true" />
                       <span>
                         {homeDiscover?.dailyIsPersonalized
-                          ? `QQ · 今日 ${dailyTracks.length} 首专属`
+                          ? `今日 ${dailyTracks.length} 首`
                           : 'QQ · 今日精选'}
                       </span>
                     </span>
@@ -805,7 +759,7 @@ export function HomeView() {
                     </p>
                   </div>
 
-                  {/* 横向阶梯三封面画廊 */}
+                  {/* Apple Music 阶梯三联直立封面画廊 */}
                   <button
                     type="button"
                     onClick={handlePlayDailyAll}
@@ -818,17 +772,14 @@ export function HomeView() {
                         return (
                           <div
                             key={t.uid}
-                            className={`rounded-[11px] overflow-hidden flex items-center justify-center shadow-lg ${
+                            className={`am-artwork-ring rounded-[11px] overflow-hidden flex items-center justify-center ${
                               idx > 0 ? '-ml-3.5' : ''
                             } ${
                               isMid
                                 ? 'w-[54px] h-[54px] xl:w-[64px] xl:h-[64px] mb-1 z-20'
-                                : 'w-[48px] h-[48px] xl:w-[56px] xl:h-[56px] opacity-90 z-10'
+                                : 'w-[48px] h-[48px] xl:w-[56px] xl:h-[56px] opacity-92 z-10'
                             }`}
-                            style={{
-                              background: 'var(--surface-2)',
-                              border: `2px solid ${isMid ? 'var(--home-accent-hi)' : 'rgba(255,255,255,0.22)'}`
-                            }}
+                            style={{ background: 'var(--surface-2)' }}
                           >
                             {t.coverUrl && !brokenCovers[`trio-${t.uid}`] ? (
                               <img
@@ -845,10 +796,10 @@ export function HomeView() {
                       })
                     ) : (
                       <div
-                        className="w-[56px] h-[56px] rounded-[12px] flex items-center justify-center"
-                        style={{ background: 'var(--surface-2)', border: '1px solid var(--home-accent-border)' }}
+                        className="am-artwork-ring w-[56px] h-[56px] rounded-[12px] flex items-center justify-center"
+                        style={{ background: 'var(--surface-2)' }}
                       >
-                        <Disc3 className="w-6 h-6 opacity-40" style={{ color: 'var(--home-accent-hi)' }} />
+                        <Disc3 className="w-6 h-6 opacity-40" style={{ color: 'var(--text-secondary)' }} />
                       </div>
                     )}
                   </button>
@@ -862,7 +813,7 @@ export function HomeView() {
                     aria-label="播放每日推荐"
                     title="播放每日推荐"
                     data-ripple="accent"
-                    className="home-cta-brand qianli-ripple h-8 px-4 rounded-full text-[12px] font-bold inline-flex items-center gap-1.5 disabled:opacity-45 cursor-pointer"
+                    className="home-cta-brand qianli-ripple h-8 px-4 rounded-full text-[12px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-45 cursor-pointer"
                   >
                     <PlayIcon size={15} />
                     <span>{dailyTracks.length > 0 ? `播放 ${dailyTracks.length} 首` : '播放'}</span>
@@ -883,7 +834,7 @@ export function HomeView() {
               </section>
             )}
 
-            {/* 右核：巅峰榜 · 实时风向直达卡 */}
+            {/* 右核：实时巅峰榜 */}
             <section
               className="qianli-home-qq-chart-card relative rounded-[18px] p-4 xl:p-5 overflow-hidden backdrop-blur-xl flex flex-col justify-between gap-2.5"
               style={{
@@ -894,17 +845,11 @@ export function HomeView() {
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-[13px] font-bold" style={{ color: 'var(--text-primary)' }}>
-                  <Trophy className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--home-gold)' }} />
+                  <Trophy className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
                   <span>巅峰榜 · 实时</span>
                 </div>
                 {leadChart && (
-                  <span
-                    className="px-2 py-0.5 rounded-full text-[10px] font-semibold truncate max-w-[110px]"
-                    style={{
-                      background: 'var(--home-accent-soft)',
-                      color: 'var(--home-accent-hi)'
-                    }}
-                  >
+                  <span className="qianli-home-meta-pill truncate max-w-[110px]">
                     {leadChart.playlist.name}
                   </span>
                 )}
@@ -918,8 +863,8 @@ export function HomeView() {
                   {leadChart.previewTracks.slice(0, 3).map((pt, idx) => (
                     <div key={`${leadChart.playlist.uid}-hero-${idx}`} className="flex items-center gap-2 text-[11.5px] min-w-0">
                       <span
-                        className="w-3.5 font-extrabold tabular-nums shrink-0"
-                        style={{ color: idx === 0 ? 'var(--home-gold)' : 'var(--home-accent-hi)' }}
+                        className="w-3.5 font-bold tabular-nums shrink-0"
+                        style={{ color: idx === 0 ? 'var(--home-jewel)' : 'var(--text-muted)' }}
                       >
                         {idx + 1}
                       </span>
@@ -946,17 +891,17 @@ export function HomeView() {
                 className="qianli-press qianli-ripple w-full h-8 px-3 rounded-[10px] flex items-center justify-between text-[12px] font-semibold acrylic-hover cursor-pointer"
                 style={{
                   background: 'var(--surface-2)',
-                  border: '1px solid var(--divider)',
+                  border: '1px solid var(--border-subtle)',
                   color: 'var(--text-primary)'
                 }}
               >
-                <span>查看全部巅峰榜</span>
+                <span>全部榜单</span>
                 <ChevronRight className="w-3.5 h-3.5 opacity-75" />
               </button>
             </section>
           </div>
 
-          {/* QQ 分区一：潮流单曲速递（前置 3×3 声波矩阵） */}
+          {/* QQ 分区一：最新热歌速递（前置 3×3 中性磨砂卡） */}
           {daily && featuredDailyTracks.length > 0 && (
             <section className="mb-6 xl:mb-8">
               <div className="flex items-center justify-between mb-3 xl:mb-3.5">
@@ -965,7 +910,7 @@ export function HomeView() {
                     className="am-display-title text-[17px] xl:text-[18px] font-bold truncate"
                     style={{ color: 'var(--text-primary)' }}
                   >
-                    潮流单曲速递
+                    最新热歌速递
                   </h2>
                   <span className="text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
                     即点即播 · 精选新歌
@@ -994,12 +939,12 @@ export function HomeView() {
                       onClick={() => void playTrack(track, sourceTracks)}
                       className="qianli-press-row qianli-ripple group flex items-center gap-3 p-2 rounded-[13px] text-left cursor-pointer min-w-0"
                       style={{
-                        background: isCurrent ? 'var(--home-accent-soft)' : 'var(--home-card-bg)',
-                        border: `1px solid ${isCurrent ? 'var(--home-accent)' : 'var(--divider)'}`
+                        background: isCurrent ? 'var(--surface-2)' : 'var(--surface-1)',
+                        border: `1px solid ${isCurrent ? 'var(--border-subtle)' : 'var(--divider)'}`
                       }}
                     >
                       <div
-                        className="relative w-11 h-11 rounded-[10px] overflow-hidden shrink-0 flex items-center justify-center"
+                        className="am-artwork-ring relative w-11 h-11 rounded-[10px] overflow-hidden shrink-0 flex items-center justify-center"
                         style={{ background: 'var(--surface-2)' }}
                       >
                         {showCover ? (
@@ -1016,9 +961,9 @@ export function HomeView() {
                         {isCurrent && isPlaying && (
                           <div
                             className="absolute inset-0 flex items-center justify-center"
-                            style={{ background: 'rgba(5, 36, 25, 0.54)' }}
+                            style={{ background: 'rgba(14, 16, 22, 0.56)' }}
                           >
-                            {renderPauseEq(track.title, 'var(--home-accent-hi)')}
+                            {renderPauseEq(track.title)}
                           </div>
                         )}
                       </div>
@@ -1026,7 +971,7 @@ export function HomeView() {
                       <div className="min-w-0 flex-1">
                         <div
                           className="text-[13px] font-semibold truncate"
-                          style={{ color: isCurrent ? 'var(--home-accent-hi)' : 'var(--text-primary)' }}
+                          style={{ color: 'var(--text-primary)' }}
                         >
                           {track.title}
                         </div>
@@ -1041,7 +986,7 @@ export function HomeView() {
             </section>
           )}
 
-          {/* QQ 分区二：巅峰榜专区（提至歌单前，2×2 大字号几何水印横卡） */}
+          {/* QQ 分区二：巅峰榜专区（提至歌单前，2×2 低调水印中性横卡） */}
           {featuredCharts.length > 0 && (
             <section className="mb-6 xl:mb-8" data-home-peak-charts="true">
               <div className="flex items-center justify-between mb-3 xl:mb-3.5">
@@ -1079,10 +1024,11 @@ export function HomeView() {
                         setMorphArtwork({ uid: pl.uid, slot });
                         void selectPlaylist(pl);
                       }}
-                      className="qianli-card-lift group relative overflow-hidden p-3 rounded-[15px] flex items-center gap-3.5 cursor-pointer acrylic-hover min-w-0"
+                      className="qianli-card-lift group relative overflow-hidden p-3.5 rounded-[15px] flex items-center gap-3.5 cursor-pointer acrylic-hover min-w-0"
                       style={{
-                        background: 'var(--home-card-bg)',
-                        border: '1px solid var(--home-accent-border)'
+                        background: 'var(--home-hero-bg)',
+                        border: '1px solid var(--home-hero-border)',
+                        boxShadow: 'var(--hero-shadow)'
                       }}
                     >
                       <span className="qianli-home-chart-watermark" aria-hidden="true">
@@ -1122,17 +1068,11 @@ export function HomeView() {
 
                       <div className="relative z-10 min-w-0 flex-1 space-y-1">
                         <div className="flex items-center justify-between gap-2">
-                          <h3 className="text-[14px] font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                          <h3 className="text-[14.5px] font-bold truncate" style={{ color: 'var(--text-primary)' }}>
                             {pl.name}
                           </h3>
                           {item.updateFrequency && (
-                            <span
-                              className="text-[10px] px-1.5 py-0.5 rounded shrink-0"
-                              style={{
-                                background: 'var(--home-accent-soft)',
-                                color: 'var(--home-accent-hi)'
-                              }}
-                            >
+                            <span className="qianli-home-meta-pill py-0.5 px-2 shrink-0">
                               {item.updateFrequency}
                             </span>
                           )}
@@ -1145,8 +1085,8 @@ export function HomeView() {
                               style={{ color: 'var(--text-secondary)' }}
                             >
                               <span
-                                className="text-[10.5px] font-extrabold tabular-nums w-3 shrink-0"
-                                style={{ color: idx === 0 ? 'var(--home-gold)' : 'var(--home-accent-hi)' }}
+                                className="text-[10.5px] font-bold tabular-nums w-3 shrink-0"
+                                style={{ color: idx === 0 ? 'var(--home-jewel)' : 'var(--text-muted)' }}
                               >
                                 {idx + 1}
                               </span>
@@ -1169,10 +1109,10 @@ export function HomeView() {
             </section>
           )}
 
-          {/* QQ 分区三：整齐圆角歌单广场 */}
+          {/* QQ 分区三：整齐高清封面歌单广场 */}
           <PlaylistShelf
-            title="今日为你推荐"
-            subtitle={statuses.qq.loggedIn ? '为你定制 · 高清圆角货架' : '热门口味 · 高清圆角货架'}
+            title="歌单广场"
+            subtitle={statuses.qq.loggedIn ? '为你定制 · 整齐封面货架' : '热门口味 · 整齐封面货架'}
             items={homeDiscover?.recommendPlaylists ?? []}
             collapsed={sidebarCollapsed}
             variant="qq"
@@ -1185,7 +1125,7 @@ export function HomeView() {
 
           <PlaylistShelf
             title="精选好歌单"
-            subtitle="QQ 音乐歌单广场"
+            subtitle="QQ 音乐广场精选"
             items={homeDiscover?.curatedPlaylists ?? []}
             collapsed={sidebarCollapsed}
             variant="qq"
@@ -1196,7 +1136,7 @@ export function HomeView() {
             onPlayPlaylist={(pl) => void playPlaylistDirect(pl)}
           />
 
-          {/* QQ 分区四：轻透薄荷场景电台胶囊 */}
+          {/* QQ 分区四：统一中性烟熏玻璃场景电台卡 */}
           <section className="mb-6 xl:mb-8">
             <div className="flex items-baseline gap-2.5 mb-3 xl:mb-3.5">
               <h2
@@ -1216,12 +1156,23 @@ export function HomeView() {
                   key={card.title}
                   type="button"
                   onClick={() => handleOpenMood(card.query)}
-                  className="qianli-home-scene-pill qianli-ripple p-3 text-left cursor-pointer"
+                  className="qianli-home-cat-tile qianli-ripple p-3 text-left cursor-pointer"
                 >
-                  <div className="text-[13px] font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                  <svg
+                    viewBox="0 0 64 44"
+                    className="w-11 h-8 absolute right-0.5 top-1.5 opacity-14 pointer-events-none"
+                    aria-hidden="true"
+                  >
+                    <rect x="8" y="20" width="5" height="18" rx="2" fill="currentColor" />
+                    <rect x="18" y="10" width="5" height="28" rx="2" fill="currentColor" />
+                    <rect x="28" y="16" width="5" height="22" rx="2" fill="currentColor" />
+                    <rect x="38" y="6" width="5" height="32" rx="2" fill="currentColor" />
+                    <rect x="48" y="18" width="5" height="20" rx="2" fill="currentColor" />
+                  </svg>
+                  <div className="text-[13px] font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
                     {card.title}
                   </div>
-                  <div className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--home-accent-hi)' }}>
+                  <div className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
                     {card.subtitle}
                   </div>
                 </button>
@@ -1235,7 +1186,7 @@ export function HomeView() {
     );
   }
 
-  /* 网易云音乐主页：绯红黑胶唱片室 · 独立音乐杂志风 */
+  /* 网易云音乐主页：Apple Music「现在就听 · 私享黑胶画廊」 */
   const neteaseLinerTracks = featuredDailyTracks.slice(0, 8);
   const neteaseCharts = featuredCharts.slice(0, 3);
   const nickname = statuses.netease.loggedIn ? statuses.netease.nickname : '';
@@ -1246,40 +1197,34 @@ export function HomeView() {
         className="qianli-home w-full max-w-[var(--stage-max-width)] mx-auto px-[var(--stage-gutter)] pt-1"
         data-home-provider="netease"
       >
-        {/* 网易云日历刊头报头 */}
+        {/* 网易云简洁报头：无日期胶囊，仅保留换一批按钮 */}
         <div
           className="flex items-end justify-between gap-4 pb-3.5 mb-5 xl:mb-6"
-          style={{ borderBottom: '1px solid var(--home-accent-border)' }}
+          style={{ borderBottom: '1px solid var(--divider)' }}
         >
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="qianli-home-cal-stamp" aria-hidden="true">
-              <div className="qianli-home-cal-top">{dateParts.month}月</div>
-              <div className="qianli-home-cal-day">{dateParts.day}</div>
+          <div className="min-w-0">
+            <div
+              className="flex items-center gap-1.5 text-[11.5px] font-semibold mb-0.5 min-w-0"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <ProviderBrandIcon provider="netease" size={15} />
+              <span className="truncate">
+                云村私享 · {dateParts.weekday}
+                {nickname ? ` · ${nickname}` : ''}
+              </span>
             </div>
-            <div className="min-w-0">
-              <div
-                className="flex items-center gap-1.5 text-[11.5px] font-semibold mb-0.5 min-w-0"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                <ProviderBrandIcon provider="netease" size={15} />
-                <span className="truncate">
-                  云村日刊 · {dateParts.weekday}
-                  {nickname ? ` · ${nickname} 的私人唱片室` : ''}
-                </span>
-              </div>
-              <h1
-                className="am-display-title text-[22px] xl:text-[26px] font-bold leading-tight truncate"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                {dateParts.neteaseHeadline}
-              </h1>
-            </div>
+            <h1
+              className="am-display-title text-[25px] xl:text-[28px] font-bold leading-tight tracking-[-0.03em] truncate"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              现在就听
+            </h1>
           </div>
 
           {refreshBtn}
         </div>
 
-        {/* 网易云首屏双栏：黑胶唱盘日推主舞台 + 调频私人 FM */}
+        {/* 网易云首屏双栏：中性烟熏玻璃黑胶主卡 + 极简调频私人 FM */}
         <div
           className={`grid grid-cols-1 gap-4 mb-6 xl:mb-8 ${
             daily && fm ? 'lg:grid-cols-[minmax(0,1.62fr)_252px] xl:grid-cols-[minmax(0,1.65fr)_276px]' : ''
@@ -1295,18 +1240,12 @@ export function HomeView() {
               }}
             >
               <div
-                className="pointer-events-none absolute -right-12 -top-14 w-64 h-64 rounded-full blur-[78px] opacity-30"
-                style={{ background: 'var(--home-glow-a)' }}
-                aria-hidden="true"
-              />
-              <div
-                className="pointer-events-none absolute left-[18%] -bottom-16 w-48 h-48 rounded-full blur-[68px] opacity-25"
-                style={{ background: 'var(--home-glow-b)' }}
+                className="pointer-events-none absolute -right-12 -top-12 w-56 h-56 rounded-full blur-[64px]"
+                style={{ background: 'var(--home-ambient-whisper)' }}
                 aria-hidden="true"
               />
 
               <div className="relative z-10 flex items-center justify-between gap-4 xl:gap-5">
-                {/* 探出旋转黑胶唱盘的日历专辑封套 */}
                 <div className="flex items-center gap-4 min-w-0">
                   <button
                     type="button"
@@ -1321,7 +1260,7 @@ export function HomeView() {
                       aria-hidden="true"
                     />
                     <div
-                      className="am-artwork-hero relative z-10 w-[96px] h-[96px] xl:w-[104px] xl:h-[104px] rounded-[11px] overflow-hidden flex items-center justify-center"
+                      className="am-artwork-hero relative z-10 w-[96px] h-[96px] xl:w-[104px] xl:h-[104px] rounded-[12px] overflow-hidden flex items-center justify-center"
                       style={{ background: 'var(--surface-2)' }}
                     >
                       {heroFrontTrack?.coverUrl && !brokenCovers[`hero-f-${heroFrontTrack.uid}`] ? (
@@ -1335,8 +1274,8 @@ export function HomeView() {
                         <Disc3 className="w-8 h-8 opacity-45" style={{ color: 'var(--text-secondary)' }} />
                       )}
                       <span
-                        className="absolute left-1.5 bottom-1.5 px-1.5 py-[1px] rounded text-[10.5px] font-extrabold text-white tabular-nums bg-black/62 backdrop-blur-md"
-                        style={{ border: '1px solid rgba(255,255,255,0.20)' }}
+                        className="absolute left-1.5 bottom-1.5 px-1.5 py-[1px] rounded text-[10.5px] font-bold text-white tabular-nums backdrop-blur-md"
+                        style={{ background: 'rgba(16, 18, 24, 0.66)', border: '1px solid rgba(255,255,255,0.20)' }}
                       >
                         {dateParts.day}
                       </span>
@@ -1345,14 +1284,14 @@ export function HomeView() {
 
                   <div className="w-[172px] xl:w-[192px] shrink-0">
                     <div
-                      className="inline-flex items-center gap-1 text-[10.5px] xl:text-[11px] font-semibold mb-0.5"
-                      style={{ color: 'var(--home-accent-hi)' }}
+                      className="inline-flex items-center gap-1.5 text-[10.5px] xl:text-[11px] font-semibold mb-0.5"
+                      style={{ color: 'var(--text-muted)' }}
                     >
-                      <Sparkles className="w-3 h-3" />
+                      <span className="qianli-home-jewel-dot" aria-hidden="true" />
                       <span>
                         {homeDiscover?.dailyIsPersonalized
-                          ? `网易云 · 今日 ${dailyTracks.length} 首专属`
-                          : '网易云 · 今日精选新歌'}
+                          ? `今日 ${dailyTracks.length} 首 · 个性化选辑`
+                          : '网易云 · 今日精选'}
                       </span>
                     </div>
                     <button
@@ -1381,7 +1320,7 @@ export function HomeView() {
                         aria-label="播放每日推荐"
                         title="播放每日推荐"
                         data-ripple="accent"
-                        className="home-cta-brand qianli-ripple h-8 px-4 rounded-full text-[12px] font-bold inline-flex items-center gap-1.5 disabled:opacity-45 cursor-pointer"
+                        className="home-cta-brand qianli-ripple h-8 px-4 rounded-full text-[12px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-45 cursor-pointer"
                       >
                         <PlayIcon size={15} />
                         <span>播放</span>
@@ -1402,7 +1341,6 @@ export function HomeView() {
                   </div>
                 </div>
 
-                {/* 右侧 3 首缩略封面快捷试听（无伪序号） */}
                 <div
                   className="flex-1 min-w-0 hidden min-[1100px]:flex flex-col gap-1 pl-3"
                   style={{ borderLeft: '1px solid var(--divider)' }}
@@ -1427,10 +1365,10 @@ export function HomeView() {
                           data-current={isCurrent ? 'true' : 'false'}
                           onClick={() => void playTrack(track, sourceTracks)}
                           className="qianli-press-row qianli-ripple group flex items-center gap-2.5 px-2 py-1 rounded-[10px] text-left cursor-pointer min-w-0"
-                          style={{ background: isCurrent ? 'var(--home-accent-soft)' : 'transparent' }}
+                          style={{ background: isCurrent ? 'var(--surface-2)' : 'transparent' }}
                         >
                           <div
-                            className="w-7 h-7 rounded-[6px] overflow-hidden shrink-0 flex items-center justify-center"
+                            className="am-artwork-ring w-7 h-7 rounded-[6px] overflow-hidden shrink-0 flex items-center justify-center"
                             style={{ background: 'var(--surface-2)' }}
                           >
                             {track.coverUrl && !brokenCovers[`hmini-${track.uid}`] ? (
@@ -1446,8 +1384,8 @@ export function HomeView() {
                           </div>
                           <div className="min-w-0 flex-1">
                             <div
-                              className="text-[12.5px] font-semibold truncate"
-                              style={{ color: isCurrent ? 'var(--home-accent-hi)' : 'var(--text-primary)' }}
+                              className={`text-[12.5px] truncate ${isCurrent ? 'font-bold' : 'font-medium'}`}
+                              style={{ color: 'var(--text-primary)' }}
                             >
                               {track.title}
                             </div>
@@ -1455,7 +1393,7 @@ export function HomeView() {
                               {track.artists.join(' / ') || '未知歌手'}
                             </div>
                           </div>
-                          {isCurrent && isPlaying && renderPauseEq(track.title, 'var(--home-accent-hi)')}
+                          {isCurrent && isPlaying && renderPauseEq(track.title)}
                         </button>
                       );
                     })
@@ -1469,7 +1407,7 @@ export function HomeView() {
             </section>
           )}
 
-          {/* 右辅卡：模拟调频私人 FM */}
+          {/* 右辅卡：极简个人电台私人 FM */}
           {fm && (
             <section
               data-home-fm-tuner="true"
@@ -1480,18 +1418,13 @@ export function HomeView() {
                 boxShadow: 'var(--hero-shadow)'
               }}
             >
-              <div
-                className="pointer-events-none absolute -right-10 -bottom-10 w-40 h-40 rounded-full blur-[58px] opacity-30"
-                style={{ background: 'var(--home-glow-a)' }}
-                aria-hidden="true"
-              />
               <div className="relative z-10">
                 <div
                   className="inline-flex items-center gap-1.5 text-[11px] font-semibold mb-0.5"
-                  style={{ color: 'var(--home-accent-hi)' }}
+                  style={{ color: 'var(--text-muted)' }}
                 >
                   <Radio className="w-3.5 h-3.5" />
-                  <span>网易云 · 口味电台</span>
+                  <span>个人电台 · 持续漫游</span>
                 </div>
                 <h2
                   className="text-[19px] xl:text-[21px] font-bold tracking-tight leading-snug"
@@ -1501,7 +1434,7 @@ export function HomeView() {
                 </h2>
                 <div className="my-2">
                   <svg viewBox="0 0 240 34" className="w-full h-[34px]" aria-hidden="true">
-                    <line x1="6" y1="18" x2="234" y2="18" stroke="currentColor" strokeOpacity="0.24" strokeWidth="1" />
+                    <line x1="6" y1="18" x2="234" y2="18" stroke="currentColor" strokeOpacity="0.22" strokeWidth="1" />
                     {Array.from({ length: 23 }).map((_, i) => (
                       <line
                         key={i}
@@ -1510,35 +1443,35 @@ export function HomeView() {
                         x2={10 + i * 10}
                         y2={18}
                         stroke="currentColor"
-                        strokeOpacity={i % 5 === 0 ? 0.62 : 0.28}
+                        strokeOpacity={i % 5 === 0 ? 0.58 : 0.25}
                         strokeWidth={i % 5 === 0 ? 1.5 : 1}
                       />
                     ))}
-                    <line x1="112" y1="5" x2="112" y2="23" stroke="var(--home-accent)" strokeWidth="2.5" strokeLinecap="round" />
-                    <circle cx="112" cy="6" r="3" fill="var(--home-accent)" />
-                    <text x="8" y="32" fill="currentColor" fillOpacity="0.58" fontSize="11">88</text>
-                    <text x="88" y="32" fill="var(--home-accent-hi)" fontSize="11" fontWeight="700">98.6 MHz</text>
-                    <text x="208" y="32" fill="currentColor" fillOpacity="0.58" fontSize="11">108</text>
+                    <line x1="112" y1="5" x2="112" y2="23" stroke="var(--home-jewel)" strokeWidth="2" strokeLinecap="round" />
+                    <circle cx="112" cy="6" r="3" fill="var(--home-jewel)" />
+                    <text x="8" y="32" fill="currentColor" fillOpacity="0.56" fontSize="11">88</text>
+                    <text x="88" y="32" fill="currentColor" fillOpacity="0.88" fontSize="11" fontWeight="600">98.6 MHz</text>
+                    <text x="208" y="32" fill="currentColor" fillOpacity="0.56" fontSize="11">108</text>
                   </svg>
                 </div>
                 <p className="text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                  顺着红心轨迹持续漫游，随时遇见下一首偏爱
+                  顺着你的红心偏好遇见下一首
                 </p>
               </div>
 
               <button
                 type="button"
                 onClick={() => setActiveView('fm', undefined, undefined, { navType: 'nav-forward' })}
-                className="relative z-10 qianli-press qianli-ripple w-full h-9 px-3.5 rounded-[10px] flex items-center justify-between text-[12.5px] font-semibold acrylic-hover cursor-pointer"
+                className="relative z-10 qianli-press qianli-ripple w-full h-9 px-3.5 rounded-[11px] flex items-center justify-between text-[12.5px] font-semibold acrylic-hover cursor-pointer"
                 style={{
-                  background: 'var(--home-accent-soft)',
-                  border: '1px solid var(--home-accent-border)',
+                  background: 'var(--surface-2)',
+                  border: '1px solid var(--border-subtle)',
                   color: 'var(--text-primary)'
                 }}
               >
                 <span className="inline-flex items-center gap-2">
                   <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>开启电台漫游</span>
+                  <span>开启电台</span>
                 </span>
                 <ChevronRight className="w-3.5 h-3.5 opacity-75" />
               </button>
@@ -1546,9 +1479,9 @@ export function HomeView() {
           )}
         </div>
 
-        {/* 网易云分区一（歌单前置）：不对称杂志焦点推荐歌单 */}
+        {/* 网易云分区一（歌单前置）：Apple Music 编辑精选推荐架 */}
         <PlaylistShelf
-          title="今日为你推荐"
+          title="为你推荐"
           subtitle={statuses.netease.loggedIn ? '云村甄选 · 编辑手记' : '热门口味 · 云村甄选'}
           items={homeDiscover?.recommendPlaylists ?? []}
           collapsed={sidebarCollapsed}
@@ -1561,7 +1494,7 @@ export function HomeView() {
           onPlayPlaylist={(pl) => void playPlaylistDirect(pl)}
         />
 
-        {/* 网易云分区二：双列黑胶内页曲目单（去独立外框、细横线分隔） */}
+        {/* 网易云分区二：双列无框细线曲目表 */}
         {daily && neteaseLinerTracks.length > 0 && (
           <section className="mb-6 xl:mb-8" data-home-liner-tracks="true">
             <div className="flex items-center justify-between mb-3 xl:mb-3.5">
@@ -1573,7 +1506,7 @@ export function HomeView() {
                   今日私藏单曲
                 </h2>
                 <span className="text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
-                  黑胶内页曲目单
+                  无框细线曲目表
                 </span>
               </div>
               <button
@@ -1598,14 +1531,14 @@ export function HomeView() {
                     type="button"
                     data-current={isCurrent ? 'true' : 'false'}
                     onClick={() => void playTrack(track, sourceTracks)}
-                    className="qianli-press-row qianli-ripple group flex items-center gap-3 px-1.5 py-2 text-left cursor-pointer min-w-0 transition-colors"
+                    className="qianli-press-row qianli-ripple group flex items-center gap-3 px-1.5 py-2 rounded-t-[6px] text-left cursor-pointer min-w-0 transition-colors"
                     style={{
-                      background: isCurrent ? 'var(--home-accent-soft)' : 'transparent',
-                      borderBottom: `1px solid ${isCurrent ? 'var(--home-accent-border)' : 'var(--divider)'}`
+                      background: isCurrent ? 'var(--surface-2)' : 'transparent',
+                      borderBottom: '1px solid var(--divider)'
                     }}
                   >
                     <div
-                      className="w-[38px] h-[38px] rounded-[7px] overflow-hidden shrink-0 flex items-center justify-center"
+                      className="am-artwork-ring w-10 h-10 rounded-[8px] overflow-hidden shrink-0 flex items-center justify-center"
                       style={{ background: 'var(--surface-2)' }}
                     >
                       {showCover ? (
@@ -1623,8 +1556,8 @@ export function HomeView() {
 
                     <div className="min-w-0 flex-1">
                       <div
-                        className="text-[13px] font-semibold truncate"
-                        style={{ color: isCurrent ? 'var(--home-accent-hi)' : 'var(--text-primary)' }}
+                        className={`text-[13px] truncate ${isCurrent ? 'font-bold' : 'font-semibold'}`}
+                        style={{ color: 'var(--text-primary)' }}
                       >
                         {track.title}
                       </div>
@@ -1634,11 +1567,8 @@ export function HomeView() {
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
-                      {isCurrent && isPlaying && renderPauseEq(track.title, 'var(--home-accent-hi)')}
-                      <span
-                        className="text-[11.5px] tabular-nums"
-                        style={{ color: isCurrent ? 'var(--home-accent-hi)' : 'var(--text-muted)' }}
-                      >
+                      {isCurrent && isPlaying && renderPauseEq(track.title)}
+                      <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
                         {formatDuration(track.durationMs)}
                       </span>
                     </div>
@@ -1649,7 +1579,7 @@ export function HomeView() {
           </section>
         )}
 
-        {/* 网易云分区三：三联紧凑官方榜 */}
+        {/* 网易云分区三：三联中性玻璃官方榜 */}
         {neteaseCharts.length > 0 && (
           <section className="mb-6 xl:mb-8">
             <div className="flex items-center justify-between mb-3 xl:mb-3.5">
@@ -1658,7 +1588,7 @@ export function HomeView() {
                   className="am-display-title text-[17px] xl:text-[18px] font-bold truncate"
                   style={{ color: 'var(--text-primary)' }}
                 >
-                  云音乐官方榜
+                  官方榜单
                 </h2>
                 <span className="text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
                   每日更新
@@ -1689,8 +1619,9 @@ export function HomeView() {
                     }}
                     className="qianli-card-lift group p-3 rounded-[14px] flex items-center gap-3 cursor-pointer acrylic-hover min-w-0"
                     style={{
-                      background: 'var(--surface-1)',
-                      border: '1px solid var(--divider)'
+                      background: 'var(--home-hero-bg)',
+                      border: '1px solid var(--home-hero-border)',
+                      boxShadow: 'var(--hero-shadow)'
                     }}
                   >
                     <div
@@ -1737,7 +1668,7 @@ export function HomeView() {
                         >
                           <span
                             className="text-[10.5px] font-bold tabular-nums w-3 shrink-0"
-                            style={{ color: idx === 0 ? 'var(--home-accent-hi)' : 'var(--text-muted)' }}
+                            style={{ color: idx === 0 ? 'var(--home-jewel)' : 'var(--text-muted)' }}
                           >
                             {idx + 1}
                           </span>
@@ -1773,17 +1704,17 @@ export function HomeView() {
           onPlayPlaylist={(pl) => void playPlaylistDirect(pl)}
         />
 
-        {/* 网易云分区五：云村曲风馆（烟熏琉璃书签条） */}
+        {/* 网易云分区五：统一中性烟熏玻璃曲风与心境卡 */}
         <section className="mb-6 xl:mb-8">
           <div className="flex items-baseline gap-2.5 mb-3 xl:mb-3.5">
             <h2
               className="am-display-title text-[17px] xl:text-[18px] font-bold truncate"
               style={{ color: 'var(--text-primary)' }}
             >
-              云村曲风馆
+              曲风与心境
             </h2>
             <span className="text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
-              烟熏琉璃书签
+              点击探索对应歌单
             </span>
           </div>
 
@@ -1792,11 +1723,19 @@ export function HomeView() {
               <button
                 key={card.title}
                 type="button"
-                data-tone={card.amber ? 'amber' : 'crimson'}
                 onClick={() => handleOpenMood(card.query)}
-                className="qianli-home-mood-slip qianli-ripple px-3 py-2.5 text-left cursor-pointer"
+                className="qianli-home-cat-tile qianli-ripple p-3 text-left cursor-pointer"
               >
-                <div className="text-[13px] font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                <svg
+                  viewBox="0 0 64 64"
+                  className="w-11 h-11 absolute -right-2 -top-2 opacity-12 pointer-events-none"
+                  aria-hidden="true"
+                >
+                  <circle cx="32" cy="32" r="24" fill="none" stroke="currentColor" strokeWidth="2" />
+                  <circle cx="32" cy="32" r="14" fill="none" stroke="currentColor" strokeWidth="2" />
+                  <circle cx="32" cy="32" r="4" fill="currentColor" />
+                </svg>
+                <div className="text-[13px] font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
                   {card.title}
                 </div>
                 <div className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
