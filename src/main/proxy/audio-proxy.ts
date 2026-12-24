@@ -46,6 +46,7 @@ export interface AudioProxyOptions {
   idleTimeoutMs?: number;
   maxTokens?: number;
   diskCache?: AudioDiskCache;
+  onUpstreamError?: (err: unknown, context: { url: string; method: string }) => void;
 }
 
 const DEFAULT_TTL_MS = 30 * 60 * 1000;
@@ -318,6 +319,7 @@ export class AudioProxyServer {
   private readonly idleTimeoutMs: number;
   private readonly maxTokens: number;
   private readonly diskCache?: AudioDiskCache;
+  private readonly onUpstreamError?: (err: unknown, context: { url: string; method: string }) => void;
 
   private readonly fetchImpl: typeof fetch;
 
@@ -328,6 +330,7 @@ export class AudioProxyServer {
     this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
     this.maxTokens = Math.max(1, options.maxTokens ?? DEFAULT_MAX_TOKENS);
     this.diskCache = options.diskCache;
+    this.onUpstreamError = options.onUpstreamError;
   }
 
   async start(): Promise<number> {
@@ -1020,10 +1023,13 @@ export class AudioProxyServer {
         stream.on('end', clearTimers);
         stream.pipe(res);
       }
-    } catch {
+    } catch (err) {
       abortedOrErrored = true;
       clearTimers();
       abortCacheSession();
+      if (!controller.signal.aborted) {
+        this.onUpstreamError?.(err, { url: entry.targetUrl, method: req.method ?? 'GET' });
+      }
       if (!res.headersSent) {
         res.writeHead(502, { 'Cache-Control': 'no-store' });
         res.end('Upstream audio error');

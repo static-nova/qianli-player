@@ -263,7 +263,24 @@ if (!gotLock) {
         initialSettings.audioCacheMaxMb * 1024 * 1024
       );
       const fetchImpl = createResilientFetch({ allowDirect: false });
-      audioProxy = new AudioProxyServer({ diskCache: audioCache, fetchImpl });
+      audioProxy = new AudioProxyServer({
+        diskCache: audioCache,
+        fetchImpl,
+        onUpstreamError: (err, context) => {
+          let safeUrl = '[invalid-url]';
+          try {
+            const parsed = new URL(context.url);
+            safeUrl = `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+          } catch {
+            safeUrl = '[invalid-url]';
+          }
+          logger.log('warn', 'audioProxy upstream error', {
+            method: context.method,
+            url: safeUrl,
+            error: err instanceof Error ? err.message : String(err)
+          });
+        }
+      });
       await audioProxy.start();
       configureSessionSecurity(audioProxy.getPort());
 

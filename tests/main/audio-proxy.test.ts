@@ -904,3 +904,46 @@ it.each(['http://127.0.0.1', 'http://10.0.0.1', 'http://[::1]', 'file:///test'])
       .toThrow(/Blocked upstream|Unsupported stream/);
   } finally { await server.stop(); }
 });
+
+it('上游失败返回 502 时上报 onUpstreamError，客户端主动中止时不误报', async () => {
+  const onUpstreamError = vi.fn();
+  let upstreamStarted: (() => void) | null = null;
+  let mode: 'fail' | 'hang' = 'fail';
+  const fetchImpl = vi.fn<typeof fetch>(async (_input, init) => {
+    if (mode === 'fail') {
+      throw new Error('net::ERR_BLOCKED_BY_CLIENT');
+    }
+    upstreamStarted?.();
+    return await new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        reject(new DOMException('aborted', 'AbortError'));
+      }, { once: true });
+    });
+  });
+
+  const server = new AudioProxyServer({ fetchImpl, onUpstreamError });
+  await server.start();
+  try {
+    const failed = server.registerStream('https://cdn.example/fail.mp3');
+    expect((await fetch(failed.streamUrl)).status).toBe(502);
+    expect(onUpstreamError).toHaveBeenCalledOnce();
+    expect(onUpstreamError.mock.calls[0][0]).toBeInstanceOf(Error);
+    expect((onUpstreamError.mock.calls[0][0] as Error).message).toBe('net::ERR_BLOCKED_BY_CLIENT');
+    expect(onUpstreamError.mock.calls[0][1]).toEqual({ url: 'https://cdn.example/fail.mp3', method: 'GET' });
+
+    onUpstreamError.mockClear();
+    mode = 'hang';
+    const started = new Promise<void>((resolve) => {
+      upstreamStarted = resolve;
+    });
+    const hanging = server.registerStream('https://cdn.example/hang.mp3');
+    const req = http.get(hanging.streamUrl);
+    req.on('error', () => {});
+    await started;
+    req.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(onUpstreamError).not.toHaveBeenCalled();
+  } finally {
+    await server.stop();
+  }
+});
