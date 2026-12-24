@@ -490,8 +490,8 @@ export function SearchView({ focusSeq }: SearchViewProps) {
 
   return (
     <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-7">
-      <div className="w-full max-w-[1440px] mx-auto">
-        <div className="px-6 xl:px-10 pt-3 pb-4 space-y-4">
+      <div className="w-full max-w-[var(--stage-max-width)] mx-auto">
+        <div className="px-[var(--stage-gutter)] pt-3 pb-4 space-y-4">
           {/* Apple Music 风格大标题 + 一体化磨砂搜索栏 */}
           <div className="flex items-end justify-between gap-4">
             <h1
@@ -888,7 +888,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
         </div>
 
         {/* 主体区域：空搜索词态（最近搜索 + 浏览分类 + 热搜榜）或结果态 */}
-        <div className="px-6 xl:px-10">
+        <div className="px-[var(--stage-gutter)]">
           {!trimmedKeyword && !resolvedShare ? (
             <div className="space-y-7 pt-1 animate-fade-soft">
               {/* 最近搜索 */}

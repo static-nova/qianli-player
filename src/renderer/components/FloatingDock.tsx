@@ -396,15 +396,17 @@ export function FloatingDock() {
   };
 
   return (
-    <div
-      style={{ viewTransitionName: 'glaze-chrome-dock' }}
-      data-lyrics-open={lyricsOpen && Boolean(currentTrack) ? 'true' : 'false'}
-      onClick={handleDockClick}
-      title={currentTrack ? '点击底栏展开沉浸歌词' : undefined}
-      className={`qianli-dock-shell group/dock absolute inset-x-4 lg:inset-x-5 bottom-3.5 mx-auto z-20 max-w-[804px] rounded-[18px] ${
-        currentTrack ? 'cursor-pointer' : ''
-      }`}
-    >
+    <div className="pointer-events-none absolute inset-x-0 bottom-3.5 z-20 pr-[var(--stage-scrollbar)]">
+      <div className="w-full max-w-[var(--stage-max-width)] mx-auto px-[var(--stage-gutter)]">
+        <div
+          style={{ viewTransitionName: 'glaze-chrome-dock' }}
+          data-lyrics-open={lyricsOpen && Boolean(currentTrack) ? 'true' : 'false'}
+          onClick={handleDockClick}
+          title={currentTrack ? '点击底栏展开沉浸歌词' : undefined}
+          className={`qianli-dock-shell group/dock pointer-events-auto relative w-full rounded-[18px] ${
+            currentTrack ? 'cursor-pointer' : ''
+          }`}
+        >
       {/* 单独模糊底板，避免裁切音质、音效等弹层 */}
       <div
         className="am-glass-vibrancy pointer-events-none absolute inset-0 rounded-[inherit]"
@@ -718,6 +720,8 @@ export function FloatingDock() {
             </button>
           </div>
         </div>
+        </div>
+      </div>
     </div>
   );
 }

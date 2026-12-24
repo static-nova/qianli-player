@@ -78,7 +78,7 @@ export function TitleBar() {
   const maxLabel = windowMaximized ? '还原窗口' : '最大化';
 
   return (
-    <header style={{ viewTransitionName: 'glaze-chrome-titlebar' }} className="h-[44px] shrink-0 pl-5 pr-0 flex items-center justify-between app-drag relative z-20">
+    <header style={{ viewTransitionName: 'glaze-chrome-titlebar' }} className="qianli-titlebar-stage h-[44px] shrink-0 pr-0 flex items-center justify-between app-drag relative z-20">
       <div className="app-no-drag flex items-center">
         {(['back', 'forward'] as const).map((direction) => {
           const back = direction === 'back';

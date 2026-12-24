@@ -409,7 +409,7 @@ export function HomeView() {
 
   return (
     <div className="h-full overflow-y-auto thin-scroll pb-7">
-      <div className="w-full max-w-[1440px] mx-auto px-6 xl:px-9 pt-1">
+      <div className="w-full max-w-[var(--stage-max-width)] mx-auto px-[var(--stage-gutter)] pt-1">
         {/* 日期与时段标题 */}
         <div
           className="flex items-end justify-between gap-4 pb-3.5 mb-5 xl:mb-6"

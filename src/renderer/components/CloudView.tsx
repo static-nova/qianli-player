@@ -157,9 +157,9 @@ export function CloudView() {
 
   return (
     <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-7">
-      <div className="w-full max-w-[1440px] mx-auto">
+      <div className="w-full max-w-[var(--stage-max-width)] mx-auto">
         {/* Apple Music 风格云盘头部 */}
-        <div className="px-7 xl:px-10 pt-3 pb-7 flex flex-col sm:flex-row sm:items-end gap-6">
+        <div className="px-[var(--stage-gutter)] pt-3 pb-7 flex flex-col sm:flex-row sm:items-end gap-6">
           <div
             className="am-artwork-hero w-[140px] h-[140px] xl:w-[164px] xl:h-[164px] rounded-[12px] shrink-0 flex items-center justify-center"
             style={{
@@ -249,7 +249,7 @@ export function CloudView() {
         </div>
 
         {/* 曲目列表 */}
-        <div className="px-5 xl:px-7">
+        <div className="px-[calc(var(--stage-gutter)-12px)]">
           {loadingCloud && cloudTracks.length === 0 ? (
             <div className="py-16 flex flex-col items-center justify-center gap-2.5">
               <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--text-secondary)' }} />

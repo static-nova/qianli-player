@@ -94,7 +94,7 @@ export function ArtistView() {
 
   if (loadingArtist && !activeArtist) {
     return (
-      <div role="status" className="h-full overflow-hidden w-full max-w-[1440px] mx-auto px-7 xl:px-10 pt-3">
+      <div role="status" className="h-full overflow-hidden w-full max-w-[var(--stage-max-width)] mx-auto px-[var(--stage-gutter)] pt-3">
         <span className="sr-only">正在加载歌手主页…</span>
         <div className="flex flex-col sm:flex-row sm:items-end gap-6 xl:gap-7 pb-7">
           <div className="glaze-skeleton w-[136px] h-[136px] xl:w-[158px] xl:h-[158px] rounded-full" />
@@ -145,9 +145,9 @@ export function ArtistView() {
 
   return (
     <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-7">
-      <div className="glaze-reveal w-full max-w-[1440px] mx-auto">
+      <div className="glaze-reveal w-full max-w-[var(--stage-max-width)] mx-auto">
         {/* Apple Music 风格歌手头部 */}
-        <div className="px-7 xl:px-10 pt-3 pb-7 flex flex-col sm:flex-row sm:items-end gap-6">
+        <div className="px-[var(--stage-gutter)] pt-3 pb-7 flex flex-col sm:flex-row sm:items-end gap-6">
           <div
             className="am-artwork-hero w-[136px] h-[136px] xl:w-[158px] xl:h-[158px] rounded-full overflow-hidden shrink-0 flex items-center justify-center"
             style={{
@@ -283,7 +283,7 @@ export function ArtistView() {
         </div>
 
         {/* 内容区 */}
-        <div className="px-5 xl:px-7">
+        <div className="px-[calc(var(--stage-gutter)-12px)]">
           {tab === 'songs' ? (
             hotTracks.length > 0 ? (
               <VirtualTrackList
@@ -302,7 +302,7 @@ export function ArtistView() {
               </div>
             )
           ) : albums.length > 0 ? (
-            <div className="px-2 xl:px-3 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
+            <div className="px-3 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
               {albums.map((album, index) => {
                 const slot = `artist-${artist.uid}-${index}`;
                 const showImg = Boolean(album.coverUrl) && !brokenCovers[`al:${album.uid}`];

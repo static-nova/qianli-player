@@ -231,7 +231,9 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
     >
       {/* 顶部品牌区：左侧点击可收起/展开侧边栏，右侧集成紧凑滑动平台切换器 */}
       <div
-        className="h-[52px] shrink-0 flex items-center app-drag justify-between pl-5 pr-3"
+        className={`h-[52px] shrink-0 flex items-center app-drag ${
+          sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-3'
+        }`}
       >
         <button
           type="button"
@@ -334,7 +336,7 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
       )}
 
       {/* 唯一搜索入口（Apple Music 风格圆角内嵌搜索栏） */}
-      <div className="shrink-0 pb-3 pl-4 pr-3">
+      <div className={sidebarCollapsed ? 'shrink-0 pb-3 pl-4 pr-3' : 'shrink-0 pb-3 px-3'}>
         {sidebarCollapsed ? (
           <button
             type="button"
@@ -356,7 +358,7 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
             onClick={onOpenSearch}
             title="搜索 (Ctrl+K)"
             aria-label="搜索"
-            className="qianli-press qianli-ripple w-full h-[34px] px-2.5 rounded-[9px] flex items-center gap-2.5 acrylic-hover cursor-pointer"
+            className="qianli-press qianli-ripple w-full h-[34px] px-[11px] rounded-[9px] flex items-center gap-2.5 acrylic-hover cursor-pointer"
             style={{
               background: activeView === 'search' ? 'var(--nav-active-bg)' : 'var(--surface-1)',
               border:
@@ -381,11 +383,11 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
       </div>
 
       {/* 主导航：发现 + 我的（统一圆角方形高亮 + 左侧琉璃蓝竖条指示） */}
-      <nav className="shrink-0 space-y-3 px-2.5">
+      <nav className={`shrink-0 space-y-3 ${sidebarCollapsed ? 'px-2.5' : 'px-3'}`}>
         <div className="space-y-0.5">
           {!sidebarCollapsed && (
             <div
-              className="am-sidebar-label-enter px-2.5 pb-1 text-[11px] font-semibold tracking-[0.01em]"
+              className="am-sidebar-label-enter px-3 pb-1 text-[11px] font-semibold tracking-[0.01em]"
               style={{ color: 'var(--text-muted)' }}
             >
               发现
@@ -400,7 +402,9 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
                 onClick={item.onClick}
                 data-active={item.active ? 'true' : 'false'}
                 title={item.label}
-                className="qianli-nav-item qianli-ripple w-full h-[32px] rounded-[9px] flex items-center cursor-pointer gap-2.5 pl-4 pr-2"
+                className={`qianli-nav-item qianli-ripple w-full h-[32px] rounded-[9px] flex items-center cursor-pointer ${
+                  sidebarCollapsed ? 'justify-center' : 'gap-2.5 pl-3 pr-2.5'
+                }`}
               >
                 <Icon
                   className="w-[15.5px] h-[15.5px] shrink-0"
@@ -417,7 +421,7 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
         <div className="space-y-0.5">
           {!sidebarCollapsed ? (
             <div
-              className="am-sidebar-label-enter px-2.5 pb-1 text-[11px] font-semibold tracking-[0.01em]"
+              className="am-sidebar-label-enter px-3 pb-1 text-[11px] font-semibold tracking-[0.01em]"
               style={{ color: 'var(--text-muted)' }}
             >
               我的
@@ -434,7 +438,9 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
                 onClick={item.onClick}
                 data-active={item.active ? 'true' : 'false'}
                 title={item.label}
-                className="qianli-nav-item qianli-ripple w-full h-[32px] rounded-[9px] flex items-center cursor-pointer gap-2.5 pl-4 pr-2"
+                className={`qianli-nav-item qianli-ripple w-full h-[32px] rounded-[9px] flex items-center cursor-pointer ${
+                  sidebarCollapsed ? 'justify-center' : 'gap-2.5 pl-3 pr-2.5'
+                }`}
               >
                 <Icon
                   className="w-[15.5px] h-[15.5px] shrink-0"
@@ -451,22 +457,26 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
 
       {/* 分割线 */}
       <div
-        className="mx-3.5 my-3 h-px shrink-0"
+        className={sidebarCollapsed ? 'mx-3.5 my-3 h-px shrink-0' : 'mx-3 my-3 h-px shrink-0'}
         style={{ background: 'var(--divider)' }}
       />
 
-      <div data-playlist-scroll className="flex-1 min-h-0 overflow-y-auto thin-scroll pb-2">
+      <div
+        data-playlist-scroll
+        data-collapsed={sidebarCollapsed ? 'true' : 'false'}
+        className="flex-1 min-h-0 overflow-y-auto thin-scroll pb-2"
+      >
         <PlaylistGroup key={activeProvider} provider={activeProvider} />
       </div>
 
-      {/* 左下角悬浮琉璃账号与设置底栏（与右侧 FloatingDock 共享 14px 底边距与 62px 高度基线） */}
-      <div className={sidebarCollapsed ? 'shrink-0 px-2.5 pb-3.5 pt-2' : 'shrink-0 px-2 pb-3.5 pt-2'}>
+      {/* 左下角悬浮琉璃账号与设置底栏（与右侧 FloatingDock 共享 14px 底边距、62px 高度与深浅磨砂材质） */}
+      <div className={sidebarCollapsed ? 'shrink-0 px-2.5 pb-3.5 pt-2' : 'shrink-0 px-3 pb-3.5 pt-2'}>
         <div
           data-sidebar-footer="true"
           data-provider={activeProvider}
           data-connected={connectionState === 'online' ? 'true' : 'false'}
           data-collapsed={sidebarCollapsed ? 'true' : 'false'}
-          className={`qianli-sidebar-footer-card flex items-center ${
+          className={`qianli-sidebar-footer-card am-glass-vibrancy flex items-center ${
             sidebarCollapsed
               ? 'flex-col gap-1.5 rounded-[15px] px-1 py-1.5'
               : 'h-[62px] gap-1 rounded-[18px] p-1.5'
@@ -480,7 +490,7 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
             className={`qianli-sidebar-account-btn qianli-press qianli-ripple flex items-center min-w-0 cursor-pointer ${
               sidebarCollapsed
                 ? 'w-[37px] h-[37px] justify-center rounded-[11px]'
-                : 'flex-1 h-full gap-2.5 rounded-[12px] pl-1.5 pr-1.5 text-left'
+                : 'flex-1 h-full gap-2 rounded-[12px] pl-[5px] pr-1.5 text-left'
             }`}
           >
             <div className="relative shrink-0">
@@ -556,8 +566,8 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
             aria-label="打开设置"
             aria-pressed={settingsOpen}
             data-active={settingsOpen ? 'true' : 'false'}
-            className={`qianli-sidebar-settings-btn qianli-press-icon qianli-ripple shrink-0 rounded-[11px] flex items-center justify-center cursor-pointer ${
-              sidebarCollapsed ? 'w-[37px] h-[34px]' : 'w-[34px] h-[34px]'
+            className={`qianli-sidebar-settings-btn qianli-press-icon qianli-ripple shrink-0 rounded-[10px] flex items-center justify-center cursor-pointer ${
+              sidebarCollapsed ? 'w-[37px] h-[34px]' : 'w-8 h-8'
             }`}
           >
             <Settings className="qianli-sidebar-settings-icon w-[16px] h-[16px]" strokeWidth={1.85} />
@@ -721,7 +731,7 @@ function PlaylistGroup({ provider }: { provider: OnlineProviderId }) {
     <section className="pb-1">
       {/* 我的歌单头部（展开态） */}
       {!sidebarCollapsed && (
-        <div className="am-sidebar-label-enter px-3.5 pb-1.5 flex items-center justify-between shrink-0">
+        <div className="am-sidebar-label-enter pl-3 pr-[7px] pb-1.5 flex items-center justify-between shrink-0">
           <span
             className="text-[11px] font-semibold tracking-[0.01em]"
             style={{ color: 'var(--text-muted)' }}
@@ -782,14 +792,14 @@ function PlaylistGroup({ provider }: { provider: OnlineProviderId }) {
       {(!folded || sidebarCollapsed) && (
         <ViewTransition default="none" enter="glaze-disclosure-in" exit="glaze-disclosure-out">
       {!sidebarCollapsed && canSort && !editing && (
-        <div className="mx-3 mb-1 px-2 h-7 rounded-lg flex items-center gap-1.5 bg-[var(--surface-1)] text-[var(--text-muted)]">
+        <div className="ml-3 mr-[7px] mb-1.5 px-3 h-7 rounded-[9px] flex items-center gap-2 bg-[var(--surface-1)] text-[var(--text-muted)]">
           <Search size={13} />
           <input type="search" aria-label="搜索我的歌单" placeholder="搜索我的歌单" value={query}
             onChange={e => setQuery(e.target.value)} className="min-w-0 flex-1 bg-transparent outline-none text-[12px] text-[var(--text-primary)]" />
         </div>
       )}
       {editing && groupTarget && (
-        <form key={groupTarget} className="mx-3 mb-2 text-xs" onSubmit={e => {
+        <form key={groupTarget} className="ml-3 mr-[7px] mb-2 text-xs" onSubmit={e => {
           e.preventDefault();
           const group = String(new FormData(e.currentTarget).get('group') ?? '').trim();
           updateLabels({ ...labels, [groupTarget]: { group, pinned: false } });
@@ -811,12 +821,12 @@ function PlaylistGroup({ provider }: { provider: OnlineProviderId }) {
       <div
         ref={playlistListRef}
         className={`pb-2 space-y-0.5 ${
-          sidebarCollapsed ? 'px-2' : 'px-2.5'
+          sidebarCollapsed ? 'px-2' : 'pl-3 pr-[7px]'
         }`}
       >
         {combinedPlaylists.length === 0 ? (
           !sidebarCollapsed ? (
-            <div className="px-1.5 py-2 space-y-1.5">
+            <div className="px-0 py-1.5 space-y-1.5">
               {!status.loggedIn ? (
                 <button
                   type="button"
@@ -855,7 +865,7 @@ function PlaylistGroup({ provider }: { provider: OnlineProviderId }) {
               <ViewTransition key={key} default="none" update="glaze-playlist-shift">
                 <div>
                   {!sidebarCollapsed && (key || buckets.size > 1) && (
-                    <button type="button" className="flex w-full items-center gap-1 px-2 py-1.5 text-[11px] text-[var(--text-muted)]"
+                    <button type="button" className="flex w-full items-center gap-1 px-3 py-1.5 text-[11px] text-[var(--text-muted)]"
                       disabled={editing || !!term} aria-expanded={!hidden}
                       onClick={() => startTransition(() => setClosed(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key]))}>
                       <ChevronDown size={12} className={`transition-transform duration-200 ${hidden ? '-rotate-90' : ''}`}/>
@@ -913,7 +923,7 @@ function PlaylistGroup({ provider }: { provider: OnlineProviderId }) {
                                 aria-label={pl.name}
                                 title={canSort ? pl.name + ' · 拖动或按 Alt + ↑/↓ 排序' : pl.name}
                                 className={`qianli-nav-item qianli-ripple min-w-0 flex-1 rounded-[9px] flex items-center ${editing ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'} ${dragged === pl.uid ? 'opacity-50' : ''} ${
-                                  sidebarCollapsed ? 'pl-2 py-1.5' : 'gap-2.5 pl-[11px] pr-2.5 py-1.5'
+                                  sidebarCollapsed ? 'justify-center py-1.5' : 'gap-2.5 pl-3 pr-2.5 py-1.5'
                                 }`}
                               >
                                 <div

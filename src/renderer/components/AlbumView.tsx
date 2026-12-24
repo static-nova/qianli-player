@@ -96,7 +96,7 @@ export function AlbumView() {
 
   if (loadingAlbum && !activeAlbum) {
     return (
-      <div role="status" className="h-full overflow-hidden w-full max-w-[1440px] mx-auto px-7 xl:px-10 pt-3">
+      <div role="status" className="h-full overflow-hidden w-full max-w-[var(--stage-max-width)] mx-auto px-[var(--stage-gutter)] pt-3">
         <span className="sr-only">正在加载专辑详情…</span>
         <div className="flex flex-col sm:flex-row sm:items-end gap-6 xl:gap-7 pb-7">
           {preview?.coverUrl && preview.uid !== brokenUid ? (
@@ -156,9 +156,9 @@ export function AlbumView() {
 
   return (
     <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-7">
-      <div className="glaze-reveal w-full max-w-[1440px] mx-auto">
+      <div className="glaze-reveal w-full max-w-[var(--stage-max-width)] mx-auto">
         {/* Apple Music 风格专辑头部 */}
-        <div className="px-7 xl:px-10 pt-3 pb-7 flex flex-col sm:flex-row sm:items-end gap-6 xl:gap-7">
+        <div className="px-[var(--stage-gutter)] pt-3 pb-7 flex flex-col sm:flex-row sm:items-end gap-6 xl:gap-7">
           <div
             className="am-artwork-hero w-[164px] h-[164px] xl:w-[196px] xl:h-[196px] rounded-[12px] overflow-hidden shrink-0 flex items-center justify-center"
             style={{
@@ -259,7 +259,7 @@ export function AlbumView() {
         </div>
 
         {/* 曲目列表 */}
-        <div className="px-5 xl:px-7">
+        <div className="px-[calc(var(--stage-gutter)-12px)]">
           {tracks.length > 0 ? (
             <VirtualTrackList
               tracks={tracks}

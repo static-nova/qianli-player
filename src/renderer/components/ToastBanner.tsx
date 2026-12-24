@@ -42,9 +42,10 @@ function ExpiredNotice({ provider, open, onDismiss, onLogin }: {
   if (!rendered) return null;
   return (
     <div inert={!open} data-state={stateAttr} className="glaze-auth-notice app-no-drag relative z-20 shrink-0">
-      <div className="overflow-hidden min-h-0">
+      <div className="overflow-hidden min-h-0 pr-[var(--stage-scrollbar)]">
+        <div className="w-full max-w-[var(--stage-max-width)] mx-auto px-[var(--stage-gutter)] mt-1 mb-1.5">
         <div
-          className="mx-7 mt-1 mb-1.5 px-3.5 py-2 rounded-xl flex items-center justify-between gap-3 backdrop-blur-xl"
+          className="px-3.5 py-2 rounded-xl flex items-center justify-between gap-3 backdrop-blur-xl"
           style={{
             background: 'var(--surface-2)',
             border: '1px solid rgba(245, 158, 11, 0.35)'
@@ -83,6 +84,7 @@ function ExpiredNotice({ provider, open, onDismiss, onLogin }: {
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
+        </div>
         </div>
       </div>
     </div>

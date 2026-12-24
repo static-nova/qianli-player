@@ -124,9 +124,9 @@ export function LocalMusicView() {
 
   return (
     <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-7">
-      <div className="w-full max-w-[1440px] mx-auto">
+      <div className="w-full max-w-[var(--stage-max-width)] mx-auto">
         {/* Apple Music 风格本地音乐头部 */}
-        <div className="px-7 xl:px-10 pt-3 pb-6 flex flex-col sm:flex-row sm:items-end gap-6">
+        <div className="px-[var(--stage-gutter)] pt-3 pb-6 flex flex-col sm:flex-row sm:items-end gap-6">
           <div
             className="am-artwork-hero w-[132px] h-[132px] sm:w-[148px] sm:h-[148px] xl:w-[164px] xl:h-[164px] rounded-[12px] shrink-0 flex items-center justify-center"
             style={{
@@ -218,7 +218,7 @@ export function LocalMusicView() {
 
         {/* 已授权目录标签条 */}
         {localFolders.length > 0 && (
-          <div className="px-7 xl:px-9 pb-4">
+          <div className="px-[var(--stage-gutter)] pb-4">
             <div className="flex flex-wrap items-center gap-2">
               {localFolders.map((folder) => (
                 <div
@@ -255,7 +255,7 @@ export function LocalMusicView() {
 
         {/* 本地搜索与排序工具栏 */}
         {localTracks.length > 0 && (
-          <div className="px-7 xl:px-9 pb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="px-[var(--stage-gutter)] pb-4 flex flex-wrap items-center justify-between gap-3">
             <div
               className="relative flex-1 min-w-[200px] max-w-[320px] h-8 rounded-xl flex items-center px-2.5 gap-2"
               style={{
@@ -313,7 +313,7 @@ export function LocalMusicView() {
         )}
 
         {/* 曲目列表 / 空态 */}
-        <div className="px-5 xl:px-7">
+        <div className="px-[calc(var(--stage-gutter)-12px)]">
           {loadingLocal && localTracks.length === 0 ? (
             <div className="py-16 flex flex-col items-center justify-center gap-2.5">
               <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--text-secondary)' }} />

@@ -117,9 +117,9 @@ export function DailyView() {
 
   return (
     <div ref={scrollRef} className="h-full overflow-y-auto thin-scroll pb-7">
-      <div className="w-full max-w-[1440px] mx-auto">
+      <div className="w-full max-w-[var(--stage-max-width)] mx-auto">
         {/* Apple Music 风格每日推荐头部 */}
-        <div className="px-7 xl:px-10 pt-3 pb-7 flex items-end gap-6 xl:gap-7">
+        <div className="px-[var(--stage-gutter)] pt-3 pb-7 flex items-end gap-6 xl:gap-7">
           <div
             className="am-artwork-hero w-[148px] h-[148px] xl:w-[172px] xl:h-[172px] rounded-[12px] shrink-0 flex flex-col items-center justify-center relative overflow-hidden"
             style={{
@@ -220,7 +220,7 @@ export function DailyView() {
         </div>
 
         {/* 曲目列表 */}
-        <div className="px-5 xl:px-7">
+        <div className="px-[calc(var(--stage-gutter)-12px)]">
           {loadingHome && tracks.length === 0 ? (
             <div className="py-16 flex flex-col items-center justify-center gap-2.5">
               <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--text-secondary)' }} />

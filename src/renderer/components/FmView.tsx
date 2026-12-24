@@ -200,7 +200,7 @@ export function FmView() {
   );
 
   return (
-    <div className="h-full overflow-y-auto thin-scroll px-6 xl:px-10 pt-4 pb-7">
+    <div className="h-full overflow-y-auto thin-scroll px-[var(--stage-gutter)] pt-4 pb-7">
       <div className="w-full max-w-[980px] mx-auto">
         {/* 顶栏 */}
         <div

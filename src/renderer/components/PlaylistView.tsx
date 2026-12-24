@@ -365,9 +365,9 @@ export function PlaylistView() {
   return (
     <div ref={scrollRef} onWheel={() => { restoreTop.current = null; }}
       onScroll={e => { if (restoreTop.current === null) view.current.top = e.currentTarget.scrollTop; }} className="h-full overflow-y-auto thin-scroll pb-7">
-      <div className="w-full max-w-[1440px] mx-auto">
+      <div className="w-full max-w-[var(--stage-max-width)] mx-auto">
         {/* Apple Music 风格编辑级歌单头部 */}
-        <div className="px-7 xl:px-10 pt-3 pb-7 flex items-end gap-6 xl:gap-7">
+        <div className="px-[var(--stage-gutter)] pt-3 pb-7 flex items-end gap-6 xl:gap-7">
           <div
             className="am-artwork-hero w-[164px] h-[164px] xl:w-[196px] xl:h-[196px] rounded-[12px] overflow-hidden shrink-0 flex items-center justify-center"
             style={{
@@ -594,7 +594,7 @@ export function PlaylistView() {
         </div>
 
         {/* 虚拟化曲目列表 */}
-        <div className="px-5 xl:px-7">
+        <div className="px-[calc(var(--stage-gutter)-12px)]">
           {loadingTracks ? (
             <div className="py-16 flex flex-col items-center justify-center gap-2.5">
               <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--text-secondary)' }} />
