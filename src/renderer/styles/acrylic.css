@@ -159,6 +159,13 @@ body,
   --settings-accent-soft: rgba(56, 189, 248, 0.16);
   --settings-accent-border: rgba(56, 189, 248, 0.36);
   --settings-stage-bg: radial-gradient(circle at 25% 30%, rgba(56, 189, 248, 0.22), rgba(2, 132, 199, 0.14) 55%, rgba(16, 22, 30, 0.86) 100%);
+  --sidebar-footer-bg: linear-gradient(180deg, rgba(30, 35, 45, 0.56) 0%, rgba(16, 20, 28, 0.64) 100%);
+  --sidebar-footer-border: rgba(255, 255, 255, 0.12);
+  --sidebar-footer-specular: rgba(255, 255, 255, 0.16);
+  --sidebar-footer-shadow: 0 12px 28px rgba(0, 0, 0, 0.32), 0 2px 6px rgba(0, 0, 0, 0.18);
+  --sidebar-footer-dot-ring: rgba(24, 28, 36, 0.88);
+  --sidebar-footer-netease-glow: rgba(250, 45, 72, 0.22);
+  --sidebar-footer-qq-glow: rgba(28, 205, 143, 0.20);
 }
 
 [data-theme="light"] {
@@ -229,6 +236,13 @@ body,
   --settings-accent-soft: rgba(14, 165, 233, 0.11);
   --settings-accent-border: rgba(14, 165, 233, 0.28);
   --settings-stage-bg: radial-gradient(circle at 25% 30%, rgba(56, 189, 248, 0.16), rgba(14, 165, 233, 0.10) 55%, rgba(242, 247, 251, 0.92) 100%);
+  --sidebar-footer-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.80) 0%, rgba(255, 255, 255, 0.54) 100%);
+  --sidebar-footer-border: rgba(0, 0, 0, 0.085);
+  --sidebar-footer-specular: rgba(255, 255, 255, 0.96);
+  --sidebar-footer-shadow: 0 8px 22px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --sidebar-footer-dot-ring: rgba(255, 255, 255, 0.96);
+  --sidebar-footer-netease-glow: rgba(250, 35, 59, 0.11);
+  --sidebar-footer-qq-glow: rgba(0, 153, 101, 0.12);
 }
 
 /* 主窗、托盘、材质预览复用同一组光影。静态纹理不依赖封面流光或额外的模糊层。 */
@@ -999,6 +1013,130 @@ main > .qianli-view-enter > .overflow-y-auto {
 
 .sidebar-shell {
   transition: width 280ms var(--ease-apple-sheet), background-color 240ms ease;
+}
+
+.qianli-sidebar-footer-card {
+  position: relative;
+  overflow: hidden;
+  background: var(--sidebar-footer-bg);
+  border: 1px solid var(--sidebar-footer-border);
+  box-shadow: var(--sidebar-footer-shadow), inset 0 1px 0 var(--sidebar-footer-specular);
+  transition:
+    border-color 180ms ease,
+    box-shadow 220ms ease,
+    background 220ms ease;
+}
+
+.qianli-sidebar-footer-card::before {
+  content: '';
+  position: absolute;
+  left: -12px;
+  top: -14px;
+  width: 96px;
+  height: 74px;
+  border-radius: 9999px;
+  filter: blur(22px);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 280ms ease, background 280ms ease;
+}
+
+.qianli-sidebar-footer-card[data-collapsed="true"]::before {
+  left: 50%;
+  top: 2px;
+  width: 42px;
+  height: 42px;
+  transform: translateX(-50%);
+  filter: blur(16px);
+}
+
+.qianli-sidebar-footer-card[data-connected="true"][data-provider="netease"]::before {
+  background: var(--sidebar-footer-netease-glow);
+  opacity: 1;
+}
+
+.qianli-sidebar-footer-card[data-connected="true"][data-provider="qq"]::before {
+  background: var(--sidebar-footer-qq-glow);
+  opacity: 1;
+}
+
+.qianli-sidebar-account-btn {
+  position: relative;
+  z-index: 1;
+}
+
+.qianli-sidebar-account-btn:hover {
+  background: var(--nav-hover-bg);
+}
+
+.qianli-sidebar-avatar {
+  box-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.24),
+    inset 0 0 0 1px var(--artwork-ring);
+  transition: transform 220ms var(--ease-spring-out), box-shadow 200ms ease;
+}
+
+[data-theme="light"] .qianli-sidebar-avatar {
+  box-shadow:
+    0 2px 7px rgba(15, 23, 42, 0.12),
+    inset 0 0 0 1px var(--artwork-ring);
+}
+
+.qianli-sidebar-account-btn:hover .qianli-sidebar-avatar {
+  transform: scale(1.04);
+}
+
+.qianli-sidebar-status-dot {
+  box-shadow:
+    0 0 0 1.5px var(--sidebar-footer-dot-ring),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.35);
+  transition: background-color 200ms ease, box-shadow 200ms ease;
+}
+
+.qianli-sidebar-status-dot[data-status="online"] {
+  background: var(--status-success);
+  box-shadow:
+    0 0 0 1.5px var(--sidebar-footer-dot-ring),
+    0 0 7px color-mix(in srgb, var(--status-success) 52%, transparent),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.45);
+}
+
+.qianli-sidebar-status-dot[data-status="warning"] {
+  background: var(--status-warning);
+}
+
+.qianli-sidebar-status-dot[data-status="idle"] {
+  background: var(--text-muted);
+}
+
+.qianli-sidebar-settings-btn {
+  position: relative;
+  z-index: 1;
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+}
+
+.qianli-sidebar-settings-btn:hover {
+  background: var(--nav-hover-bg);
+  color: var(--text-primary);
+}
+
+.qianli-sidebar-settings-btn[data-active="true"] {
+  background: var(--am-accent-soft);
+  border-color: var(--am-accent-border);
+  color: var(--am-accent-text);
+}
+
+.qianli-sidebar-settings-icon {
+  transition: transform 260ms var(--ease-spring-out);
+}
+
+.qianli-sidebar-settings-btn:hover .qianli-sidebar-settings-icon {
+  transform: rotate(30deg);
+}
+
+.qianli-sidebar-settings-btn[data-active="true"] .qianli-sidebar-settings-icon {
+  transform: rotate(45deg);
 }
 
 /* Apple Music 风格主/次按钮与分段控件 */

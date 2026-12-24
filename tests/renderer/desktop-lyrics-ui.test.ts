@@ -505,6 +505,68 @@ it('Sidebar 与 SettingsModal 在网易云未登录时正确呈现 QQ 过期与�
   expect(container.textContent).toContain('QQ · 离线');
 });
 
+it('Sidebar 左下角底栏支持已连接态、头像降级、折叠态与弹窗交互', async () => {
+  const avatarUrl = 'https://example.invalid/avatar-bu-luu.png';
+  useUiStore.setState({
+    activeProvider: 'netease',
+    sidebarCollapsed: false,
+    settingsOpen: false,
+    authModalProvider: null
+  });
+  useAuthStore.setState({
+    statuses: {
+      netease: {
+        provider: 'netease',
+        loggedIn: true,
+        accountId: '99',
+        nickname: 'bu_luu',
+        avatarUrl,
+        vipLabel: '黑胶VIP'
+      },
+      qq: { provider: 'qq', loggedIn: false }
+    }
+  });
+
+  await act(async () => root.render(createElement(Sidebar, { onOpenSearch: vi.fn() })));
+  const footer = container.querySelector<HTMLElement>('[data-sidebar-footer="true"]');
+  expect(footer).not.toBeNull();
+  expect(footer?.dataset.connected).toBe('true');
+  expect(footer?.dataset.provider).toBe('netease');
+  expect(container.querySelector('[data-status="online"]')).not.toBeNull();
+  expect(container.textContent).toContain('bu_luu');
+  expect(container.textContent).toContain('网易云 · 已连接');
+
+  const avatarImg = footer?.querySelector<HTMLImageElement>('img');
+  expect(avatarImg?.getAttribute('src')).toBe(avatarUrl);
+  await act(async () => {
+    avatarImg?.dispatchEvent(new Event('error'));
+  });
+  expect(footer?.querySelector('img')).toBeNull();
+
+  const accountBtn = footer?.querySelector<HTMLButtonElement>('button[aria-label*="bu_luu"]');
+  await act(async () => {
+    accountBtn?.click();
+  });
+  expect(useUiStore.getState().authModalProvider).toBe('netease');
+
+  const settingsBtn = footer?.querySelector<HTMLButtonElement>('button[aria-label="打开设置"]');
+  expect(settingsBtn?.dataset.active).toBe('false');
+  await act(async () => {
+    settingsBtn?.click();
+  });
+  expect(useUiStore.getState().settingsOpen).toBe(true);
+  expect(settingsBtn?.dataset.active).toBe('true');
+  expect(settingsBtn?.getAttribute('aria-pressed')).toBe('true');
+
+  await act(async () => {
+    useUiStore.setState({ sidebarCollapsed: true });
+  });
+  expect(container.querySelector('[data-sidebar-footer="true"]')).not.toBeNull();
+  expect(container.querySelector('[data-status="online"]')).not.toBeNull();
+  expect(container.querySelector('button[aria-label="打开设置"]')).not.toBeNull();
+  expect(container.textContent).not.toContain('bu_luu');
+});
+
 it('冷启动空状态及跨平台未同步时 HomeView / ToplistView / FmView 不触发 React #185 无限重渲染', async () => {
   const { HomeView } = await import('@renderer/components/HomeView');
   const { ToplistView } = await import('@renderer/components/ToplistView');

@@ -117,6 +117,35 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
   const activeHealthy = activeStatus.loggedIn && !activeStatus.expired;
   const activeUser = activeStatus.loggedIn ? activeStatus : null;
   const otherProvider = ONLINE_PROVIDERS.find((p) => p !== activeProvider) ?? ONLINE_PROVIDERS[0];
+  const [brokenAvatarUrl, setBrokenAvatarUrl] = useState<string | null>(null);
+  const showAvatar = Boolean(activeUser?.avatarUrl) && brokenAvatarUrl !== activeUser?.avatarUrl;
+  const connectionState: 'online' | 'warning' | 'idle' =
+    activeHealthy && !activeStatus.offline
+      ? 'online'
+      : activeStatus.expired || activeStatus.offline
+        ? 'warning'
+        : 'idle';
+  const accountTitle = activeUser?.nickname || (activeUser ? activeMeta.name : `登录${activeMeta.shortName}`);
+  const accountSubtitle = activeHealthy
+    ? activeStatus.offline
+      ? `${activeMeta.shortName} · 离线`
+      : `${activeMeta.shortName} · 已连接`
+    : activeStatus.expired
+      ? `${activeMeta.shortName}登录已过期`
+      : activeStatus.offline
+        ? '离线 · 恢复后重连'
+        : `点击扫码登录${activeMeta.shortName}`;
+  const subtitleColor =
+    connectionState === 'warning'
+      ? 'var(--status-warning)'
+      : activeHealthy
+        ? 'var(--text-secondary)'
+        : 'var(--text-muted)';
+  const accountTooltip = activeUser
+    ? `${activeUser.nickname || activeMeta.name}${activeStatus.vipLabel ? ` · ${activeStatus.vipLabel}` : ''}（${accountSubtitle}）· 点击管理${activeMeta.name}账号`
+    : activeStatus.expired
+      ? `${accountTitle} · ${accountSubtitle}，点击重新登录`
+      : `${accountTitle} · ${accountSubtitle}`;
 
   const discoverItems = [
     ...(hasProviderCapability(activeProvider, 'discover.home')
@@ -426,98 +455,114 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
         style={{ background: 'var(--divider)' }}
       />
 
-      <div data-playlist-scroll className="flex-1 min-h-0 overflow-y-auto thin-scroll">
+      <div data-playlist-scroll className="flex-1 min-h-0 overflow-y-auto thin-scroll pb-2">
         <PlaylistGroup key={activeProvider} provider={activeProvider} />
       </div>
 
-      {/* 底部音乐账号状态栏与左下角设置按钮 */}
-      <div
-        className={`shrink-0 flex items-center ${
-          sidebarCollapsed ? 'flex-col gap-1.5 px-2 py-2.5' : 'h-[68px] justify-between gap-1.5 px-2.5'
-        }`}
-        style={{ borderTop: '1px solid var(--divider)' }}
-      >
-        <button
-          type="button"
-          onClick={() => openAuthModal(activeProvider)}
-          title={activeUser ? `${activeUser.nickname || activeMeta.name} · 管理${activeMeta.name}账号` : `点击登录${activeMeta.name}`}
-          className={`qianli-press qianli-ripple flex items-center gap-2 min-w-0 rounded-xl p-1 acrylic-hover focus:outline-none cursor-pointer ${
-            sidebarCollapsed ? 'justify-center' : 'flex-1'
+      {/* 左下角悬浮琉璃账号与设置底栏（与右侧 FloatingDock 共享 14px 底边距与 62px 高度基线） */}
+      <div className={sidebarCollapsed ? 'shrink-0 px-2.5 pb-3.5 pt-2' : 'shrink-0 px-2 pb-3.5 pt-2'}>
+        <div
+          data-sidebar-footer="true"
+          data-provider={activeProvider}
+          data-connected={connectionState === 'online' ? 'true' : 'false'}
+          data-collapsed={sidebarCollapsed ? 'true' : 'false'}
+          className={`qianli-sidebar-footer-card flex items-center ${
+            sidebarCollapsed
+              ? 'flex-col gap-1.5 rounded-[15px] px-1 py-1.5'
+              : 'h-[62px] gap-1 rounded-[18px] p-1.5'
           }`}
         >
-          <div className="relative shrink-0">
-            {activeUser?.avatarUrl ? (
-              <img
-                src={activeUser.avatarUrl}
-                alt={activeUser.nickname ?? '用户头像'}
-                className="w-7 h-7 rounded-full object-cover"
-              />
-            ) : (
+          <button
+            type="button"
+            onClick={() => openAuthModal(activeProvider)}
+            title={accountTooltip}
+            aria-label={activeUser ? `${accountTitle}，管理${activeMeta.name}账号` : `登录${activeMeta.name}`}
+            className={`qianli-sidebar-account-btn qianli-press qianli-ripple flex items-center min-w-0 cursor-pointer ${
+              sidebarCollapsed
+                ? 'w-[37px] h-[37px] justify-center rounded-[11px]'
+                : 'flex-1 h-full gap-2.5 rounded-[12px] pl-1.5 pr-1.5 text-left'
+            }`}
+          >
+            <div className="relative shrink-0">
               <div
-                className="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-semibold"
-                style={{
-                  background: 'var(--surface-2)',
-                  color: 'var(--text-primary)',
-                  border: '1px solid var(--divider)'
-                }}
+                className={`qianli-sidebar-avatar relative rounded-full overflow-hidden flex items-center justify-center ${
+                  sidebarCollapsed ? 'w-8 h-8' : 'w-9 h-9'
+                }`}
               >
-                {activeMeta.shortName === 'QQ' ? 'Q' : '璃'}
-              </div>
-            )}
-            <span
-              className="w-2 h-2 rounded-full absolute -bottom-0.5 -right-0.5 ring-2 ring-black/25"
-              style={{
-                background: activeHealthy && !activeStatus.offline
-                  ? '#34d399'
-                  : activeStatus.expired || activeStatus.offline
-                    ? '#fbbf24'
-                    : 'var(--text-muted)'
-              }}
-            />
-          </div>
-
-          {!sidebarCollapsed && (
-            <div className="am-sidebar-label-enter min-w-0 text-left flex-1">
-              <div
-                className="text-[12px] font-medium truncate"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                {activeUser?.nickname || (activeUser ? activeMeta.name : `登录${activeMeta.shortName}`)}
-              </div>
-              <div className="text-[10px] truncate flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
-                {activeHealthy ? (
-                  activeStatus.offline
-                    ? `${activeMeta.shortName} · 离线`
-                    : `${activeMeta.shortName} · 已连接`
-                ) : activeStatus.expired ? (
-                  `${activeMeta.shortName}登录已过期，点击重登`
-                ) : activeStatus.offline ? (
-                  '网络离线，恢复后自动重连'
+                {showAvatar && activeUser?.avatarUrl ? (
+                  <img
+                    src={activeUser.avatarUrl}
+                    alt={activeUser.nickname ?? '用户头像'}
+                    onError={() => setBrokenAvatarUrl(activeUser.avatarUrl ?? null)}
+                    className="w-full h-full object-cover"
+                  />
                 ) : (
-                  `点击扫码登录${activeMeta.shortName}`
+                  <div
+                    className="w-full h-full flex items-center justify-center"
+                    style={{
+                      background: activeUser ? activeMeta.badgeBg : 'var(--surface-2)'
+                    }}
+                  >
+                    <ProviderBrandIcon
+                      provider={activeProvider}
+                      size={sidebarCollapsed ? 17 : 19}
+                      className={activeUser ? 'opacity-100' : 'opacity-85'}
+                    />
+                  </div>
                 )}
               </div>
+              <span
+                aria-hidden="true"
+                data-status={connectionState}
+                className="qianli-sidebar-status-dot w-2 h-2 rounded-full absolute bottom-0 right-0"
+              />
             </div>
-          )}
-        </button>
 
-        {/* 左下角设置按钮 */}
-        <button
-          type="button"
-          onClick={() => setSettingsOpen(true)}
-          title="设置"
-          aria-label="打开设置"
-          aria-pressed={settingsOpen}
-          className={`qianli-press-icon qianli-ripple shrink-0 rounded-[9px] flex items-center justify-center acrylic-hover focus:outline-none cursor-pointer ${
-            sidebarCollapsed ? 'w-9 h-8' : 'w-8 h-8'
-          }`}
-          style={{
-            background: settingsOpen ? 'var(--am-accent-soft)' : 'transparent',
-            color: settingsOpen ? 'var(--am-accent-text)' : 'var(--text-secondary)'
-          }}
-        >
-          <Settings className="w-[15.5px] h-[15.5px]" />
-        </button>
+            {!sidebarCollapsed && (
+              <div className="am-sidebar-label-enter min-w-0 flex-1">
+                <div
+                  className="text-[13px] font-semibold tracking-[-0.012em] leading-[1.25] truncate"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  {accountTitle}
+                </div>
+                <div
+                  className="mt-[3px] text-[10.5px] font-medium leading-[1.2] flex items-center gap-1 min-w-0"
+                  style={{ color: subtitleColor }}
+                >
+                  {activeHealthy && (
+                    <ProviderBrandIcon
+                      provider={activeProvider}
+                      size={11}
+                      className={activeStatus.offline ? 'opacity-70 grayscale-[35%]' : 'opacity-95'}
+                    />
+                  )}
+                  <span className="truncate">{accountSubtitle}</span>
+                </div>
+              </div>
+            )}
+          </button>
+
+          <span
+            aria-hidden="true"
+            className={sidebarCollapsed ? 'w-5 h-px shrink-0' : 'w-px h-5 shrink-0'}
+            style={{ background: 'var(--divider)' }}
+          />
+
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            title="设置"
+            aria-label="打开设置"
+            aria-pressed={settingsOpen}
+            data-active={settingsOpen ? 'true' : 'false'}
+            className={`qianli-sidebar-settings-btn qianli-press-icon qianli-ripple shrink-0 rounded-[11px] flex items-center justify-center cursor-pointer ${
+              sidebarCollapsed ? 'w-[37px] h-[34px]' : 'w-[34px] h-[34px]'
+            }`}
+          >
+            <Settings className="qianli-sidebar-settings-icon w-[16px] h-[16px]" strokeWidth={1.85} />
+          </button>
+        </div>
       </div>
 
     </aside>
