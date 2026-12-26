@@ -14,6 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/static-nova/qianli-player/releases/latest/download/Qianli-Setup-x64.exe"><strong>下载最新版浅璃（Windows x64 安装包）</strong></a>
+  · <a href="https://github.com/static-nova/qianli-player/releases/latest/download/Qianli-Portable-x64.exe">便携版（Portable x64）</a>
   · <a href="https://github.com/static-nova/qianli-player/releases/latest">查看最新版本</a>
 </p>
 
@@ -21,10 +22,10 @@
 
 ## 版本与升级
 
-当前分支为内部候选版 `0.2.0-rc.1`，尚未放行；`main` 与 `release/v0.2.0` 分支均已同步至最新 `0.2.0-rc.1` 开发进展。上方链接指向公开稳定版。候选包按未签名处理，SHA-256 只能核对文件是否一致。详见[变更日志](CHANGELOG.md)。
+当前正式版本为 `0.2.0`（标签 [v0.2.0](https://github.com/static-nova/qianli-player/releases/tag/v0.2.0)），上方链接指向最新正式版安装包与便携版。Windows 产物目前按未签名处理，SHA-256 仅用于校验文件完整性。详见[变更日志](CHANGELOG.md)。
 
 1. 从托盘彻底退出，保留旧安装包，并将整个应用用户数据目录备份到仅本人可读的位置。设置导出不包含登录状态和完整队列。
-2. 在线更新默认关闭。安装版手动覆盖安装 `Qianli-Setup-x64.exe`，便携版仅替换 `Qianli-Portable-x64.exe`。内部 RC 转正式版也需手动升级。
+2. 在线更新默认关闭。安装版手动覆盖安装 `Qianli-Setup-x64.exe`，便携版仅替换 `Qianli-Portable-x64.exe`。从 0.1.0 或内部 RC 升级至 0.2.0 正式版均需手动覆盖升级。
 3. 启动后核对账号、歌单与队列。需回滚时先退出并另存新版数据。回滚会丢失快照后的本地变更。仅在身份未变且从未退出或撤销授权时，才可在同一 Windows 账号下恢复旧版和完整快照。
 4. 若曾退出、换号、撤销授权、凭据损坏或状态不明，请用干净旧版重新登录。只恢复已核实不含认证信息的业务数据。勿复制旧凭据、Cookie 或可导入会话的浏览器存储。无法确认时停止恢复。
 
