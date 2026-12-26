@@ -121,9 +121,9 @@ it('没有 ResizeObserver 时仍能按激活项重新定位胶囊', () => {
   try {
     render('A');
     const pill = host.querySelector('span')!;
-    expect(pill.style.transform).toBe('translate3d(0px, 0px, 0)');
+    expect(pill.style.transform).toBe('translate(0px, 0px)');
     render('B');
-    expect(pill.style.transform).toBe('translate3d(48px, 0px, 0)');
+    expect(pill.style.transform).toBe('translate(48px, 0px)');
   } finally { act(() => root.unmount()); }
 });
 

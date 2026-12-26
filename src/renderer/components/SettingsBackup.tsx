@@ -1,6 +1,6 @@
 import { ONLINE_PROVIDERS } from '@shared/providers';
 import { Download, Upload } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createBackup, parseBackup, restoreBackup } from '../stores/settings-backup';
 import { useAuthStore } from '../stores/auth-store';
 import { useUiStore } from '../stores/ui-store';
@@ -12,16 +12,32 @@ export function SettingsBackup() {
     return account.loggedIn && account.accountId ? [p + ':user:' + account.accountId] : [];
   });
   const input = useRef<HTMLInputElement>(null);
+  const revokeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastUrlRef = useRef<string | null>(null);
   const [pending, setPending] = useState<ReturnType<typeof parseBackup>>();
   const [isRestoring, setIsRestoring] = useState(false);
   const toast = useUiStore(s => s.showToast);
+
+  useEffect(() => () => {
+    if (revokeTimerRef.current) clearTimeout(revokeTimerRef.current);
+    if (lastUrlRef.current) URL.revokeObjectURL(lastUrlRef.current);
+  }, []);
+
   function download() {
+    if (revokeTimerRef.current) clearTimeout(revokeTimerRef.current);
+    if (lastUrlRef.current) URL.revokeObjectURL(lastUrlRef.current);
     const file = new Blob([JSON.stringify(createBackup(scope), null, 2)], { type:'application/json' });
+    const url = URL.createObjectURL(file);
+    lastUrlRef.current = url;
     const link = document.createElement('a');
-    link.href = URL.createObjectURL(file);
+    link.href = url;
     link.download = '浅璃设置-' + new Date().toISOString().slice(0,10) + '.json';
     link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    revokeTimerRef.current = setTimeout(() => {
+      URL.revokeObjectURL(url);
+      if (lastUrlRef.current === url) lastUrlRef.current = null;
+      revokeTimerRef.current = null;
+    }, 2000);
   }
 
   return (

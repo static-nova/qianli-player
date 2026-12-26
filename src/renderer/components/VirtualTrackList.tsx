@@ -1,6 +1,7 @@
-import { createProviderRecord, hasProviderCapability, isOnlineProviderId, ONLINE_PROVIDERS, PROVIDER_META } from '@shared/providers';
+import { hasProviderCapability, isOnlineProviderId, ONLINE_PROVIDERS, PROVIDER_META } from '@shared/providers';
 import { SafeViewTransition as ViewTransition } from '@renderer/utils/view-transition';
 import { startTransition, useCallback, useMemo, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { ListChecks, Play } from 'lucide-react';
 import type { UnifiedTrack } from '@shared/types';
 import { openTrackContextMenu } from './TrackContextMenu';
 import { useLibraryStore } from '@renderer/stores/library-store';
@@ -82,10 +83,18 @@ export function VirtualTrackList({
     if (!scrollEl) return;
 
     let rafId = 0;
+    let cachedOffsetTop = 0;
+
+    const measureOffset = () => {
+      const listEl = listRef.current;
+      if (!listEl) return;
+      const listRect = listEl.getBoundingClientRect();
+      const scrollRect = scrollEl.getBoundingClientRect();
+      cachedOffsetTop = listRect.top - scrollRect.top + scrollEl.scrollTop;
+    };
 
     const updateRange = () => {
       rafId = 0;
-      const listEl = listRef.current;
       const vpHeight = scrollEl.clientHeight || 600;
       const scrollTop = scrollEl.scrollTop;
 
@@ -96,13 +105,9 @@ export function VirtualTrackList({
         }
       }
 
-      if (!shouldVirtualize || !listEl) return;
+      if (!shouldVirtualize || !listRef.current) return;
 
-      const listRect = listEl.getBoundingClientRect();
-      const scrollRect = scrollEl.getBoundingClientRect();
-      const listOffsetTop = listRect.top - scrollRect.top + scrollTop;
-      const relScrollTop = Math.max(0, scrollTop - listOffsetTop);
-
+      const relScrollTop = Math.max(0, scrollTop - cachedOffsetTop);
       const nextStart = Math.max(0, Math.floor(relScrollTop / rowPitch) - overscan);
       const nextEnd = Math.min(
         tracks.length,
@@ -122,12 +127,18 @@ export function VirtualTrackList({
       }
     };
 
+    const onResize = () => {
+      measureOffset();
+      scheduleUpdate();
+    };
+
+    measureOffset();
     updateRange();
     scrollEl.addEventListener('scroll', scheduleUpdate, { passive: true });
 
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(scheduleUpdate);
+      observer = new ResizeObserver(onResize);
       observer.observe(scrollEl);
     }
 
@@ -139,15 +150,14 @@ export function VirtualTrackList({
   }, [scrollContainerRef, shouldVirtualize, tracks.length, rowPitch, overscan]);
 
   const playlists = useLibraryStore(s => s.playlists);
-  const likedIds = useLibraryStore(s => s.likedIds);
-  const liked = useMemo(() => createProviderRecord(id => new Set(likedIds[id])), [likedIds]);
-  const isLiked = (track: UnifiedTrack) => isOnlineProviderId(track.provider) && liked[track.provider].has(track.id);
+  const likedIdSets = useLibraryStore(s => s.likedIdSets);
+  const isLiked = (track: UnifiedTrack) => isOnlineProviderId(track.provider) && likedIdSets[track.provider].has(track.id);
   const [chosen, choose] = useState<Set<string> | null>(null);
   const anchor = useRef('');
   const [busy, setBusy] = useState(false);
   const cancel = useRef(false);
   useEffect(() => () => { cancel.current = true; }, []);
-  const selected = chosen ? tracks.filter(t => chosen.has(t.uid)) : [];
+  const selected = useMemo(() => (chosen ? tracks.filter(t => chosen.has(t.uid)) : []), [chosen, tracks]);
   const selectRow = useCallback((index: number, range: boolean) => {
     if (busy) return;
     const id = tracks[index].uid;
@@ -260,39 +270,104 @@ export function VirtualTrackList({
 
   const headerEl = chosen ? (
     <ViewTransition default="none" enter="glaze-disclosure-in" exit="glaze-disclosure-out">
-      <div className="sticky top-0 z-10 flex flex-wrap items-center gap-3 px-3 py-2 mb-1 rounded-xl bg-[var(--settings-card-bg)] backdrop-blur-xl text-xs">
-        <span>已选 {selected.length} 首</span>
-        {!busy && <>
-          <button onClick={() => choose(new Set(selected.length === tracks.length ? [] : tracks.map(t => t.uid)))}>
-            {selected.length === tracks.length ? '取消全选' : '全选'}</button>
-          <button
-            disabled={!selected.length}
-            onClick={() => {
-              const sourceId =
-                useUiStore.getState().activeView === 'playlist'
-                  ? useLibraryStore.getState().activePlaylist?.id
-                  : undefined;
-              void usePlayerStore
-                .getState()
-                .playTrack(selected[0], selected, sourceId ? { sourceId } : undefined);
-              startTransition(() => choose(null));
-            }}
-          >
-            播放所选
-          </button>
-          <button disabled={!selected.length} onClick={() => {
-            const count = usePlayerStore.getState().appendQueuePage(selected);
-            useUiStore.getState().showToast('已加入队列 ' + count + ' 首');
-            startTransition(() => choose(null));
-          }}>加入队列</button>
-          {lists.length > 0 && (
-            <select aria-label="收藏到歌单" className="max-w-36 bg-transparent" value="" onChange={e => void collect(e.target.value)}>
-              <option value="" disabled>收藏到歌单</option>
-              {lists.map(p => <option key={p.uid} value={p.uid}>{PROVIDER_META[p.provider].shortName} · {p.name}</option>)}
-            </select>
-          )}
-        </>}
-        <button className="ml-auto text-[var(--am-accent-text)]" onClick={() => { if (busy) cancel.current = true; else startTransition(() => choose(null)); }}>{busy ? '停止收藏' : '完成'}</button>
+      <div className="sticky top-0 z-10 mb-1.5 px-3 py-2 rounded-[12px] am-popover-vibrancy am-popover-surface flex flex-wrap items-center gap-2 text-[12px]">
+        <span
+          className="inline-flex items-center gap-1.5 pr-1 font-semibold tabular-nums"
+          style={{ color: 'var(--text-primary)' }}
+        >
+          <span
+            className="w-1.5 h-1.5 rounded-full shrink-0"
+            style={{ background: 'var(--am-accent)' }}
+            aria-hidden="true"
+          />
+          <span>已选 {selected.length} 首</span>
+        </span>
+        {!busy && (
+          <>
+            <button
+              type="button"
+              disabled={!selected.length}
+              onClick={() => {
+                const sourceId =
+                  useUiStore.getState().activeView === 'playlist'
+                    ? useLibraryStore.getState().activePlaylist?.id
+                    : undefined;
+                void usePlayerStore
+                  .getState()
+                  .playTrack(selected[0], selected, sourceId ? { sourceId } : undefined);
+                startTransition(() => choose(null));
+              }}
+              data-ripple="accent"
+              className="am-btn-primary qianli-ripple h-7 px-3 rounded-[8px] text-[11.5px] font-semibold inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+            >
+              <Play className="w-3 h-3 fill-current" aria-hidden="true" />
+              <span>播放所选</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                choose(new Set(selected.length === tracks.length ? [] : tracks.map((t) => t.uid)))
+              }
+              className="qianli-press qianli-ripple h-7 px-2.5 rounded-[8px] text-[11.5px] font-medium acrylic-hover cursor-pointer"
+              style={{
+                background: 'var(--surface-2)',
+                border: '1px solid var(--border-subtle)',
+                color: 'var(--text-primary)'
+              }}
+            >
+              {selected.length === tracks.length ? '取消全选' : '全选'}
+            </button>
+            <button
+              type="button"
+              disabled={!selected.length}
+              onClick={() => {
+                const count = usePlayerStore.getState().appendQueuePage(selected);
+                useUiStore.getState().showToast('已加入队列 ' + count + ' 首');
+                startTransition(() => choose(null));
+              }}
+              className="qianli-press qianli-ripple h-7 px-2.5 rounded-[8px] text-[11.5px] font-medium acrylic-hover disabled:opacity-40 cursor-pointer"
+              style={{
+                background: 'var(--surface-2)',
+                border: '1px solid var(--border-subtle)',
+                color: 'var(--text-primary)'
+              }}
+            >
+              加入队列
+            </button>
+            {lists.length > 0 && (
+              <select
+                aria-label="收藏到歌单"
+                className="am-select h-7 max-w-[156px] rounded-[8px] text-[11.5px] font-medium truncate cursor-pointer"
+                value=""
+                onChange={(e) => void collect(e.target.value)}
+              >
+                <option value="" disabled>
+                  收藏到歌单
+                </option>
+                {lists.map((p) => (
+                  <option key={p.uid} value={p.uid}>
+                    {PROVIDER_META[p.provider].shortName} · {p.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </>
+        )}
+        <button
+          type="button"
+          className="ml-auto qianli-press qianli-ripple h-7 px-3 rounded-[8px] text-[11.5px] font-semibold cursor-pointer"
+          style={{
+            background: 'var(--am-accent-soft)',
+            color: 'var(--am-accent-text)',
+            border: '1px solid var(--am-accent-border)'
+          }}
+          onClick={() => {
+            if (busy) cancel.current = true;
+            else startTransition(() => choose(null));
+          }}
+        >
+          {busy ? '停止收藏' : '完成'}
+        </button>
       </div>
     </ViewTransition>
   ) : showHeader && tracks.length > 0 ? (
@@ -305,7 +380,16 @@ export function VirtualTrackList({
     >
       <span className="w-7 text-center shrink-0">#</span>
       <span className="flex-1 min-w-0">歌曲</span>
-      <button type="button" className="text-[var(--am-accent-text)]" title="Ctrl 多选，Shift 连选" onClick={() => startTransition(() => choose(new Set()))}>多选</button>
+      <button
+        type="button"
+        className="qianli-press h-[22px] px-2 rounded-[6px] text-[11px] font-medium inline-flex items-center gap-1 acrylic-hover cursor-pointer shrink-0"
+        style={{ color: 'var(--text-secondary)' }}
+        title="Ctrl 多选，Shift 连选"
+        onClick={() => startTransition(() => choose(new Set()))}
+      >
+        <ListChecks className="w-3 h-3" aria-hidden="true" />
+        <span>多选</span>
+      </button>
       {!hideAlbumColumn && (
         <span className="hidden md:block w-[26%] lg:w-[28%] shrink-0 pr-2">专辑</span>
       )}
@@ -355,7 +439,7 @@ export function VirtualTrackList({
       >
         <div
           className="absolute inset-x-0 top-0 space-y-0.5"
-          style={{ transform: `translate3d(0, ${safeStart * rowPitch}px, 0)` }}
+          style={{ transform: `translateY(${safeStart * rowPitch}px)` }}
         >
           {visibleSlice.map((track, offset) => {
             const idx = safeStart + offset;

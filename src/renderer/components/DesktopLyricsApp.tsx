@@ -1,5 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Lock, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react';
+import { installClickFeedback } from '@renderer/utils/click-feedback';
 import {
   DESKTOP_LYRICS_DEFAULT_HEIGHT,
   DESKTOP_LYRICS_DEFAULT_WIDTH,
@@ -188,6 +189,10 @@ export function DesktopLyricsApp() {
     lastScreenY: number;
   } | null>(null);
   const lastWheelZoomAtRef = useRef(0);
+
+  useEffect(() => {
+    return installClickFeedback(document);
+  }, []);
 
   useEffect(() => {
     const off = window.qianliAPI?.onDesktopLyricsState?.((next) => {
@@ -391,14 +396,17 @@ export function DesktopLyricsApp() {
               : 'opacity-0 -translate-y-[3px] group-hover:translate-y-0 group-focus-within:translate-y-0 group-hover:opacity-100 group-focus-within:opacity-100'
           }`}
           style={{
-            background: isDark ? 'rgba(14, 18, 28, 0.56)' : 'rgba(248, 250, 254, 0.70)',
+            background: isDark
+              ? 'linear-gradient(180deg, rgba(32, 34, 42, 0.62) 0%, rgba(20, 22, 28, 0.70) 100%)'
+              : 'linear-gradient(180deg, rgba(255, 255, 255, 0.76) 0%, rgba(246, 248, 252, 0.84) 100%)',
             border: isDark
-              ? '1px solid rgba(255, 255, 255, 0.16)'
-              : '1px solid rgba(15, 23, 42, 0.12)',
-            backdropFilter: 'blur(14px)',
+              ? '1px solid rgba(255, 255, 255, 0.15)'
+              : '1px solid rgba(15, 23, 42, 0.10)',
+            backdropFilter: 'blur(20px) saturate(165%)',
+            WebkitBackdropFilter: 'blur(20px) saturate(165%)',
             boxShadow: isDark
-              ? '0 8px 24px rgba(0, 0, 0, 0.30)'
-              : '0 8px 22px rgba(15, 23, 42, 0.12)'
+              ? '0 10px 28px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+              : '0 8px 24px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.94)'
           }}
           aria-hidden="true"
         >
@@ -444,13 +452,20 @@ export function DesktopLyricsApp() {
       {!locked && resizingEdge && (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute bottom-1.5 left-2.5 z-40 px-1.5 py-0.5 rounded-full text-[10px] font-medium tabular-nums"
+          className="pointer-events-none absolute bottom-1.5 left-2.5 z-40 px-2 py-0.5 rounded-full text-[10px] font-medium tabular-nums"
           style={{
-            background: isDark ? 'rgba(24, 29, 44, 0.86)' : 'rgba(255, 255, 255, 0.90)',
+            background: isDark
+              ? 'linear-gradient(180deg, rgba(38, 40, 48, 0.88) 0%, rgba(24, 26, 33, 0.92) 100%)'
+              : 'linear-gradient(180deg, rgba(255, 255, 255, 0.90) 0%, rgba(246, 248, 252, 0.94) 100%)',
             border: isDark
               ? '1px solid rgba(255, 255, 255, 0.14)'
               : '1px solid rgba(15, 23, 42, 0.10)',
-            color: isDark ? 'rgba(248, 250, 252, 0.92)' : 'rgba(18, 23, 34, 0.86)'
+            backdropFilter: 'blur(24px) saturate(175%)',
+            WebkitBackdropFilter: 'blur(24px) saturate(175%)',
+            color: isDark ? 'rgba(255, 255, 255, 0.94)' : 'rgba(28, 28, 30, 0.92)',
+            boxShadow: isDark
+              ? '0 6px 16px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+              : '0 4px 12px rgba(15, 23, 42, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.95)'
           }}
         >
           {winSize.width} × {winSize.height}
@@ -466,12 +481,18 @@ export function DesktopLyricsApp() {
               : 'opacity-0 -translate-y-[3px] group-hover:translate-y-0 group-focus-within:translate-y-0 group-hover:opacity-100 group-focus-within:opacity-100'
           }`}
           style={{
-            background: isDark ? 'rgba(24, 29, 44, 0.82)' : 'rgba(255, 255, 255, 0.88)',
+            background: isDark
+              ? 'linear-gradient(180deg, rgba(38, 40, 48, 0.88) 0%, rgba(24, 26, 33, 0.92) 100%)'
+              : 'linear-gradient(180deg, rgba(255, 255, 255, 0.90) 0%, rgba(246, 248, 252, 0.94) 100%)',
             border: isDark
               ? '1px solid rgba(255, 255, 255, 0.14)'
               : '1px solid rgba(15, 23, 42, 0.10)',
-            color: isDark ? 'rgba(248, 250, 252, 0.92)' : 'rgba(18, 23, 34, 0.88)',
-            boxShadow: '0 4px 10px rgba(0, 0, 0, 0.20)'
+            backdropFilter: 'blur(24px) saturate(175%)',
+            WebkitBackdropFilter: 'blur(24px) saturate(175%)',
+            color: isDark ? 'rgba(255, 255, 255, 0.94)' : 'rgba(28, 28, 30, 0.92)',
+            boxShadow: isDark
+              ? '0 8px 20px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.15)'
+              : '0 6px 18px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.96)'
           }}
         >
           <button
@@ -479,7 +500,9 @@ export function DesktopLyricsApp() {
             onClick={() => sendCommand('prev')}
             title="上一首"
             aria-label="上一首"
-            className={`w-5 h-5 rounded-full flex items-center justify-center ${toolbarBtnHoverClass} cursor-pointer transition-colors`}
+            data-btn="icon"
+            data-size="xs"
+            className={`w-5 h-5 rounded-full flex items-center justify-center ${toolbarBtnHoverClass} cursor-pointer`}
           >
             <SkipBack className="w-3 h-3" />
           </button>
@@ -488,7 +511,9 @@ export function DesktopLyricsApp() {
             onClick={() => sendCommand('play-pause')}
             title={isPlaying ? '暂停' : '播放'}
             aria-label={isPlaying ? '暂停' : '播放'}
-            className={`w-5 h-5 rounded-full flex items-center justify-center ${toolbarBtnHoverClass} cursor-pointer transition-colors`}
+            data-btn="icon"
+            data-size="xs"
+            className={`w-5 h-5 rounded-full flex items-center justify-center ${toolbarBtnHoverClass} cursor-pointer`}
           >
             {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3 ml-0.5" />}
           </button>
@@ -497,7 +522,9 @@ export function DesktopLyricsApp() {
             onClick={() => sendCommand('next')}
             title="下一首"
             aria-label="下一首"
-            className={`w-5 h-5 rounded-full flex items-center justify-center ${toolbarBtnHoverClass} cursor-pointer transition-colors`}
+            data-btn="icon"
+            data-size="xs"
+            className={`w-5 h-5 rounded-full flex items-center justify-center ${toolbarBtnHoverClass} cursor-pointer`}
           >
             <SkipForward className="w-3 h-3" />
           </button>
@@ -512,7 +539,9 @@ export function DesktopLyricsApp() {
             onClick={() => sendCommand('font-down')}
             title={`缩小字号（当前 ${fontSize}px，也可 Ctrl + 滚轮调节）`}
             aria-label="缩小桌面歌词字号"
-            className={`h-5 px-1 rounded-full flex items-center justify-center text-[10px] font-semibold leading-none ${toolbarBtnHoverClass} cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-colors`}
+            data-btn="icon"
+            data-size="xs"
+            className={`h-5 px-1 rounded-full flex items-center justify-center text-[10px] font-semibold leading-none ${toolbarBtnHoverClass} cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed`}
           >
             A-
           </button>
@@ -522,7 +551,9 @@ export function DesktopLyricsApp() {
             onClick={() => sendCommand('font-up')}
             title={`放大字号（当前 ${fontSize}px，也可 Ctrl + 滚轮调节）`}
             aria-label="放大桌面歌词字号"
-            className={`h-5 px-1 rounded-full flex items-center justify-center text-[10px] font-semibold leading-none ${toolbarBtnHoverClass} cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-colors`}
+            data-btn="icon"
+            data-size="xs"
+            className={`h-5 px-1 rounded-full flex items-center justify-center text-[10px] font-semibold leading-none ${toolbarBtnHoverClass} cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed`}
           >
             A+
           </button>
@@ -536,7 +567,9 @@ export function DesktopLyricsApp() {
             onClick={() => sendCommand('toggle-lock')}
             title="锁定桌面歌词（鼠标穿透）"
             aria-label="锁定桌面歌词"
-            className={`w-5 h-5 rounded-full flex items-center justify-center ${toolbarBtnHoverClass} cursor-pointer transition-colors`}
+            data-btn="icon"
+            data-size="xs"
+            className={`w-5 h-5 rounded-full flex items-center justify-center ${toolbarBtnHoverClass} cursor-pointer`}
           >
             <Lock className="w-3 h-3" />
           </button>
@@ -545,7 +578,10 @@ export function DesktopLyricsApp() {
             onClick={() => sendCommand('close')}
             title="关闭桌面歌词"
             aria-label="关闭桌面歌词"
-            className={`w-5 h-5 rounded-full flex items-center justify-center ${closeBtnHoverClass} cursor-pointer transition-colors`}
+            data-btn="icon"
+            data-size="xs"
+            data-tone="danger"
+            className={`w-5 h-5 rounded-full flex items-center justify-center ${closeBtnHoverClass} cursor-pointer`}
           >
             <X className="w-3 h-3" />
           </button>

@@ -15,6 +15,8 @@ import type { QrLoginSession } from '@shared/types';
 import { useAuthStore } from '@renderer/stores/auth-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { usePresence } from '@renderer/utils/use-presence';
+import { ProviderBrandIcon } from './ProviderBrandIcon';
+import { SlidingPill } from './SlidingIndicator';
 
 const MAX_QR_POLL_ERRORS = 5;
 const MAX_QR_POLL_DURATION_MS = 3 * 60_000;
@@ -320,15 +322,36 @@ export function AuthModal() {
         {/* 主体内容 */}
         <div className="p-5 space-y-4 overflow-y-auto thin-scroll">
           {ONLINE_PROVIDERS.length > 1 && (
-            <div className="flex rounded-xl p-1 bg-[var(--surface-1)]">
-              {ONLINE_PROVIDERS.map(id => (
-                <button key={id} type="button" aria-pressed={id === provider}
-                  onClick={() => openAuthModal(id)}
-                  className="flex-1 rounded-lg py-2 text-xs font-medium cursor-pointer"
-                  style={id === provider ? { background: getProviderDescriptor(id).badgeBg, color: getProviderDescriptor(id).badgeText } : {color:'var(--text-secondary)'}}>
-                  {getProviderDescriptor(id).name}
-                </button>
-              ))}
+            <div
+              className="relative isolate grid grid-cols-2 gap-1 p-1 rounded-[11px]"
+              style={{
+                background: 'var(--surface-1)',
+                border: '1px solid var(--divider)'
+              }}
+            >
+              <SlidingPill className="rounded-[8px]" />
+              {ONLINE_PROVIDERS.map(id => {
+                const active = id === provider;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    data-btn="secondary"
+                    data-active={active ? 'true' : 'false'}
+                    aria-pressed={active}
+                    onClick={() => openAuthModal(id)}
+                    className="am-segmented-item qianli-press qianli-ripple h-8 rounded-[8px] text-[12px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    style={active ? undefined : { color: 'var(--text-secondary)' }}
+                  >
+                    <ProviderBrandIcon
+                      provider={id}
+                      size={15}
+                      className={active ? 'opacity-100' : 'opacity-65'}
+                    />
+                    <span>{getProviderDescriptor(id).name}</span>
+                  </button>
+                );
+              })}
             </div>
           )}
           {/* 已连接账号卡片 */}
@@ -383,6 +406,8 @@ export function AuthModal() {
               <button
                 type="button"
                 onClick={() => void handleLogout()}
+                data-btn="secondary"
+                data-tone="danger"
                 className="qianli-press qianli-ripple h-8 px-2.5 rounded-lg text-[12px] inline-flex items-center gap-1 text-[var(--text-secondary)] hover:bg-rose-500/15 hover:text-rose-500 shrink-0 cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
@@ -422,12 +447,35 @@ export function AuthModal() {
 
           {auth.qr && <div className="space-y-3">
             {shouldRunQr && auth.qrVariants && (
-              <div className="flex justify-center gap-2">
-                {auth.qrVariants.map(v => <button type="button" key={v.id}
-                  aria-pressed={v.id === variant?.id} onClick={() => v.id === variant?.id ? setQrReloadSeq(n => n + 1) : setChannel(v.id)}
-                  className="rounded-full px-3 py-1 text-xs cursor-pointer aria-pressed:bg-[var(--surface-2)] aria-pressed:text-[var(--am-accent-text)]">
-                  {v.label}扫码
-                </button>)}
+              <div className="flex justify-center gap-1.5">
+                {auth.qrVariants.map(v => {
+                  const selected = v.id === variant?.id;
+                  return (
+                    <button
+                      type="button"
+                      key={v.id}
+                      data-btn="secondary"
+                      aria-pressed={selected}
+                      onClick={() => (selected ? setQrReloadSeq(n => n + 1) : setChannel(v.id))}
+                      className="qianli-press qianli-ripple rounded-full h-7 px-3 text-[11.5px] font-medium cursor-pointer acrylic-hover"
+                      style={
+                        selected
+                          ? {
+                              background: 'var(--pill-active-bg)',
+                              color: 'var(--pill-active-text)',
+                              boxShadow: '0 1px 3px rgba(0, 0, 0, 0.14), inset 0 0.5px 0 rgba(255, 255, 255, 0.18)'
+                            }
+                          : {
+                              background: 'var(--surface-1)',
+                              border: '1px solid var(--divider)',
+                              color: 'var(--text-secondary)'
+                            }
+                      }
+                    >
+                      {v.label}扫码
+                    </button>
+                  );
+                })}
               </div>
             )}
             {isHealthy && !forceQr ? (
@@ -469,6 +517,7 @@ export function AuthModal() {
                       <button
                         type="button"
                         onClick={() => setQrReloadSeq((n) => n + 1)}
+                        data-btn="primary"
                         data-ripple="accent"
                         className="qianli-press qianli-ripple h-7 px-3 rounded-lg bg-white text-slate-900 text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
                       >
@@ -486,7 +535,7 @@ export function AuthModal() {
                       ? '请点击上方刷新按钮重新获取二维码'
                       : qrState === 'loading' ? '正在获取二维码…' : qrState === 'error' ? qrError : '请使用手机「' + (variant?.label ?? name) + '」扫码登录'}
                 </p>
-                {qrState === 'waiting' && <button type="button" onClick={() => setQrReloadSeq(n => n + 1)}
+                {qrState === 'waiting' && <button type="button" data-btn="ghost" onClick={() => setQrReloadSeq(n => n + 1)}
                   className="mt-2 text-xs cursor-pointer text-[var(--am-accent-text)]">刷新二维码</button>}
                 <p className="text-[11px] mt-1" style={{ color: 'var(--text-muted)' }}>
                   登录凭证通过 Windows safeStorage 加密保存，不接触明文密码

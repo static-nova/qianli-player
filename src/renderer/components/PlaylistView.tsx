@@ -376,12 +376,14 @@ export function PlaylistView() {
           >
             {showCoverImg ? (
               <ViewTransition name={artworkName(morph, activePlaylist.uid)} default="none" share="glaze-art-morph">
-                <img
-                  src={activePlaylist.coverUrl}
-                  alt={activePlaylist.name}
-                  onError={() => setCoverBrokenUid(activePlaylist.uid)}
-                  className="w-full h-full object-cover"
-                />
+                <div className="w-full h-full overflow-hidden">
+                  <img
+                    src={activePlaylist.coverUrl}
+                    alt={activePlaylist.name}
+                    onError={() => setCoverBrokenUid(activePlaylist.uid)}
+                    className="w-full h-full object-cover scale-[1.016]"
+                  />
+                </div>
               </ViewTransition>
             ) : activePlaylist.isLiked ? (
               <Heart
@@ -454,7 +456,9 @@ export function PlaylistView() {
                     <button
                       type="button"
                       onClick={() => setEditorModal({ open: true, mode: 'delete' })}
-                      className="qianli-press qianli-ripple h-9 px-3.5 rounded-[10px] text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:bg-rose-500/15 hover:text-rose-500 transition-colors cursor-pointer"
+                      data-btn="secondary"
+                      data-tone="danger"
+                      className="qianli-press qianli-ripple h-9 px-3.5 rounded-[10px] text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:bg-rose-500/15 hover:text-rose-500 cursor-pointer"
                       style={{
                         background: 'var(--surface-1)',
                         color: 'var(--text-secondary)',
@@ -537,7 +541,7 @@ export function PlaylistView() {
                 </div>
 
                 <div
-                  className="h-[34px] w-full sm:w-[216px] lg:w-[248px] max-w-full px-3 rounded-[9px] flex items-center gap-2 transition-colors"
+                  className="am-search-field h-[34px] w-full sm:w-[216px] lg:w-[248px] max-w-full px-3 rounded-[9px] flex items-center gap-2 transition-colors"
                   style={{
                     background: 'var(--surface-1)',
                     border: '1px solid var(--divider)'

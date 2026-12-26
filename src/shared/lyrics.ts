@@ -349,10 +349,16 @@ const GAP_LEAD_IN_MS = 4500;
 const GAP_TAIL_OUT_MS = 1200;
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+const COMPLEX_TEXT_RE = /[^\u0000-\u02ff\u2000-\u200b\u3000-\u9fff\uac00-\ud7af\uff00-\uffef]/;
+const preparedLyricsCache = new WeakMap<LyricLine[], Map<number, LyricLine[]>>();
 
 /** 仅用于播放展示。保留原生逐字时间，普通歌词按可见字素分配句内进度。 */
 export function preparePlaybackLyrics(lines: LyricLine[], durationMs: number): LyricLine[] {
   if (!lines.length) return lines;
+  const cachedByDur = preparedLyricsCache.get(lines);
+  const cached = cachedByDur?.get(durationMs);
+  if (cached) return cached;
+
   const plain = lines.every(line => line.timeMs === 0 && !line.words?.length && !line.endMs);
   const step = durationMs > 0 ? durationMs / lines.length : GAP_LEAD_IN_MS;
   const timed = plain
@@ -360,7 +366,7 @@ export function preparePlaybackLyrics(lines: LyricLine[], durationMs: number): L
     : lines;
 
   let next = 0;
-  return timed.map((line, i) => {
+  const result = timed.map((line, i) => {
     if (line.words?.some(word => word.durationMs > 0) || !line.text.trim()) return line;
     const { timeMs, text } = line;
     next = Math.max(next, i + 1);
@@ -373,19 +379,44 @@ export function preparePlaybackLyrics(lines: LyricLine[], durationMs: number): L
     // 拉丁字母按词扫色，避免分割连字。空格跟随前一个词，不单独占用时间。
     const parts: { text: string; weight: number }[] = [];
     let total = 0;
-    for (const { segment } of graphemes.segment(text)) {
-      const prev = parts.at(-1);
-      if (prev && /^\s+$/.test(segment)) {
-        prev.text += segment;
-        continue;
+    if (!COMPLEX_TEXT_RE.test(text)) {
+      // 快路径：纯 ASCII/CJK/韩文跳过 Intl.Segmenter，避免高频逐字构造迭代器
+      for (let idx = 0; idx < text.length; idx++) {
+        const ch = text[idx];
+        const prev = parts.length > 0 ? parts[parts.length - 1] : undefined;
+        if (prev && (ch === ' ' || ch === '\t' || ch === '\u3000')) {
+          prev.text += ch;
+          continue;
+        }
+        const isLatin = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === "'" || ch === '’';
+        if (prev && isLatin) {
+          const last = prev.text[prev.text.length - 1];
+          const prevLatin = (last >= 'a' && last <= 'z') || (last >= 'A' && last <= 'Z') || last === "'" || last === '’';
+          if (prevLatin) {
+            prev.text += ch;
+            prev.weight++;
+            total++;
+            continue;
+          }
+        }
+        parts.push({ text: ch, weight: 1 });
+        total++;
       }
-      if (prev && /[a-zA-Z'’]$/.test(prev.text) && /^[a-zA-Z'’]$/.test(segment)) {
-        prev.text += segment;
-        prev.weight++;
-      } else {
-        parts.push({ text: segment, weight: 1 });
+    } else {
+      for (const { segment } of graphemes.segment(text)) {
+        const prev = parts.at(-1);
+        if (prev && /^\s+$/.test(segment)) {
+          prev.text += segment;
+          continue;
+        }
+        if (prev && /[a-zA-Z'’]$/.test(prev.text) && /^[a-zA-Z'’]$/.test(segment)) {
+          prev.text += segment;
+          prev.weight++;
+        } else {
+          parts.push({ text: segment, weight: 1 });
+        }
+        total++;
       }
-      total++;
     }
     let consumed = 0;
     let cursor = timeMs;
@@ -397,6 +428,14 @@ export function preparePlaybackLyrics(lines: LyricLine[], durationMs: number): L
     });
     return { ...line, endMs, words };
   });
+
+  if (cachedByDur) {
+    if (cachedByDur.size > 4) cachedByDur.delete(cachedByDur.keys().next().value!);
+    cachedByDur.set(durationMs, result);
+  } else {
+    preparedLyricsCache.set(lines, new Map([[durationMs, result]]));
+  }
+  return result;
 }
 
 /**

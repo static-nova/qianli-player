@@ -176,31 +176,68 @@ export interface TrayMenuControllerOptions {
   preloadPath?: string;
   rendererUrl?: string;
   indexHtmlPath?: string;
+  /** 隐藏闲置超过该毫秒数后销毁渲染进程以回收 ~100MB 内存（0 表示常驻）。默认 45s。 */
+  idleDestroyMs?: number;
 }
+
+const DEFAULT_IDLE_DESTROY_MS = 45_000;
 
 /**
  * 自定义琉璃系统托盘弹窗控制器：
- * 维护单一无边框置顶窗口，支持后台预热、右键锚定弹出、失焦自动隐藏与状态同步。
+ * 维护单一无边框置顶窗口，支持按需创建、右键锚定弹出、失焦自动隐藏与闲置进程回收。
  */
 export class TrayMenuController {
   private win: BrowserWindow | null = null;
   private ready = false;
   private readyTimer?: ReturnType<typeof setTimeout>;
+  private idleDestroyTimer?: ReturnType<typeof setTimeout>;
   private pendingReveal = false;
   private isDestroying = false;
   private lastHiddenByBlurAt = 0;
   private lastAnchor?: { point: Point; layout: string; radius: number };
   private state: TrayMenuState;
   private readonly options: TrayMenuControllerOptions;
+  private readonly idleDestroyMs: number;
 
   constructor(options: TrayMenuControllerOptions = {}) {
     this.options = options;
+    this.idleDestroyMs =
+      typeof options.idleDestroyMs === 'number' && Number.isFinite(options.idleDestroyMs) && options.idleDestroyMs >= 0
+        ? options.idleDestroyMs
+        : DEFAULT_IDLE_DESTROY_MS;
     this.state = {
       windowMaterial: 'acrylic',
       theme: options.initialTheme === 'light' ? 'light' : 'dark',
       visible: false,
       openSeq: 0
     };
+  }
+
+  private clearIdleDestroyTimer(): void {
+    if (this.idleDestroyTimer) {
+      clearTimeout(this.idleDestroyTimer);
+      this.idleDestroyTimer = undefined;
+    }
+  }
+
+  private scheduleIdleDestroy(): void {
+    this.clearIdleDestroyTimer();
+    if (this.idleDestroyMs <= 0 || this.isDestroying) return;
+    this.idleDestroyTimer = setTimeout(() => {
+      this.idleDestroyTimer = undefined;
+      if (this.isDestroying || !this.win || this.win.isDestroyed() || this.win.isVisible()) return;
+      const target = this.win;
+      this.win = null;
+      this.ready = false;
+      this.pendingReveal = false;
+      clearTimeout(this.readyTimer);
+      try {
+        target.destroy();
+      } catch {
+        // 忽略闲置回收异常
+      }
+    }, this.idleDestroyMs);
+    this.idleDestroyTimer.unref?.();
   }
 
   getWindow(): BrowserWindow | null {
@@ -317,7 +354,8 @@ export class TrayMenuController {
         sandbox: true,
         webSecurity: true,
         allowRunningInsecureContent: false,
-        backgroundThrottling: false,
+        backgroundThrottling: true,
+        spellcheck: false,
         additionalArguments: [
           '--qianli-window=tray-menu',
           '--qianli-theme=' + this.state.theme,
@@ -388,6 +426,7 @@ export class TrayMenuController {
   /** 启动后静默预热隐藏窗口，使首次右键托盘即可瞬时弹出无白屏。 */
   prewarm(): void {
     if (this.isDestroying) return;
+    this.clearIdleDestroyTimer();
     try {
       this.ensureWindow();
     } catch (err) {
@@ -414,6 +453,7 @@ export class TrayMenuController {
 
   showAt(trayBounds?: Partial<Rectangle> | null, cursorPoint?: Partial<Point> | null): void {
     if (this.isDestroying) return;
+    this.clearIdleDestroyTimer();
     const win = this.ensureWindow();
     const displays = this.getDisplays();
     // 溢出面板有时只返回旧任务栏矩形。仅在同一布局、同一图标格附近复用锚点。
@@ -491,11 +531,13 @@ export class TrayMenuController {
       this.state = { ...this.state, visible: false };
       this.pushStateToWindow(win);
     }
+    this.scheduleIdleDestroy();
   }
 
   destroy(): void {
     this.isDestroying = true;
     this.pendingReveal = false;
+    this.clearIdleDestroyTimer();
     const target = this.win;
     this.win = null;
     clearTimeout(this.readyTimer);

@@ -25,6 +25,13 @@ import { useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 import { useActiveQueue } from '@renderer/stores/use-active-queue';
 import { useUiStore } from '@renderer/stores/ui-store';
+import {
+  createCoverProfileFromPair,
+  deriveImmersiveOverlayTokens,
+  deriveImmersiveStagePalette,
+  extractCoverColorProfile,
+  type CoverColorProfile
+} from '@renderer/audio/cover-palette';
 import { QualityPicker } from './QualityPicker';
 import { VolumeSlider } from './VolumeSlider';
 import { CrossfadeImage } from './CrossfadeImage';
@@ -44,6 +51,8 @@ function formatTime(ms: number): string {
   const sec = totalSec % 60;
   return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
 }
+
+export { deriveImmersiveStagePalette };
 
 interface ActiveKaraokeLineProps {
   words: LyricWord[];
@@ -176,14 +185,12 @@ const ActiveKaraokeLine = memo(function ActiveKaraokeLine({
     };
   }, [words, draggingMs, hidden]);
 
+  void isDark;
   return (
     <span
       className="am-karaoke-line"
       style={{
-        ['--am-karaoke-filled' as string]: isDark ? '#ffffff' : '#101522',
-        ['--am-karaoke-unfilled' as string]: isDark
-          ? 'rgba(255, 255, 255, 0.36)'
-          : 'rgba(16, 21, 34, 0.30)'
+        ['--am-karaoke-filled' as string]: 'var(--am-ink-primary)'
       }}
     >
       {words.map((word, idx) => (
@@ -253,7 +260,7 @@ const ImmersiveProgressBar = memo(function ImmersiveProgressBar({
         <div
           className="am-capsule-track pointer-events-none relative w-full h-[5px] rounded-full overflow-hidden transition-transform duration-200"
           style={{
-            background: isDark ? 'rgba(255,255,255,0.20)' : 'rgba(15,23,42,0.14)'
+            background: 'var(--am-track-bg)'
           }}
         >
           <div
@@ -261,7 +268,7 @@ const ImmersiveProgressBar = memo(function ImmersiveProgressBar({
             style={{
               transformOrigin: 'left center',
               transform: `scaleX(${progressPct / 100})`,
-              background: 'var(--text-primary)'
+              background: 'var(--am-track-fill)'
             }}
           />
         </div>
@@ -581,9 +588,9 @@ const ImmersiveLyricsStage = memo(function ImmersiveLyricsStage({
 
   const isCentered = lyricAlign === 'center';
   const sizeClasses = LYRIC_SIZE_CLASSES[lyricFontSize];
-  const inkBase = isDark ? '#ffffff' : '#101522';
-  const inkSub = isDark ? 'rgba(255, 255, 255, 0.84)' : 'rgba(16, 21, 34, 0.72)';
-  const inkRoma = isDark ? 'rgba(255, 255, 255, 0.66)' : 'rgba(16, 21, 34, 0.56)';
+  const inkBase = 'var(--am-ink-primary)';
+  const inkSub = 'var(--am-ink-secondary)';
+  const inkRoma = 'var(--am-ink-muted)';
 
   const interludeDots = (
     <div
@@ -594,21 +601,21 @@ const ImmersiveLyricsStage = memo(function ImmersiveLyricsStage({
         className="am-interlude-dot-1 w-[11px] h-[11px] rounded-full"
         style={{
           background: inkBase,
-          boxShadow: isDark ? '0 0 14px rgba(255, 255, 255, 0.45)' : 'none'
+          boxShadow: 'var(--am-dot-glow)'
         }}
       />
       <span
         className="am-interlude-dot-2 w-[11px] h-[11px] rounded-full"
         style={{
           background: inkBase,
-          boxShadow: isDark ? '0 0 14px rgba(255, 255, 255, 0.45)' : 'none'
+          boxShadow: 'var(--am-dot-glow)'
         }}
       />
       <span
         className="am-interlude-dot-3 w-[11px] h-[11px] rounded-full"
         style={{
           background: inkBase,
-          boxShadow: isDark ? '0 0 14px rgba(255, 255, 255, 0.45)' : 'none'
+          boxShadow: 'var(--am-dot-glow)'
         }}
       />
     </div>
@@ -661,10 +668,11 @@ const ImmersiveLyricsStage = memo(function ImmersiveLyricsStage({
           </p>
           <button
             type="button"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => ensureCurrentTrackLyrics()}
             className="qianli-press qianli-ripple h-8 px-4 rounded-full text-[12.5px] font-medium cursor-pointer"
             style={{
-              background: isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.08)',
+              background: 'var(--pill-bg)',
               color: inkBase,
               border: '1px solid var(--divider)'
             }}
@@ -703,7 +711,7 @@ const ImmersiveLyricsStage = memo(function ImmersiveLyricsStage({
                 data-near="true"
                 className="am-cascade-row"
                 style={{
-                  transform: `translate3d(0, ${-cameraY}px, 0)`,
+                  transform: `translateY(${-cameraY}px)`,
                   transitionDelay: '0ms'
                 }}
               >
@@ -733,23 +741,6 @@ const ImmersiveLyricsStage = memo(function ImmersiveLyricsStage({
                 }
               }
 
-              const blurPx =
-                !lyricBlur || !nearViewport || isActive || isManualScrolling
-                  ? 0
-                  : passed
-                    ? dist === 1
-                      ? 1.35
-                      : dist === 2
-                        ? 2.35
-                        : 3.4
-                    : dist === 1
-                      ? 0.75
-                      : dist === 2
-                        ? 1.65
-                        : dist === 3
-                          ? 2.5
-                          : 3.35;
-
               const opacity = isActive
                 ? 1
                 : isManualScrolling
@@ -758,21 +749,21 @@ const ImmersiveLyricsStage = memo(function ImmersiveLyricsStage({
                     ? 0
                     : passed
                       ? dist === 1
-                        ? 0.25
+                        ? 0.28
                         : dist === 2
-                          ? 0.16
-                          : 0.10
+                          ? 0.18
+                          : 0.11
                       : dist === 1
-                        ? 0.48
+                        ? 0.44
                         : dist === 2
-                          ? 0.34
+                          ? 0.30
                           : dist === 3
-                            ? 0.22
-                            : 0.14;
+                            ? 0.20
+                            : 0.12;
 
-              const scaleVal = isActive ? 1.032 : isManualScrolling ? 0.98 : dist === 1 ? 0.965 : 0.945;
-
+              const scaleVal = isActive ? 1.02 : isManualScrolling ? 0.99 : dist === 1 ? 0.985 : 0.97;
               const isKaraokeActive = isActive && Boolean(line.words && line.words.length > 0);
+              void lyricBlur;
 
               return (
                 <div
@@ -783,10 +774,9 @@ const ImmersiveLyricsStage = memo(function ImmersiveLyricsStage({
                   className="am-cascade-row rounded-2xl"
                   style={{
                     transformOrigin: isCentered ? 'center center' : 'left center',
-                    transform: `translate3d(0, ${-cameraY}px, 0) scale(${scaleVal})`,
+                    transform: `translateY(${-cameraY}px) scale(${scaleVal})`,
                     transitionDelay: `${delayMs}ms, 0ms, 0ms, 0ms`,
-                    opacity,
-                    filter: blurPx > 0 ? `blur(${blurPx}px)` : 'none'
+                    opacity
                   }}
                 >
                   <button
@@ -803,11 +793,9 @@ const ImmersiveLyricsStage = memo(function ImmersiveLyricsStage({
                       style={{
                         textShadow: isKaraokeActive
                           ? 'none'
-                          : isActive && isDark
-                            ? '0 0 28px rgba(255, 255, 255, 0.24), 0 4px 18px rgba(0, 0, 0, 0.24)'
-                            : isActive
-                              ? '0 2px 16px rgba(15, 23, 42, 0.08)'
-                              : 'none'
+                          : isActive
+                            ? 'var(--am-lyric-glow)'
+                            : 'none'
                       }}
                     >
                       {isKaraokeActive && line.words ? (
@@ -888,6 +876,7 @@ const ImmersiveQueuePane = memo(function ImmersiveQueuePane({
     setFirstRow(Math.max(0, Math.floor(container.scrollTop / QUEUE_PITCH) - 9));
   }, [currentRow]);
 
+  void isDark;
   return (
     <div
       data-pane="queue"
@@ -897,13 +886,9 @@ const ImmersiveQueuePane = memo(function ImmersiveQueuePane({
       <div
         className="w-full h-full max-h-[min(82vh,760px)] rounded-3xl flex flex-col overflow-hidden backdrop-blur-2xl"
         style={{
-          background: isDark ? 'rgba(255, 255, 255, 0.065)' : 'rgba(255, 255, 255, 0.60)',
-          border: isDark
-            ? '1px solid rgba(255, 255, 255, 0.12)'
-            : '1px solid rgba(255, 255, 255, 0.85)',
-          boxShadow: isDark
-            ? '0 22px 54px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.10)'
-            : '0 18px 44px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.92)'
+          background: 'var(--am-queue-bg)',
+          border: '1px solid var(--am-queue-border)',
+          boxShadow: 'var(--am-queue-shadow)'
         }}
       >
         {/* 列表头部 */}
@@ -991,12 +976,8 @@ const ImmersiveQueuePane = memo(function ImmersiveQueuePane({
                     }}
                     className="qianli-press-row qianli-ripple group h-14 mb-1 px-3 py-2 rounded-2xl flex items-center gap-3 cursor-pointer"
                     style={{
-                      ['--row-active-bg' as string]: isDark
-                        ? 'rgba(255, 255, 255, 0.12)'
-                        : 'rgba(255, 255, 255, 0.78)',
-                      ['--row-hover-bg' as string]: isDark
-                        ? 'rgba(255, 255, 255, 0.06)'
-                        : 'rgba(255, 255, 255, 0.45)'
+                      ['--row-active-bg' as string]: 'var(--am-row-active)',
+                      ['--row-hover-bg' as string]: 'var(--am-row-hover)'
                     }}
                   >
                     {/* 序号或封面缩略图 + 正在播放律动覆盖 */}
@@ -1113,15 +1094,14 @@ const ImmersiveLyricToolbar = memo(function ImmersiveLyricToolbar({
 
   const hasTranslations = usePlayerStore((s) => s.lyrics.some((line) => Boolean(line.translation)));
 
+  void isDark;
   if (!hasTranslations) return null;
-
-  const pillInactiveBg = isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(255, 255, 255, 0.54)';
-  const pillActiveBg = isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(15, 23, 42, 0.10)';
 
   return (
     <div data-visible={visible} inert={!visible} className="glaze-lyric-tools fixed bottom-5 right-6 z-20 flex items-center gap-1.5 max-w-[calc(100vw-340px)] flex-wrap justify-end">
       <button
         type="button"
+        onMouseDown={(e) => e.preventDefault()}
         onClick={() =>
           updateSettings({ lyricShowTranslation: !settings.lyricShowTranslation })
         }
@@ -1130,10 +1110,10 @@ const ImmersiveLyricToolbar = memo(function ImmersiveLyricToolbar({
         aria-pressed={settings.lyricShowTranslation}
         className="qianli-press qianli-ripple h-8 px-3 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium backdrop-blur-xl cursor-pointer"
         style={{
-          background: settings.lyricShowTranslation ? pillActiveBg : pillInactiveBg,
-          color: settings.lyricShowTranslation ? 'var(--text-primary)' : 'var(--text-muted)',
+          background: settings.lyricShowTranslation ? 'var(--pill-active-bg)' : 'var(--pill-bg)',
+          color: settings.lyricShowTranslation ? 'var(--pill-active-text)' : 'var(--text-muted)',
           border: '1px solid var(--divider)',
-          opacity: settings.lyricShowTranslation ? 0.88 : 0.68
+          opacity: settings.lyricShowTranslation ? 0.94 : 0.74
         }}
       >
         <Languages className="w-3.5 h-3.5" />
@@ -1154,7 +1134,7 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
   const windowMaximized = useUiStore((s) => s.windowMaximized);
   const windowFocused = useUiStore((s) => s.windowFocused);
 
-  const likedIds = useLibraryStore((s) => s.likedIds);
+  const likedIdSets = useLibraryStore((s) => s.likedIdSets);
   const likingTrackUid = useLibraryStore((s) => s.likingTrackUid);
   const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
 
@@ -1175,19 +1155,57 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
 
   const [brokenCoverUid, setBrokenCoverUid] = useState<string | null>(null);
   const [draggingMs, setDraggingMs] = useState<number | null>(null);
+  const [trackProfile, setTrackProfile] = useState<{
+    coverUrl: string;
+    profile: CoverColorProfile;
+  } | null>(null);
   const queuePresence = usePresence(lyricsQueueOpen, QUEUE_PANE_CLOSE_MS);
+
+  const activeCoverUrl = currentTrack?.coverUrl?.trim() ?? '';
+  useEffect(() => {
+    if (!activeCoverUrl) {
+      setTrackProfile(null);
+      return;
+    }
+    let cancelled = false;
+    const ac = new AbortController();
+    void extractCoverColorProfile(activeCoverUrl, ac.signal)
+      .then((profile) => {
+        if (!cancelled && !ac.signal.aborted && profile) {
+          setTrackProfile({ coverUrl: activeCoverUrl, profile });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      ac.abort();
+    };
+  }, [activeCoverUrl]);
 
   const handleCloseQueue = useCallback(() => setLyricsQueueOpen(false), [setLyricsQueueOpen]);
 
+  const isDark = theme === 'dark';
+  const activeProfile = useMemo(
+    () =>
+      trackProfile && trackProfile.coverUrl === activeCoverUrl
+        ? trackProfile.profile
+        : createCoverProfileFromPair(ambientColors),
+    [trackProfile, activeCoverUrl, ambientColors]
+  );
+  const overlayTokens = useMemo(
+    () => deriveImmersiveOverlayTokens(activeProfile, isDark),
+    [activeProfile, isDark]
+  );
+  const { stageC1, stageC2, stageC3, stageBase } = overlayTokens;
+
   if (!currentTrack) return null;
 
-  const isDark = theme === 'dark';
   const isLocalTrack = currentTrack.provider === 'local';
   const showCover = Boolean(currentTrack.coverUrl) && brokenCoverUid !== currentTrack.uid;
 
   const isLiked =
     isOnlineProviderId(currentTrack.provider)
-      ? (likedIds[currentTrack.provider] ?? []).includes(currentTrack.id)
+      ? likedIdSets[currentTrack.provider].has(currentTrack.id)
       : false;
   const isLiking = likingTrackUid === currentTrack.uid;
 
@@ -1199,104 +1217,68 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
         : '单曲循环';
 
   return (
-    <>
-      {/* Apple Music 风格多层高饱和液体封面流光画布（独立合成层 + 切歌双层叠化，消除硬切与卡顿） */}
-      <div className="am-fluid-canvas pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
-        {/* 全幅封面基底色彩浸润层，切歌平滑叠化 */}
-        {showCover && (
-          <CrossfadeImage
-            src={currentTrack.coverUrl}
-            alt=""
-            durationMs={680}
-            className="absolute inset-0 w-full h-full scale-[1.48] blur-[110px] saturate-[2.1] transition-opacity duration-700"
-            style={{
-              opacity: settings.ambientGlow
-                ? isDark
-                  ? 0.58
-                  : 0.34
-                : isDark
-                  ? 0.32
-                  : 0.22
-            }}
-          />
-        )}
-        {settings.ambientGlow && (
+    <div
+      data-immersive-theme={isDark ? 'dark' : 'light'}
+      className="relative flex-1 min-h-0 w-full h-full flex flex-col overflow-hidden"
+      style={{
+        background: 'var(--am-stage-base)',
+        ...overlayTokens.cssVars
+      }}
+    >
+      {/* Apple Music 风格动态封面流光画布（@property 色彩平滑插值 + 轻量封面雾化飘移） */}
+      <div
+        data-fluid-stage="true"
+        data-theme-mode={isDark ? 'dark' : 'light'}
+        data-playing={isPlaying ? 'true' : 'false'}
+        data-ambient-glow={settings.ambientGlow ? 'true' : 'false'}
+        className="am-fluid-canvas pointer-events-none absolute inset-0 overflow-hidden"
+        style={{
+          ['--am-stage-c1' as string]: stageC1,
+          ['--am-stage-c2' as string]: stageC2,
+          ['--am-stage-c3' as string]: stageC3,
+          ['--am-stage-base' as string]: stageBase,
+          ['--am-mesh-sat' as string]: overlayTokens.cssVars['--am-mesh-sat'],
+          ['--am-mesh-bright' as string]: overlayTokens.cssVars['--am-mesh-bright']
+        }}
+        aria-hidden="true"
+      >
+        {settings.ambientGlow && showCover && (
           <>
-            {showCover && (
-              <>
-                <CrossfadeImage
-                  src={currentTrack.coverUrl}
-                  alt=""
-                  durationMs={760}
-                  className="am-cover-mesh-a absolute -top-[22%] -left-[16%] w-[96%] h-[96%] blur-[88px] saturate-[2.25] transition-opacity duration-700"
-                  style={{
-                    opacity: isDark ? 0.62 : 0.36,
-                    mixBlendMode: isDark ? 'screen' : 'soft-light'
-                  }}
-                />
-                <CrossfadeImage
-                  src={currentTrack.coverUrl}
-                  alt=""
-                  durationMs={760}
-                  className="am-cover-mesh-b absolute -bottom-[24%] -right-[16%] w-[94%] h-[94%] blur-[96px] saturate-[2.15] transition-opacity duration-700"
-                  style={{
-                    opacity: isDark ? 0.52 : 0.32,
-                    mixBlendMode: isDark ? 'soft-light' : 'multiply'
-                  }}
-                />
-                <CrossfadeImage
-                  src={currentTrack.coverUrl}
-                  alt=""
-                  durationMs={760}
-                  className="am-cover-mesh-c absolute top-[10%] left-[26%] w-[72%] h-[72%] blur-[108px] saturate-[2.0] transition-opacity duration-700"
-                  style={{
-                    opacity: isDark ? 0.34 : 0.22,
-                    mixBlendMode: isDark ? 'soft-light' : 'soft-light'
-                  }}
-                />
-              </>
-            )}
-            <div
-              className="am-fluid-orb-a absolute -top-[22%] -left-[10%] w-[640px] h-[640px] rounded-full blur-[130px] transition-colors duration-1000"
+            <CrossfadeImage
+              src={currentTrack.coverUrl}
+              alt=""
+              durationMs={760}
+              className="am-cover-mesh-a absolute -top-[8%] -left-[8%] w-[56%] h-[60%] rounded-full transition-opacity duration-700"
               style={{
-                background: ambientColors[0],
-                opacity: isDark ? 0.42 : 0.26
+                opacity: isPlaying ? (isDark ? 0.36 : 0.28) : isDark ? 0.24 : 0.20,
+                mixBlendMode: 'normal'
               }}
             />
-            <div
-              className="am-fluid-orb-b absolute -bottom-[24%] -right-[8%] w-[680px] h-[680px] rounded-full blur-[140px] transition-colors duration-1000"
+            <CrossfadeImage
+              src={currentTrack.coverUrl}
+              alt=""
+              durationMs={820}
+              className="am-cover-mesh-b absolute -bottom-[8%] -right-[8%] w-[54%] h-[58%] rounded-full transition-opacity duration-700"
               style={{
-                background: ambientColors[1],
-                opacity: isDark ? 0.38 : 0.24
+                opacity: isPlaying ? (isDark ? 0.26 : 0.20) : isDark ? 0.18 : 0.14,
+                mixBlendMode: 'normal'
               }}
             />
-            <div
-              className="am-fluid-orb-c absolute top-[22%] left-[38%] w-[480px] h-[480px] rounded-full blur-[130px] transition-colors duration-1000"
+            <CrossfadeImage
+              src={currentTrack.coverUrl}
+              alt=""
+              durationMs={860}
+              className="am-cover-mesh-c absolute top-[20%] left-[24%] w-[48%] h-[50%] rounded-full transition-opacity duration-700"
               style={{
-                background: `linear-gradient(135deg, ${ambientColors[0]}, ${ambientColors[1]})`,
-                opacity: isDark ? 0.24 : 0.16
+                opacity: isPlaying ? (isDark ? 0.22 : 0.16) : isDark ? 0.14 : 0.10,
+                mixBlendMode: 'soft-light'
               }}
             />
           </>
         )}
-        {/* 自适应对比度暗角与右侧歌词阅读柔幕：保证多彩流体背景上的歌词高可读性 */}
-        <div
-          className="absolute inset-0"
-          style={{
-            background: isDark
-              ? 'linear-gradient(108deg, rgba(6, 9, 16, 0.26) 0%, rgba(6, 9, 16, 0.40) 48%, rgba(5, 8, 15, 0.54) 100%)'
-              : 'linear-gradient(108deg, rgba(255, 255, 255, 0.44) 0%, rgba(246, 249, 254, 0.58) 50%, rgba(240, 245, 252, 0.68) 100%)'
-          }}
-        />
-        <div
-          className="absolute inset-0"
-          style={{
-            background: isDark
-              ? 'radial-gradient(ellipse 85% 80% at 24% 48%, rgba(255, 255, 255, 0.04) 0%, rgba(4, 6, 12, 0.34) 100%)'
-              : 'radial-gradient(ellipse 85% 80% at 24% 48%, rgba(255, 255, 255, 0.16) 0%, rgba(232, 238, 248, 0.36) 100%)'
-          }}
-        />
-        <div className="acrylic-noise absolute inset-0" />
+        {/* 随封面色相调校的柔和景深可读性蒙版：深浅双模均保留色彩氛围并确保歌词清晰可读 */}
+        <div className="absolute inset-0" style={{ background: 'var(--am-scrim-linear)' }} />
+        <div className="absolute inset-0" style={{ background: 'var(--am-scrim-radial)' }} />
       </div>
 
       {/* 顶部栏：居中下拉横条（方案 B）+ 右侧窗口控制 */}
@@ -1306,6 +1288,8 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
           onClick={() => setLyricsOpen(false)}
           title="收起沉浸歌词"
           aria-label="收起沉浸歌词"
+          data-btn="chrome"
+          data-ripple="off"
           className="am-grabber-btn app-no-drag absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 px-7 py-3 flex items-center justify-center cursor-pointer focus:outline-none"
         >
           <span className="am-grabber-bar block w-[42px] h-[4px] rounded-full" />
@@ -1326,6 +1310,7 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
             type="button"
             onClick={() => void window.qianliAPI.minimizeWindow()}
             aria-label="最小化"
+            data-btn="chrome"
             className="qianli-press-win qianli-ripple w-[46px] h-[48px] flex items-center justify-center acrylic-hover text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus:outline-none cursor-pointer"
           >
             <Minus className="w-3.5 h-3.5" />
@@ -1335,6 +1320,7 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
             onClick={() => void window.qianliAPI.toggleMaximizeWindow()}
             title={windowMaximized ? '还原窗口' : '最大化'}
             aria-label={windowMaximized ? '还原窗口' : '最大化'}
+            data-btn="chrome"
             className="qianli-press-win qianli-ripple w-[46px] h-[48px] flex items-center justify-center acrylic-hover text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus:outline-none cursor-pointer"
           >
             {windowMaximized ? (
@@ -1347,6 +1333,8 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
             type="button"
             onClick={() => void window.qianliAPI.closeWindow()}
             aria-label={settings.closeAction === 'quit' ? '退出浅璃' : '隐藏到系统托盘'}
+            data-btn="chrome"
+            data-tone="danger"
             className="qianli-press-win qianli-ripple w-[46px] h-[48px] flex items-center justify-center text-[var(--text-secondary)] hover:bg-rose-500/85 hover:text-white active:bg-rose-600/90 focus:outline-none cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -1363,8 +1351,8 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
             <div
               className="pointer-events-none absolute inset-4 rounded-[34px] blur-3xl transition-opacity duration-700"
               style={{
-                background: `linear-gradient(135deg, ${ambientColors[0]}, ${ambientColors[1]})`,
-                opacity: isPlaying ? (isDark ? 0.54 : 0.34) : 0.16
+                background: `linear-gradient(135deg, ${stageC1}, ${stageC2})`,
+                opacity: isPlaying ? (isDark ? 0.38 : 0.26) : 0.12
               }}
             />
             <div
@@ -1372,20 +1360,17 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
               style={{
                 opacity: isPlaying ? 1 : 0,
                 boxShadow: isDark
-                  ? `0 30px 70px rgba(0, 0, 0, 0.56), 0 12px 36px ${ambientColors[0]}33, inset 0 1px 0 rgba(255, 255, 255, 0.22)`
-                  : `0 26px 56px rgba(15, 23, 42, 0.18), 0 10px 28px ${ambientColors[0]}26`
+                  ? `0 30px 70px rgba(0, 0, 0, 0.56), 0 12px 36px ${stageC1}44, inset 0 1px 0 rgba(255, 255, 255, 0.10)`
+                  : `0 26px 56px rgba(15, 23, 42, 0.16), 0 10px 30px ${stageC1}48`
               }}
             />
             <div
               className="relative w-full aspect-square rounded-[22px] overflow-hidden flex items-center justify-center"
               style={{
                 background: 'var(--surface-2)',
-                border: isDark
-                  ? '1px solid rgba(255, 255, 255, 0.16)'
-                  : '1px solid rgba(255, 255, 255, 0.92)',
                 boxShadow: isDark
-                  ? '0 14px 32px rgba(0, 0, 0, 0.34)'
-                  : '0 12px 26px rgba(15, 23, 42, 0.10)'
+                  ? 'inset 0 0 0 1px rgba(255, 255, 255, 0.10), 0 18px 40px rgba(0, 0, 0, 0.42)'
+                  : 'inset 0 0 0 1px rgba(15, 23, 42, 0.08), 0 16px 34px rgba(15, 23, 42, 0.12)'
               }}
             >
               {showCover ? (
@@ -1408,7 +1393,7 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
               <div className="flex items-center gap-2 min-w-0">
                 <h1
                   className="text-[clamp(20px,1.72vw,28px)] font-bold tracking-[-0.025em] leading-snug truncate"
-                  style={{ color: isDark ? '#ffffff' : 'var(--text-primary)' }}
+                  style={{ color: 'var(--am-ink-primary)' }}
                 >
                   {currentTrack.title}
                 </h1>
@@ -1437,7 +1422,7 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
               </div>
               <p
                 className="text-[clamp(13.5px,1.02vw,17px)] font-medium tracking-[-0.01em] truncate mt-0.5"
-                style={{ color: isDark ? 'rgba(255, 255, 255, 0.68)' : 'var(--text-secondary)' }}
+                style={{ color: 'var(--am-ink-secondary)' }}
               >
                 {currentTrack.artists.join(' / ') || '未知歌手'}
               </p>
@@ -1448,6 +1433,7 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
                 <button
                   type="button"
                   disabled={isLiking}
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => void toggleLikeTrack(currentTrack)}
                   title={isLiked ? '取消喜欢' : '添加到我喜欢的音乐'}
                   aria-label={isLiked ? '取消喜欢' : '添加到我喜欢的音乐'}
@@ -1478,6 +1464,7 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
           <div className="flex items-center justify-between mt-3.5 xl:mt-4 px-1">
             <button
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={cyclePlayMode}
               title={playModeTitle}
               aria-label={playModeTitle}
@@ -1498,6 +1485,7 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
 
             <button
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => void prevTrack()}
               title="上一首"
               aria-label="上一首"
@@ -1509,14 +1497,15 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
 
             <button
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={togglePlay}
               title={isPlaying ? '暂停' : '播放'}
               aria-label={isPlaying ? '暂停' : '播放'}
-              data-ripple="accent"
-              className="qianli-press-icon qianli-ripple w-[50px] h-[50px] xl:w-[58px] xl:h-[58px] rounded-full flex items-center justify-center hover:scale-[1.04] shadow-xl cursor-pointer"
+              data-btn="primary"
+              data-play-hero="true"
+              className="qianli-ripple w-[50px] h-[50px] xl:w-[58px] xl:h-[58px] rounded-full flex items-center justify-center cursor-pointer"
               style={{
-                background: 'var(--accent-btn-bg)',
-                color: 'var(--accent-btn-text)'
+                boxShadow: 'var(--am-play-shadow)'
               }}
             >
               {isLoadingStream ? (
@@ -1531,6 +1520,7 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
 
             <button
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => void nextTrack()}
               title="下一首"
               aria-label="下一首"
@@ -1542,6 +1532,7 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
 
             <button
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => setLyricsQueueOpen(!lyricsQueueOpen)}
               title={lyricsQueueOpen ? '返回歌词' : '展开播放列表'}
               aria-label={lyricsQueueOpen ? '返回歌词' : '展开播放列表'}
@@ -1595,7 +1586,7 @@ const ImmersiveLyricsBody = memo(function ImmersiveLyricsBody() {
 
       {/* 右下角紧凑歌词工具条：翻译开关 */}
       <ImmersiveLyricToolbar isDark={isDark} visible={!lyricsQueueOpen} />
-    </>
+    </div>
   );
 });
 
@@ -1610,17 +1601,33 @@ export function ImmersiveLyrics() {
   const shouldShow = lyricsOpen && hasCurrentTrack;
   const { rendered, stateAttr } = usePresence(shouldShow, CLOSE_DURATION_MS);
 
+  const overlay = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!shouldShow || !rendered) return;
+    overlay.current?.querySelector<HTMLButtonElement>('[aria-label="收起沉浸歌词"]')?.focus({preventScroll:true});
+  }, [shouldShow, rendered]);
   if (!rendered || !hasCurrentTrack) return null;
 
   const isDark = theme === 'dark';
   return (
     <div
+      ref={overlay} inert={!shouldShow}
+      onKeyDown={event => {
+        if (event.key !== 'Tab' || event.defaultPrevented) return;
+        const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), input:not(:disabled), [tabindex="0"]'
+        )).filter(el => el.tabIndex >= 0 && el.checkVisibility({visibilityProperty: true}) && !el.closest('[inert]'));
+        const first = controls[0], last = controls.at(-1);
+        if (!first || !last) return;
+        if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus({preventScroll:true});
+        }
+      }}
       data-state={stateAttr}
       className="am-lyrics-overlay am-lyrics-font fixed inset-0 z-40 flex flex-col overflow-hidden"
       style={{
-        background: isDark ? '#070a12' : '#edf2fa',
-        ['--am-row-hover' as string]: isDark ? 'rgba(255, 255, 255, 0.085)' : 'rgba(15, 23, 42, 0.055)',
-        ['--am-row-active' as string]: isDark ? 'rgba(255, 255, 255, 0.13)' : 'rgba(15, 23, 42, 0.09)'
+        background: isDark ? '#070a12' : '#eef1f6'
       }}
     >
       <ImmersiveLyricsBody />

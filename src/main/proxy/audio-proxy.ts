@@ -36,7 +36,9 @@ interface LocalCoverEntry {
 }
 
 const MAX_LOCAL_COVER_BYTES = 4 * 1024 * 1024;
-const MAX_LOCAL_COVERS = 500;
+const MAX_LOCAL_COVERS = 120;
+const MAX_LOCAL_COVER_TOTAL_BYTES = 16 * 1024 * 1024;
+const MAX_BLOCKED_ORIGINS = 256;
 
 export interface AudioProxyOptions {
   fetchImpl?: typeof fetch;
@@ -314,6 +316,7 @@ export class AudioProxyServer {
   }
 
   private readonly covers = new Map<string, LocalCoverEntry>();
+  private coverTotalBytes = 0;
   private readonly allowLoopbackUpstream: boolean;
   private readonly connectTimeoutMs: number;
   private readonly idleTimeoutMs: number;
@@ -359,6 +362,8 @@ export class AudioProxyServer {
   async stop(): Promise<void> {
     this.tokens.clear();
     this.covers.clear();
+    this.coverTotalBytes = 0;
+    this.blockedUntil.clear();
     if (!this.server) return;
     const s = this.server;
     this.server = null;
@@ -482,17 +487,28 @@ export class AudioProxyServer {
     }
 
     const id = crypto.createHash('sha256').update(data).digest('hex').slice(0, 32);
-    if (this.covers.has(id)) {
+    const existing = this.covers.get(id);
+    if (existing) {
+      // LRU refresh on duplicate registration
+      this.covers.delete(id);
+      this.covers.set(id, existing);
       return `http://127.0.0.1:${this.port}/cover/${id}`;
     }
 
-    while (this.covers.size >= MAX_LOCAL_COVERS) {
-      const oldest = this.covers.keys().next().value;
-      if (oldest === undefined) break;
-      this.covers.delete(oldest);
+    while (
+      this.covers.size >= MAX_LOCAL_COVERS ||
+      this.coverTotalBytes + data.length > MAX_LOCAL_COVER_TOTAL_BYTES
+    ) {
+      const oldestKey = this.covers.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = this.covers.get(oldestKey);
+      this.covers.delete(oldestKey);
+      if (oldest) this.coverTotalBytes = Math.max(0, this.coverTotalBytes - oldest.data.length);
     }
 
-    this.covers.set(id, { data: Buffer.from(data), mimeType: cleanMime });
+    const copied = Buffer.from(data);
+    this.covers.set(id, { data: copied, mimeType: cleanMime });
+    this.coverTotalBytes += copied.length;
     return `http://127.0.0.1:${this.port}/cover/${id}`;
   }
 
@@ -500,6 +516,9 @@ export class AudioProxyServer {
     const now = Date.now();
     for (const [key, entry] of this.tokens.entries()) {
       if (entry.expiresAt <= now) this.tokens.delete(key);
+    }
+    for (const [key, until] of this.blockedUntil.entries()) {
+      if (until <= now) this.blockedUntil.delete(key);
     }
   }
 
@@ -525,7 +544,13 @@ export class AudioProxyServer {
       });
 
       if (res.status === 429) {
-        for (const [key, until] of this.blockedUntil) if (until <= Date.now()) this.blockedUntil.delete(key);
+        const now = Date.now();
+        for (const [key, until] of this.blockedUntil) if (until <= now) this.blockedUntil.delete(key);
+        while (this.blockedUntil.size >= MAX_BLOCKED_ORIGINS) {
+          const oldest = this.blockedUntil.keys().next().value;
+          if (oldest === undefined) break;
+          this.blockedUntil.delete(oldest);
+        }
         this.blockedUntil.set(channel, retryDeadline(res.headers.get('retry-after')));
       }
       if (!REDIRECT_STATUSES.has(res.status)) {
@@ -636,12 +661,19 @@ export class AudioProxyServer {
 
     const urlPath = req.url ?? '';
 
-    const coverMatch = /^\/cover\/([a-f0-9]{16,64})$/.exec(urlPath);
+    const coverMatch = /^\/cover\/([a-f0-9]{16,64})(?:\?.*)?$/.exec(urlPath);
     if (coverMatch) {
       const id = coverMatch[1];
       const cover = (id.length === 24 || id.length === 56) && this.coverReader
         ? await this.coverReader(id.slice(0, 24), id.slice(24)).catch(() => null)
-        : this.covers.get(id);
+        : (() => {
+            const hit = this.covers.get(id);
+            if (hit) {
+              this.covers.delete(id);
+              this.covers.set(id, hit);
+            }
+            return hit;
+          })();
       if (!cover) {
         res.writeHead(404, { 'Cache-Control': 'no-store' });
         res.end('Cover not found');
@@ -651,7 +683,8 @@ export class AudioProxyServer {
         'Content-Type': cover.mimeType,
         'Content-Length': String(cover.data.length),
         'Cache-Control': 'private, max-age=3600',
-        'X-Content-Type-Options': 'nosniff'
+        'X-Content-Type-Options': 'nosniff',
+        'Access-Control-Allow-Origin': '*'
       });
       if (req.method === 'HEAD') {
         res.end();

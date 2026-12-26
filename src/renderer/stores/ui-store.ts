@@ -33,6 +33,7 @@ export type ActiveView =
 
 export interface NavigationEntry {
   scrollTop?: number;
+  localState?: { query: string; sortBy: 'default' | 'title' | 'artist' | 'duration' };
   submitted?: { keyword: string; type: SearchType; filter: OnlineProviderId | 'all' };
   playlistState?: { query: string; sort: 'default' | 'title' | 'artist' | 'duration'; direction: 'asc' | 'desc'; top: number };
   artistTab?: 'songs' | 'albums';

@@ -19,7 +19,7 @@ export function CrossfadeImage({
   src,
   alt,
   className = 'relative w-full h-full',
-  imgClassName = 'w-full h-full object-cover',
+  imgClassName = 'w-full h-full object-cover scale-[1.016]',
   style,
   durationMs = 420,
   onError
@@ -66,6 +66,7 @@ export function CrossfadeImage({
         <img
           src={displayedSrc}
           alt={alt}
+          decoding="async"
           onError={() => {
             if (!incomingSrc) onError?.();
           }}
@@ -77,6 +78,7 @@ export function CrossfadeImage({
           key={incomingSrc}
           src={incomingSrc}
           alt={alt}
+          decoding="async"
           onLoad={() => setIncomingReady(true)}
           onError={() => {
             setIncomingSrc(null);
@@ -86,8 +88,7 @@ export function CrossfadeImage({
           className={`absolute inset-0 ${imgClassName}`}
           style={{
             opacity: incomingReady ? 1 : 0,
-            transition: `opacity ${durationMs}ms var(--ease-apple-sheet)`,
-            willChange: 'opacity'
+            transition: `opacity ${durationMs}ms var(--ease-apple-sheet)`
           }}
         />
       )}

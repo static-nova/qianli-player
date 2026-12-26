@@ -132,7 +132,7 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
   const accountSubtitle = activeHealthy
     ? activeStatus.offline
       ? `${activeMeta.shortName} · 离线`
-      : `${activeMeta.shortName} · 已连接`
+      : activeMeta.shortName
     : activeStatus.expired
       ? `${activeMeta.shortName}登录已过期`
       : activeStatus.offline
@@ -226,10 +226,8 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
     <aside
       className="sidebar-shell shrink-0 h-full flex flex-col relative z-20 overflow-hidden"
       style={{
-        viewTransitionName: 'glaze-chrome-sidebar',
         width: sidebarCollapsed ? 68 : 236,
-        background: 'var(--sidebar-bg)',
-        borderRight: '1px solid var(--divider)'
+        background: 'var(--sidebar-bg)'
       }}
     >
       {/* 顶部品牌区：左侧点击可收起/展开侧边栏，右侧集成紧凑滑动平台切换器 */}
@@ -467,19 +465,27 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
       <div
         data-playlist-scroll
         data-collapsed={sidebarCollapsed ? 'true' : 'false'}
-        className="flex-1 min-h-0 overflow-y-auto thin-scroll pb-2"
+        className={`flex-1 min-h-0 overflow-y-auto thin-scroll ${
+          sidebarCollapsed ? 'pb-[112px]' : 'pb-[88px]'
+        }`}
       >
         <PlaylistGroup key={activeProvider} provider={activeProvider} />
       </div>
 
-      {/* 左下角悬浮琉璃账号与设置底栏（与右侧 FloatingDock 共享 14px 底边距、62px 高度、玻璃底板与封面氛围微光） */}
-      <div className={sidebarCollapsed ? 'shrink-0 px-2.5 pb-3.5 pt-2' : 'shrink-0 px-3 pb-3.5 pt-2'}>
+      {/* 左下角悬浮琉璃账号与设置底栏（与右侧 FloatingDock 共享悬浮层级、14px 底边距、62px 高度、实时磨砂底板与克制氛围微光） */}
+      <div
+        className={
+          sidebarCollapsed
+            ? 'pointer-events-none absolute inset-x-0 bottom-3.5 z-20 px-2.5'
+            : 'pointer-events-none absolute inset-x-0 bottom-3.5 z-20 px-3'
+        }
+      >
         <div
           data-sidebar-footer="true"
           data-provider={activeProvider}
           data-connected={connectionState === 'online' ? 'true' : 'false'}
           data-collapsed={sidebarCollapsed ? 'true' : 'false'}
-          className={`qianli-sidebar-footer-card relative ${
+          className={`qianli-sidebar-footer-card pointer-events-auto relative ${
             sidebarCollapsed ? 'rounded-[15px]' : 'rounded-[18px]'
           }`}
         >
@@ -494,28 +500,16 @@ export function Sidebar({ onOpenSearch }: SidebarProps) {
             }}
             aria-hidden="true"
           />
-          {/* 与右侧 FloatingDock 同步的封面氛围微光底衬（按侧栏宽度等比收敛） */}
+          {/* 纯 CSS 柔和环境光底衬（按窄卡片等比收敛光斑与透明度，避免偏紫染色） */}
           {ambientGlow && (
             <div
               data-sidebar-footer-glow="true"
               className="pointer-events-none absolute inset-0 rounded-[inherit] overflow-hidden"
+              style={{
+                background: `radial-gradient(110px 72px at 12% 110%, color-mix(in srgb, ${ambientColors[0]} ${isDark ? '3%' : '6%'}, transparent), transparent 72%), radial-gradient(100px 68px at 90% -10%, color-mix(in srgb, ${ambientColors[1]} ${isDark ? '2.5%' : '4%'}, transparent), transparent 72%)`
+              }}
               aria-hidden="true"
-            >
-              <div
-                className="absolute -left-8 -bottom-12 w-[150px] h-[110px] rounded-full blur-[40px] transition-colors duration-1000"
-                style={{
-                  background: ambientColors[0],
-                  opacity: isDark ? 0.14 : 0.09
-                }}
-              />
-              <div
-                className="absolute right-2 -top-12 w-[130px] h-[100px] rounded-full blur-[40px] transition-colors duration-1000"
-                style={{
-                  background: ambientColors[1],
-                  opacity: isDark ? 0.11 : 0.08
-                }}
-              />
-            </div>
+            />
           )}
 
           <div
@@ -780,7 +774,7 @@ function PlaylistGroup({ provider }: { provider: OnlineProviderId }) {
             className="text-[11px] font-semibold tracking-[0.01em]"
             style={{ color: 'var(--text-muted)' }}
           >
-            <button type="button" aria-label={descriptor.name + '歌单'} aria-expanded={!folded}
+            <button type="button" data-btn="ghost" aria-label={descriptor.name + '歌单'} aria-expanded={!folded}
               className="flex items-center gap-1 cursor-pointer" onClick={() => startTransition(() => setFolded(v => !v))}>
               <ChevronDown size={12} className={`transition-transform duration-200 ${folded ? '-rotate-90' : ''}`}/>
               <span style={{color:descriptor.badgeText}}>{descriptor.shortName}</span>歌单
@@ -788,11 +782,11 @@ function PlaylistGroup({ provider }: { provider: OnlineProviderId }) {
           </span>
           {editing ? (
             <div className="flex gap-2 text-[11.5px] h-5 items-center">
-              <button type="button" disabled={!order.length} onClick={() => saveOrder([])}
+              <button type="button" data-btn="ghost" disabled={!order.length} onClick={() => saveOrder([])}
                 className="cursor-pointer disabled:opacity-40 disabled:cursor-default text-[var(--text-secondary)] hover:underline">
                 恢复默认
               </button>
-              <button type="button" onClick={() => setSorting(false)}
+              <button type="button" data-btn="ghost" onClick={() => setSorting(false)}
                 className="cursor-pointer font-semibold text-[var(--am-accent-text)]">完成</button>
             </div>
           ) : status.loggedIn && (
@@ -836,27 +830,69 @@ function PlaylistGroup({ provider }: { provider: OnlineProviderId }) {
       {(!folded || sidebarCollapsed) && (
         <ViewTransition default="none" enter="glaze-disclosure-in" exit="glaze-disclosure-out">
       {!sidebarCollapsed && canSort && !editing && (
-        <div className="ml-3 mr-[7px] mb-1.5 px-3 h-7 rounded-[9px] flex items-center gap-2 bg-[var(--surface-1)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
+        <div className="am-search-field ml-3 mr-[7px] mb-1.5 px-3 h-7 rounded-[9px] flex items-center gap-2 bg-[var(--surface-1)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
           <Search size={13} />
           <input type="search" aria-label="搜索我的歌单" placeholder="搜索我的歌单" value={query}
             onChange={e => setQuery(e.target.value)} className="min-w-0 flex-1 bg-transparent outline-none text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]" />
         </div>
       )}
       {editing && groupTarget && (
-        <form key={groupTarget} className="ml-3 mr-[7px] mb-2 text-xs" onSubmit={e => {
-          e.preventDefault();
-          const group = String(new FormData(e.currentTarget).get('group') ?? '').trim();
-          updateLabels({ ...labels, [groupTarget]: { group, pinned: false } });
-          setGroupTarget('');
-        }}>
-          <div className="truncate mb-1">{allPlaylists.find(p => p.uid === groupTarget)?.name}</div>
-          <input autoFocus name="group" list={'playlist-groups-' + provider} maxLength={24} aria-label="分组名称"
-            className="w-full px-2 h-7 rounded-md bg-[var(--surface-1)]" placeholder="输入分组名，留空移出"
-            defaultValue={labels[groupTarget]?.group ?? ''} />
+        <form
+          key={groupTarget}
+          className="ml-3 mr-[7px] mb-2 p-2.5 rounded-[10px] space-y-2 text-xs"
+          style={{
+            background: 'var(--surface-1)',
+            border: '1px solid var(--border-subtle)'
+          }}
+          onSubmit={e => {
+            e.preventDefault();
+            const group = String(new FormData(e.currentTarget).get('group') ?? '').trim();
+            updateLabels({ ...labels, [groupTarget]: { group, pinned: false } });
+            setGroupTarget('');
+          }}
+        >
+          <div className="truncate text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+            {allPlaylists.find(p => p.uid === groupTarget)?.name}
+          </div>
+          <input
+            autoFocus
+            name="group"
+            list={'playlist-groups-' + provider}
+            maxLength={24}
+            aria-label="分组名称"
+            className="w-full px-2.5 h-7 rounded-[7px] outline-none text-[11.5px] focus:border-[var(--am-accent-border)] focus:shadow-[0_0_0_2px_var(--am-accent-soft)] transition-[border-color,box-shadow]"
+            style={{
+              background: 'var(--surface-2)',
+              border: '1px solid var(--divider)',
+              color: 'var(--text-primary)'
+            }}
+            placeholder="输入分组名，留空移出"
+            defaultValue={labels[groupTarget]?.group ?? ''}
+          />
           <datalist id={'playlist-groups-' + provider}>{groups.map(name => <option key={name} value={name} />)}</datalist>
-          <div className="flex justify-end gap-3 mt-1">
-            <button type="button" onClick={() => setGroupTarget('')}>取消</button>
-            <button className="text-[var(--am-accent-text)]">保存分组</button>
+          <div className="flex justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => setGroupTarget('')}
+              className="qianli-press h-6 px-2.5 rounded-[6px] text-[11px] font-medium acrylic-hover cursor-pointer"
+              style={{
+                background: 'var(--surface-2)',
+                color: 'var(--text-secondary)'
+              }}
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              className="qianli-press h-6 px-2.5 rounded-[6px] text-[11px] font-semibold cursor-pointer"
+              style={{
+                background: 'var(--am-accent-soft)',
+                border: '1px solid var(--am-accent-border)',
+                color: 'var(--am-accent-text)'
+              }}
+            >
+              保存分组
+            </button>
           </div>
         </form>
       )}
@@ -909,7 +945,7 @@ function PlaylistGroup({ provider }: { provider: OnlineProviderId }) {
               <ViewTransition key={key} default="none" update="glaze-playlist-shift">
                 <div>
                   {!sidebarCollapsed && (key || buckets.size > 1) && (
-                    <button type="button" className="flex w-full items-center gap-1 px-3 py-1.5 text-[11px] text-[var(--text-muted)]"
+                    <button type="button" data-btn="ghost" className="flex w-full items-center gap-1 px-3 py-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer"
                       disabled={editing || !!term} aria-expanded={!hidden}
                       onClick={() => startTransition(() => setClosed(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key]))}>
                       <ChevronDown size={12} className={`transition-transform duration-200 ${hidden ? '-rotate-90' : ''}`}/>
@@ -1013,11 +1049,11 @@ function PlaylistGroup({ provider }: { provider: OnlineProviderId }) {
                                 )}
                               </button>
                               {editing && <>
-                                <button type="button" title="设置分组" aria-label={'分组'+pl.name} className="p-1 acrylic-hover rounded-md"
+                                <button type="button" data-btn="icon" data-size="xs" title="设置分组" aria-label={'分组'+pl.name} className="p-1 acrylic-hover rounded-md cursor-pointer"
                                   onClick={() => setGroupTarget(groupTarget === pl.uid ? '' : pl.uid)}><Folder size={14}/></button>
-                                <button type="button" title={labels[pl.uid]?.pinned ? '取消置顶' : '置顶'}
+                                <button type="button" data-btn="icon" data-size="xs" title={labels[pl.uid]?.pinned ? '取消置顶' : '置顶'}
                                   aria-label={(labels[pl.uid]?.pinned ? '取消置顶' : '置顶') + pl.name}
-                                  className="p-1 acrylic-hover rounded-md" onClick={() => updateLabels({ ...labels,
+                                  className="p-1 acrylic-hover rounded-md cursor-pointer" onClick={() => updateLabels({ ...labels,
                                     [pl.uid]: { group: labels[pl.uid]?.group ?? '', pinned: !labels[pl.uid]?.pinned }
                                   })}><Pin size={14} fill={labels[pl.uid]?.pinned ? 'currentColor' : 'none'}/></button>
                               </>}
@@ -1025,7 +1061,7 @@ function PlaylistGroup({ provider }: { provider: OnlineProviderId }) {
                                 const label = direction === -1 ? '上移' : '下移';
                                 const Icon = direction === -1 ? ChevronUp : ChevronDown;
                                 return (
-                                  <button key={direction} type="button" title={label} aria-label={label + pl.name}
+                                  <button key={direction} type="button" data-btn="icon" data-size="xs" title={label} aria-label={label + pl.name}
                                     disabled={!combinedPlaylists[index + direction]}
                                     onClick={() => step(index, direction)}
                                     className="w-6 h-7 rounded-md flex items-center justify-center acrylic-hover cursor-pointer text-[var(--text-secondary)] disabled:opacity-25 disabled:cursor-default">

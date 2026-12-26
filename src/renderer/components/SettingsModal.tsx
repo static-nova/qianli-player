@@ -77,54 +77,12 @@ interface TabMeta {
 }
 
 const TABS: ReadonlyArray<TabMeta> = [
-  {
-    id: 'appearance',
-    short: '外观',
-    title: '外观与材质',
-    desc: '主题、材质与流光',
-    subtitle: '选择界面配色、窗口材质和侧栏样式',
-    icon: Palette
-  },
-  {
-    id: 'playback',
-    short: '播放',
-    title: '播放与音质',
-    desc: '音质、输出与缓存',
-    subtitle: '设置音源优先级、曲目过渡、音频输出和缓存',
-    icon: Disc3
-  },
-  {
-    id: 'lyrics',
-    short: '歌词',
-    title: '沉浸歌词与桌面词',
-    desc: '排版与桌面歌词',
-    subtitle: '预览全屏歌词排版，调整桌面歌词窗口',
-    icon: AlignLeft
-  },
-  {
-    id: 'window',
-    short: '窗口',
-    title: '窗口与系统',
-    desc: '托盘、自启与快捷键',
-    subtitle: '设置关闭窗口、开机启动和后台快捷键',
-    icon: AppWindow
-  },
-  {
-    id: 'account',
-    short: '账号',
-    title: '音乐账号',
-    desc: '账号登录与同步',
-    subtitle: '管理各平台登录状态与歌单同步',
-    icon: UserRound
-  },
-  {
-    id: 'about',
-    short: '关于',
-    title: '关于与诊断',
-    desc: '备份、日志与更新',
-    subtitle: '备份偏好，查看版本、缓存、诊断日志和软件更新',
-    icon: Info
-  }
+  { id: 'appearance', short: '外观', title: '外观与材质', desc: '主题与材质', subtitle: '界面配色与窗口材质', icon: Palette },
+  { id: 'playback', short: '播放', title: '播放与音质', desc: '音质与缓存', subtitle: '音源、过渡与输出设备', icon: Disc3 },
+  { id: 'lyrics', short: '歌词', title: '歌词', desc: '排版与桌面词', subtitle: '歌词排版与悬浮窗', icon: AlignLeft },
+  { id: 'window', short: '窗口', title: '窗口与系统', desc: '托盘与快捷键', subtitle: '关闭行为、自启与热键', icon: AppWindow },
+  { id: 'account', short: '账号', title: '账号', desc: '登录与同步', subtitle: '平台授权与歌单同步', icon: UserRound },
+  { id: 'about', short: '关于', title: '关于与诊断', desc: '备份与更新', subtitle: '备份、日志与版本', icon: Info }
 ];
 
 const THEME_OPTIONS: ReadonlyArray<{
@@ -222,12 +180,7 @@ const AUDIO_CACHE_LIMIT_OPTIONS: ReadonlyArray<{ value: string; label: string }>
   { value: '2048', label: '2GB' }
 ];
 
-function formatCacheSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
+import { formatCacheSize } from '@renderer/utils/format';
 
 /** 用同一幅唱片、歌词和底栏示意图对比主题，跟随系统时各显示一半。 */
 function ThemePreviewThumb({ type }: { type: ThemePreference }) {
@@ -316,11 +269,12 @@ function SettingSwitchRow({
       <button
         type="button"
         role="switch"
+        data-btn="switch"
         aria-checked={checked}
         aria-label={title}
         disabled={disabled}
         onClick={() => onChange(!checked)}
-        className="qianli-settings-switch qianli-press flex shrink-0 items-center rounded-full"
+        className="qianli-settings-switch flex shrink-0 items-center rounded-full"
       >
         <span className="qianli-switch-thumb block rounded-full bg-white" />
       </button>
@@ -918,29 +872,17 @@ export function SettingsModal() {
                           aria-label="音频输出设备"
                           value={settings.audioOutputDeviceId}
                           onChange={(e) => updateSettings({ audioOutputDeviceId: e.target.value })}
-                          className="h-9 max-w-[220px] min-w-0 cursor-pointer truncate rounded-[10px] border border-[var(--divider)] bg-[var(--pill-bg)] px-2.5 text-xs"
+                          className="am-select h-9 max-w-[220px] min-w-0 cursor-pointer truncate rounded-[10px] text-xs"
                         >
-                          <option
-                            value=""
-                            style={{ background: theme === 'dark' ? '#181c27' : '#ffffff' }}
-                          >
-                            系统默认输出设备
-                          </option>
+                          <option value="">系统默认输出设备</option>
                           {settings.audioOutputDeviceId &&
                             !outputDevices.some((d) => d.deviceId === settings.audioOutputDeviceId) && (
-                              <option
-                                value={settings.audioOutputDeviceId}
-                                style={{ background: theme === 'dark' ? '#181c27' : '#ffffff' }}
-                              >
+                              <option value={settings.audioOutputDeviceId}>
                                 已保存设备（未连接）
                               </option>
                             )}
                           {outputDevices.map((dev) => (
-                            <option
-                              key={dev.deviceId}
-                              value={dev.deviceId}
-                              style={{ background: theme === 'dark' ? '#181c27' : '#ffffff' }}
-                            >
+                            <option key={dev.deviceId} value={dev.deviceId}>
                               {dev.label}
                             </option>
                           ))}

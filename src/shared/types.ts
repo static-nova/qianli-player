@@ -175,6 +175,7 @@ export type AudioQuality =
   | 'jymaster';
 
 export interface UnifiedTrack {
+  localFolderName?: string;
   uid: string;
   id: string;
   cloudSongId?: string;
@@ -278,6 +279,7 @@ export interface ArtistDetailData {
 }
 
 export interface AlbumDetailData {
+  trackNotice?: string;
   album: UnifiedAlbum;
   description: string;
   tracks: UnifiedTrack[];

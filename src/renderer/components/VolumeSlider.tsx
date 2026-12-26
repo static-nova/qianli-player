@@ -160,16 +160,15 @@ export function VolumeSlider({
         {/* 悬停 / 拖动时显示的音量百分比玻璃气泡（贴近音量轨上方，避让顶置进度线） */}
         <div
           aria-hidden={!tooltipVisible}
-          className="pointer-events-none absolute bottom-[calc(100%-2px)] px-1.5 py-[1px] rounded text-[10px] leading-[15px] font-medium tabular-nums backdrop-blur-xl shadow-md transition-[opacity,transform] duration-150"
+          data-volume-tip={tooltipVisible ? 'true' : 'false'}
+          className="pointer-events-none am-popover-vibrancy am-popover-surface absolute bottom-[calc(100%-2px)] px-1.5 py-[1px] rounded-md text-[10px] leading-[15px] font-medium tabular-nums transition-[opacity,transform] duration-150"
           style={{
             left: `${clampedLeftPct}%`,
             opacity: tooltipVisible ? 1 : 0,
             transform: tooltipVisible
-              ? 'translate3d(-50%, 0, 0) scale(1)'
-              : 'translate3d(-50%, 3px, 0) scale(0.92)',
-            background: 'var(--modal-bg)',
-            color: 'var(--text-primary)',
-            border: '1px solid var(--dock-border)'
+              ? 'translate(-50%, 0) scale(1)'
+              : 'translate(-50%, 3px) scale(0.92)',
+            color: 'var(--text-primary)'
           }}
         >
           {volumePct}%
@@ -178,7 +177,7 @@ export function VolumeSlider({
         <div
           className={`am-capsule-track pointer-events-none relative w-full ${trackHeightClass} rounded-full overflow-hidden transition-transform duration-200`}
           style={{
-            background: isDark ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.13)'
+            background: `var(--am-track-bg, ${isDark ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.13)'})`
           }}
         >
           <div
@@ -186,7 +185,7 @@ export function VolumeSlider({
             style={{
               transformOrigin: 'left center',
               transform: `scaleX(${safeVolume})`,
-              background: 'var(--text-primary)'
+              background: 'var(--am-track-fill, var(--text-primary))'
             }}
           />
         </div>

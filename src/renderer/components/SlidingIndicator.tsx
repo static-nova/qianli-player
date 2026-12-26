@@ -19,7 +19,7 @@ export function useSlidingIndicator(
       const { offsetLeft: x, offsetTop: y, offsetWidth: w, offsetHeight: h } = active;
       el.hidden = !w || !h;
       if (el.hidden) return;
-      el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      el.style.transform = `translate(${x}px, ${y}px)`;
       el.style.width = w + 'px';
       el.style.height = h + 'px';
     };

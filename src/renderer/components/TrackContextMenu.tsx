@@ -368,13 +368,11 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
         role="menu"
         aria-label={`收藏 ${track.title} 到歌单`}
         onContextMenu={(e) => e.preventDefault()}
-        className="fixed z-[60] w-[236px] rounded-[13px] overflow-hidden am-glass-vibrancy glaze-menu-panel"
+        className="fixed z-[60] w-[236px] rounded-[13px] overflow-hidden am-popover-vibrancy am-popover-surface glaze-menu-panel"
         style={{
-          ...origin, left: position.left,
-          top: position.top,
-          background: 'var(--modal-bg)',
-          border: '1px solid var(--dock-border)',
-          boxShadow: 'var(--shadow-dock), inset 0 1px 0 var(--dock-specular)'
+          ...origin,
+          left: position.left,
+          top: position.top
         }}
       >
         <div
@@ -408,13 +406,11 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
       role="menu"
       aria-label={`${track.title} 操作菜单`}
       onContextMenu={(e) => e.preventDefault()}
-      className="fixed z-[60] w-[214px] rounded-[13px] p-1.5 am-glass-vibrancy glaze-menu-panel"
+      className="fixed z-[60] w-[214px] rounded-[13px] p-1.5 am-popover-vibrancy am-popover-surface glaze-menu-panel"
       style={{
-        ...origin, left: position.left,
-        top: position.top,
-        background: 'var(--modal-bg)',
-        border: '1px solid var(--dock-border)',
-        boxShadow: 'var(--shadow-dock), inset 0 1px 0 var(--dock-specular)'
+        ...origin,
+        left: position.left,
+        top: position.top
       }}
     >
       {/* 曲目标题摘要 */}
@@ -518,14 +514,11 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
                       data-side={submenuFlipLeft ? 'left' : 'right'}
                       onMouseEnter={openSubmenu}
                       onMouseLeave={scheduleCloseSubmenu}
-                      className={`absolute w-[228px] rounded-[13px] overflow-hidden am-glass-vibrancy glaze-menu-panel ${
+                      className={`absolute w-[228px] rounded-[13px] overflow-hidden am-popover-vibrancy am-popover-surface glaze-menu-panel ${
                         submenuFlipUp ? 'bottom-0' : 'top-0'
                       } ${submenuFlipLeft ? 'right-full mr-1.5' : 'left-full ml-1.5'}`}
                       style={{
-                        transformOrigin: `${submenuFlipLeft ? 'right' : 'left'} ${submenuFlipUp ? 'bottom' : 'top'}`,
-                        background: 'var(--modal-bg)',
-                        border: '1px solid var(--dock-border)',
-                        boxShadow: 'var(--shadow-dock), inset 0 1px 0 var(--dock-specular)'
+                        transformOrigin: `${submenuFlipLeft ? 'right' : 'left'} ${submenuFlipUp ? 'bottom' : 'top'}`
                       }}
                     >
                       {renderPlaylistList()}
@@ -606,6 +599,15 @@ export function TrackContextMenu({ payload, onClose }: TrackContextMenuProps = {
 
       <div className="my-1" style={{ borderTop: '1px solid var(--divider)' }} />
 
+      {track.provider === 'local' && (
+        <button type="button" role="menuitem"
+          className="qianli-press-row w-full h-8 px-2.5 text-left rounded-lg text-[12px] cursor-pointer"
+          onClick={async () => {
+            handleClose();
+            const result = await window.qianliAPI.revealLocalTrack?.(track.id).catch(() => undefined);
+            if (!result?.ok) showToast('文件不可用，请重新扫描');
+          }}>在文件夹中显示</button>
+      )}
       {/* 复制信息分组 */}
       <div className="space-y-0.5">
         <button

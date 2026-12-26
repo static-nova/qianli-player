@@ -303,7 +303,8 @@ export function createMainWindow(
       sandbox: true,
       webSecurity: true,
       allowRunningInsecureContent: false,
-      backgroundThrottling: false
+      backgroundThrottling: false,
+      spellcheck: false
     }
   });
 
@@ -341,7 +342,7 @@ export function createMainWindow(
   // did-finish-load 可能早于首帧绘制，留出短暂宽限等待 ready-to-show 以避免首帧透明/白屏闪烁
   win.webContents.once('did-finish-load', () => {
     if (initialRevealDone || win.isDestroyed()) return;
-    loadGraceTimer = setTimeout(revealInitially, 180);
+    loadGraceTimer = setTimeout(revealInitially, 60);
   });
   // Windows 亚克力窗口在部分环境下可能丢失 ready-to-show，设置超时兜底确保可见
   revealTimer = setTimeout(revealInitially, 4000);

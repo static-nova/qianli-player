@@ -245,6 +245,17 @@ describe('LocalLibrary scanning & path traversal / symlink escape protection', (
     fs.rmSync(rootDir, { recursive: true, force: true });
   });
 
+  it('扫描无标签 WAV 时识别时长和父目录', async () => {
+    const wav = Buffer.alloc(8044);
+    wav.write('RIFF'); wav.writeUInt32LE(8036, 4); wav.write('WAVEfmt ', 8);
+    wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(8000, 28);
+    wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34); wav.write('data', 36); wav.writeUInt32LE(8000, 40);
+    fs.writeFileSync(path.join(authorizedDir, '片段.wav'), wav);
+    const result = await new LocalLibrary(dataDir).addFolder(authorizedDir);
+    expect(result.tracks[0]).toMatchObject({durationMs: 1000, localFolderName: 'music'});
+  });
+
   it('离线目录在重新连接后仍可扫描', async () => {
     const folder = path.join(rootDir, 'usb');
     fs.writeFileSync(path.join(dataDir, 'local-library.json'), JSON.stringify({ folders: [folder] }));

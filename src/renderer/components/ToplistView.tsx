@@ -128,13 +128,15 @@ export function ToplistView() {
                         >
                           {showImg ? (
                             <ViewTransition name={artworkName(morph, pl.uid, slot)} default="none" share="glaze-art-morph">
-                              <img
-                                src={pl.coverUrl}
-                                alt={pl.name}
-                                loading="lazy"
-                                onError={() => markBroken(pl.uid)}
-                                className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
-                              />
+                              <div className="w-full h-full overflow-hidden">
+                                <img
+                                  src={pl.coverUrl}
+                                  alt={pl.name}
+                                  loading="lazy"
+                                  onError={() => markBroken(pl.uid)}
+                                  className="w-full h-full object-cover scale-[1.016] transition-transform duration-500 group-hover:scale-[1.03]"
+                                />
+                              </div>
                             </ViewTransition>
                           ) : (
                             <Disc3 className="w-8 h-8 opacity-35" style={{ color: 'var(--text-secondary)' }} />
@@ -152,7 +154,7 @@ export function ToplistView() {
                             }}
                             title={`立即播放 ${pl.name}`}
                             aria-label={`立即播放 ${pl.name}`}
-                            data-ripple="accent"
+                            data-btn="icon"
                             className="qianli-card-fab qianli-ripple absolute bottom-2 right-2 w-8 h-8 rounded-full flex items-center justify-center shadow-lg cursor-pointer"
                           >
                             <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
@@ -232,13 +234,15 @@ export function ToplistView() {
                         >
                           {showImg ? (
                             <ViewTransition name={artworkName(morph, pl.uid, slot)} default="none" share="glaze-art-morph">
-                              <img
-                                src={pl.coverUrl}
-                                alt={pl.name}
-                                loading="lazy"
-                                onError={() => markBroken(pl.uid)}
-                                className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
-                              />
+                              <div className="w-full h-full overflow-hidden">
+                                <img
+                                  src={pl.coverUrl}
+                                  alt={pl.name}
+                                  loading="lazy"
+                                  onError={() => markBroken(pl.uid)}
+                                  className="w-full h-full object-cover scale-[1.016] transition-transform duration-500 group-hover:scale-[1.03]"
+                                />
+                              </div>
                             </ViewTransition>
                           ) : (
                             <Disc3 className="w-9 h-9 opacity-35" style={{ color: 'var(--text-secondary)' }} />
@@ -256,7 +260,7 @@ export function ToplistView() {
                             }}
                             title={`立即播放 ${pl.name}`}
                             aria-label={`立即播放 ${pl.name}`}
-                            data-ripple="accent"
+                            data-btn="icon"
                             className="qianli-card-fab qianli-ripple absolute bottom-2.5 right-2.5 w-8 h-8 rounded-full flex items-center justify-center shadow-lg cursor-pointer"
                           >
                             <Play className="w-3.5 h-3.5 fill-current ml-0.5" />

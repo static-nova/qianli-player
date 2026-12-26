@@ -46,10 +46,11 @@ const ncmMocks = vi.hoisted(() => ({
   record_recent_song: vi.fn(),
   scrobble: vi.fn(),
   lyric: vi.fn(),
-  lyric_new: vi.fn()
+  lyric_new: vi.fn(),
+  setNeteaseApiFetch: vi.fn()
 }));
 
-vi.mock('@neteasecloudmusicapienhanced/api', () => ncmMocks);
+vi.mock('@main/providers/netease/netease-api', () => ncmMocks);
 
 import { NeteaseProvider, resolveNeteaseVipLabel, sanitizeNeteaseCookie } from '@main/providers/netease/netease-provider';
 import { ProviderRegistry } from '@main/providers/registry';

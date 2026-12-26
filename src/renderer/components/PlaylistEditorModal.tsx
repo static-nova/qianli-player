@@ -261,8 +261,10 @@ export function PlaylistEditorModal({
                   type="button"
                   role="switch"
                   aria-checked={privacy}
+                  data-btn="row"
+                  data-switch-card="true"
                   onClick={() => setPrivacy((prev) => !prev)}
-                  className="w-full px-3.5 py-2.5 rounded-xl flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+                  className="w-full px-3.5 py-2.5 rounded-xl flex items-center justify-between gap-3 text-left cursor-pointer"
                   style={{
                     background: 'var(--surface-1)',
                     border: '1px solid var(--divider)'
@@ -293,8 +295,7 @@ export function PlaylistEditorModal({
                       className="qianli-switch-thumb w-[16px] h-[16px] rounded-full"
                       style={{
                         background: '#ffffff',
-                        boxShadow: '0 1px 3px rgba(0, 0, 0, 0.28)',
-                        transform: privacy ? 'translateX(16px)' : 'translateX(0px)'
+                        boxShadow: '0 1px 3px rgba(0, 0, 0, 0.28)'
                       }}
                     />
                   </span>
@@ -321,6 +322,8 @@ export function PlaylistEditorModal({
             <button
               type="submit"
               disabled={!canSubmit}
+              data-btn="primary"
+              data-tone={mode === 'delete' ? 'danger' : undefined}
               data-ripple="accent"
               className={`qianli-press qianli-ripple h-9 px-4 rounded-xl text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-40 cursor-pointer ${
                 mode === 'delete' ? 'bg-rose-500 text-white' : ''

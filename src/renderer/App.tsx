@@ -2,32 +2,17 @@ import { ONLINE_PROVIDERS, hasProviderCapability, isOnlineProviderId } from '@sh
 import { NavigationPage } from '@renderer/components/NavigationPage';
 import { closeOverlay, installNavigation } from '@renderer/utils/navigation';
 import { prefersReducedMotion, SafeViewTransition as ViewTransition } from '@renderer/utils/view-transition';
-import { addTransitionType, startTransition, useCallback, useEffect, useState } from 'react';
+import { addTransitionType, lazy, startTransition, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { DISPLAY_TEXT_LIMITS, truncateDisplayText } from '@shared/display-text';
 import { findActiveLyricIndex } from '@shared/lyrics';
 import type { DesktopLyricsPayload } from '@shared/types';
-import { AlbumView } from '@renderer/components/AlbumView';
-import { ArtistView } from '@renderer/components/ArtistView';
-import { AuthModal } from '@renderer/components/AuthModal';
-import { CloudView } from '@renderer/components/CloudView';
-import { DailyView } from '@renderer/components/DailyView';
 import { FloatingDock } from '@renderer/components/FloatingDock';
-import { FmView } from '@renderer/components/FmView';
 import { HomeView } from '@renderer/components/HomeView';
-import { ImmersiveLyrics } from '@renderer/components/ImmersiveLyrics';
-import { LocalMusicView } from '@renderer/components/LocalMusicView';
-import { PlaylistView } from '@renderer/components/PlaylistView';
-import { QueueDrawer } from '@renderer/components/QueueDrawer';
-import { RecentView } from '@renderer/components/RecentView';
-import { SearchView } from '@renderer/components/SearchView';
-import { SettingsModal } from '@renderer/components/SettingsModal';
 import { Sidebar } from '@renderer/components/Sidebar';
 import { TitleBar } from '@renderer/components/TitleBar';
 import { ExpiredAuthBanner, ToastBanner } from '@renderer/components/ToastBanner';
-import { ToplistView } from '@renderer/components/ToplistView';
 import {
   closeTrackContextMenu,
-  TrackContextMenu,
   useTrackContextMenuStore
 } from '@renderer/components/TrackContextMenu';
 import { useAuthStore } from '@renderer/stores/auth-store';
@@ -37,12 +22,55 @@ import { useUiStore } from '@renderer/stores/ui-store';
 import { installClickFeedback } from '@renderer/utils/click-feedback';
 import { resolveAppShortcutAction } from '@renderer/utils/keyboard-shortcuts';
 
+// 二级视图与重型浮层按需懒加载，显著压缩首屏 JS 解析与内存开销
+const AlbumView = lazy(() => import('@renderer/components/AlbumView').then((m) => ({ default: m.AlbumView })));
+const ArtistView = lazy(() => import('@renderer/components/ArtistView').then((m) => ({ default: m.ArtistView })));
+const CloudView = lazy(() => import('@renderer/components/CloudView').then((m) => ({ default: m.CloudView })));
+const DailyView = lazy(() => import('@renderer/components/DailyView').then((m) => ({ default: m.DailyView })));
+const FmView = lazy(() => import('@renderer/components/FmView').then((m) => ({ default: m.FmView })));
+const LocalMusicView = lazy(() => import('@renderer/components/LocalMusicView').then((m) => ({ default: m.LocalMusicView })));
+const PlaylistView = lazy(() => import('@renderer/components/PlaylistView').then((m) => ({ default: m.PlaylistView })));
+const RecentView = lazy(() => import('@renderer/components/RecentView').then((m) => ({ default: m.RecentView })));
+const SearchView = lazy(() => import('@renderer/components/SearchView').then((m) => ({ default: m.SearchView })));
+const ToplistView = lazy(() => import('@renderer/components/ToplistView').then((m) => ({ default: m.ToplistView })));
+
+const LazyImmersiveLyrics = lazy(() => import('@renderer/components/ImmersiveLyrics').then((m) => ({ default: m.ImmersiveLyrics })));
+const LazySettingsModal = lazy(() => import('@renderer/components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
+const LazyAuthModal = lazy(() => import('@renderer/components/AuthModal').then((m) => ({ default: m.AuthModal })));
+const LazyQueueDrawer = lazy(() => import('@renderer/components/QueueDrawer').then((m) => ({ default: m.QueueDrawer })));
+const LazyTrackContextMenu = lazy(() => import('@renderer/components/TrackContextMenu').then((m) => ({ default: m.TrackContextMenu })));
+
 const navigationClasses = {
   default: 'none',
   'nav-lateral': 'glaze-nav-lateral',
   'nav-forward': 'glaze-nav-forward',
   'nav-back': 'glaze-nav-back'
 };
+
+/** 仅在首次打开后挂载懒加载浮层，同时保留关闭退场动画（usePresence），零额外 useEffect 首帧延迟。 */
+function DeferredOverlay({ active, children }: { active: boolean; children: React.ReactNode }) {
+  const everOpenedRef = useRef(false);
+  if (active) everOpenedRef.current = true;
+  if (!everOpenedRef.current) return null;
+  return <Suspense fallback={null}>{children}</Suspense>;
+}
+
+function DeferredOverlays() {
+  const queueOpen = useUiStore((s) => s.queueOpen);
+  const lyricsOpen = useUiStore((s) => s.lyricsOpen);
+  const settingsOpen = useUiStore((s) => s.settingsOpen);
+  const authOpen = useUiStore((s) => Boolean(s.authModalProvider));
+  const menuOpen = useTrackContextMenuStore((s) => Boolean(s.menu));
+  return (
+    <>
+      <DeferredOverlay active={queueOpen}><LazyQueueDrawer /></DeferredOverlay>
+      <DeferredOverlay active={lyricsOpen}><LazyImmersiveLyrics /></DeferredOverlay>
+      <DeferredOverlay active={settingsOpen}><LazySettingsModal /></DeferredOverlay>
+      <DeferredOverlay active={authOpen}><LazyAuthModal /></DeferredOverlay>
+      <DeferredOverlay active={menuOpen}><LazyTrackContextMenu /></DeferredOverlay>
+    </>
+  );
+}
 
 export function App() {
   useEffect(installNavigation, []);
@@ -78,13 +106,26 @@ export function App() {
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const isCurrentLiked = useLibraryStore((s) =>
     currentTrack && isOnlineProviderId(currentTrack.provider)
-      ? (s.likedIds[currentTrack.provider] ?? []).includes(currentTrack.id)
+      ? s.likedIdSets[currentTrack.provider].has(currentTrack.id)
       : false
   );
+  const wasLyricsOpen = useRef(false);
+  useEffect(() => {
+    if (wasLyricsOpen.current && !lyricsOpen &&
+        (document.activeElement === document.body || document.activeElement?.closest('.am-lyrics-overlay'))) {
+      document.querySelector<HTMLButtonElement>('[title="展开沉浸歌词页"]')?.focus({preventScroll:true});
+    }
+    wasLyricsOpen.current = lyricsOpen;
+  }, [lyricsOpen]);
+
   const [searchFocusSeq, setSearchFocusSeq] = useState(0);
 
   const openSearchAndFocus = useCallback(() => {
     setActiveView('search');
+    const lib = useLibraryStore.getState();
+    if (lib.searchKeyword.trim() && !lib.searching && !lib.searchTotal && !lib.resolvedShare) {
+      void lib.executeSearch(lib.searchKeyword);
+    }
     setSearchFocusSeq((n) => n + 1);
   }, [setActiveView]);
 
@@ -93,15 +134,32 @@ export function App() {
     return installClickFeedback(document);
   }, []);
 
-  // 启动初始化：播放器状态恢复、账号校验与歌单同步
+  // 启动并行初始化：首页公开内容与鉴权探测不再串行阻塞
   useEffect(() => {
     let active = true;
+    const preloadTimer = window.setTimeout(() => {
+      if (!active) return;
+      void import('@renderer/components/SearchView');
+      void import('@renderer/components/SettingsModal');
+      void import('@renderer/components/PlaylistView');
+      void import('@renderer/components/QueueDrawer');
+      void import('@renderer/components/AuthModal');
+      void import('@renderer/components/ImmersiveLyrics');
+    }, 350);
+
     const bootstrap = async () => {
       try {
-        await Promise.allSettled([
-          usePlayerStore.getState().init(),
-          useAuthStore.getState().refreshAll()
-        ]);
+        const uiInitial = useUiStore.getState();
+        const libraryInitial = useLibraryStore.getState();
+        const initialDefaultProvider = uiInitial.activeProvider;
+        libraryInitial.syncActiveProvider(initialDefaultProvider);
+
+        const homePromise = libraryInitial.fetchHomeDiscover(true, initialDefaultProvider);
+        const toplistPromise = libraryInitial.fetchToplists(false, initialDefaultProvider);
+        const authPromise = useAuthStore.getState().refreshAll();
+        const playerPromise = usePlayerStore.getState().init();
+
+        await Promise.allSettled([playerPromise, authPromise]);
         if (!active) return;
 
         const { statuses } = useAuthStore.getState();
@@ -117,15 +175,17 @@ export function App() {
         }
         usePlayerStore.getState().syncActiveProviderQuality(initialProvider);
         const library = useLibraryStore.getState();
-        library.syncActiveProvider(initialProvider);
-        const { fetchPlaylists, fetchLikedIds, fetchHomeDiscover, fetchToplists } = library;
-        void fetchHomeDiscover(true, initialProvider);
-        void fetchToplists(false, initialProvider);
-        for (const provider of ONLINE_PROVIDERS) {
-          if (!statuses[provider]?.loggedIn || statuses[provider].expired) continue;
-          if (hasProviderCapability(provider, 'library.userPlaylists')) void fetchPlaylists(provider);
-          if (hasProviderCapability(provider, 'library.likedList')) void fetchLikedIds(provider);
+        if (initialProvider !== initialDefaultProvider) {
+          library.syncActiveProvider(initialProvider);
+          void library.fetchHomeDiscover(true, initialProvider);
+          void library.fetchToplists(false, initialProvider);
         }
+        for (const p of ONLINE_PROVIDERS) {
+          if (!statuses[p]?.loggedIn || statuses[p].expired) continue;
+          if (hasProviderCapability(p, 'library.userPlaylists')) void library.fetchPlaylists(p);
+          if (hasProviderCapability(p, 'library.likedList')) void library.fetchLikedIds(p);
+        }
+        void Promise.allSettled([homePromise, toplistPromise]);
       } catch {
         // 忽略启动阶段非致命异常，确保首屏仍可交互
       }
@@ -134,6 +194,7 @@ export function App() {
     void bootstrap();
     return () => {
       active = false;
+      window.clearTimeout(preloadTimer);
     };
   }, []);
 
@@ -145,10 +206,10 @@ export function App() {
           await useAuthStore.getState().refreshAll();
           const { statuses } = useAuthStore.getState();
           const { fetchPlaylists, fetchLikedIds, fetchHomeDiscover } = useLibraryStore.getState();
-          for (const provider of ONLINE_PROVIDERS) {
-            if (!statuses[provider]?.loggedIn || statuses[provider].expired) continue;
-            if (hasProviderCapability(provider, 'library.userPlaylists')) void fetchPlaylists(provider);
-            if (hasProviderCapability(provider, 'library.likedList')) void fetchLikedIds(provider);
+          for (const p of ONLINE_PROVIDERS) {
+            if (!statuses[p]?.loggedIn || statuses[p].expired) continue;
+            if (hasProviderCapability(p, 'library.userPlaylists')) void fetchPlaylists(p);
+            if (hasProviderCapability(p, 'library.likedList')) void fetchLikedIds(p);
           }
           void fetchHomeDiscover(true, useUiStore.getState().activeProvider);
         } catch {
@@ -169,7 +230,6 @@ export function App() {
     };
   }, []);
 
-  // 只为系统提示及原生备用菜单同步所需字段，截断展示副本避免整条更新被丢弃。
   const title = currentTrack?.title.trim();
   const artist = currentTrack?.artists.join(' / ') ?? '';
   useEffect(() => {
@@ -405,10 +465,7 @@ export function App() {
         flushNow();
         return;
       }
-
-      if (!snap.payload.isPlaying) {
-        return;
-      }
+      if (!snap.payload.isPlaying) return;
 
       const elapsed = Date.now() - lastPushedAt;
       if (elapsed >= THROTTLE_MS) {
@@ -449,7 +506,6 @@ export function App() {
     };
   }, [desktopLyricsEnabled]);
 
-  // 应用内快捷键：Ctrl/Meta+K 聚焦搜索、Escape 关闭浮层、Space/方向键/M/L 播控与歌词切换
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.defaultPrevented) return;
@@ -544,51 +600,31 @@ export function App() {
         color: 'var(--text-primary)'
       }}
     >
-      {/* 封面氛围微光层（展开沉浸歌词时立即暂停并隐藏，收起时延迟淡入避免与退场动画争抢 GPU） */}
+      {/* 极轻静态 CSS 径向氛围底衬（零 GPU blur 滤镜、零持续帧动画） */}
       {ambientGlow && (
         <div
           className="pointer-events-none absolute inset-0 overflow-hidden"
           style={{
             opacity: lyricsOpen ? 0 : 1,
-            transition: lyricsOpen
-              ? 'opacity 180ms ease-out'
-              : 'opacity 420ms cubic-bezier(0.32, 0.72, 0, 1) 140ms'
+            transition: 'opacity 180ms ease-out',
+            background: `radial-gradient(76% 62% at 16% -8%, color-mix(in srgb, ${ambientColors[0]} 5%, transparent), transparent 72%), radial-gradient(70% 58% at 88% 106%, color-mix(in srgb, ${ambientColors[1]} 4%, transparent), transparent 72%)`
           }}
           aria-hidden="true"
-        >
-          <div
-            className="ambient-orb-a absolute -top-[22%] left-[12%] w-[520px] h-[520px] rounded-full blur-[130px] transition-colors duration-1000"
-            style={{
-              background: ambientColors[0],
-              opacity: 'var(--orb-opacity)',
-              animationPlayState: lyricsOpen ? 'paused' : 'running'
-            }}
-          />
-          <div
-            className="ambient-orb-b absolute -bottom-[26%] right-[4%] w-[560px] h-[560px] rounded-full blur-[140px] transition-colors duration-1000"
-            style={{
-              background: ambientColors[1],
-              opacity: 'var(--orb-opacity)',
-              animationPlayState: lyricsOpen ? 'paused' : 'running'
-            }}
-          />
-          <div className="acrylic-noise absolute inset-0" />
-        </div>
+        />
       )}
 
-      {/* 无边框全高双栏工作区：保持稳定原生合成层，避免全屏缩放触发 Acrylic 重栅格化掉帧 */}
-      <div className="flex-1 min-h-0 flex relative z-10">
+      <div inert={lyricsOpen && Boolean(currentTrack)} className="flex-1 min-h-0 flex relative z-10">
         <Sidebar onOpenSearch={openSearchAndFocus} />
 
         <div className="flex-1 min-w-0 h-full flex flex-col relative overflow-hidden">
-          {/* 右上角悬浮胶囊窗控与顶部拖拽热区 */}
           <TitleBar />
-
-          {/* 单平台登录过期非阻塞横幅（避让右上角胶囊） */}
           <ExpiredAuthBanner />
 
           <main className="flex-1 min-h-0 overflow-hidden relative">
-            <ViewTransition default="none" enter={navigationClasses} exit={navigationClasses}
+            <ViewTransition
+              default="none"
+              enter={navigationClasses}
+              exit={navigationClasses}
               key={
                 ['home', 'daily', 'fm', 'toplist', 'recent'].includes(activeView)
                   ? JSON.stringify([activeView, activeProvider, entry.key, entry.submitted?.keyword])
@@ -596,44 +632,40 @@ export function App() {
               }
             >
               <NavigationPage entry={entry}>
-                {activeView === 'home' ? (
-                  <HomeView />
-                ) : activeView === 'daily' ? (
-                  <DailyView />
-                ) : activeView === 'fm' ? (
-                  <FmView />
-                ) : activeView === 'toplist' ? (
-                  <ToplistView />
-                ) : activeView === 'cloud' ? (
-                  <CloudView />
-                ) : activeView === 'recent' ? (
-                  <RecentView />
-                ) : activeView === 'local' ? (
-                  <LocalMusicView />
-                ) : activeView === 'artist' ? (
-                  <ArtistView />
-                ) : activeView === 'album' ? (
-                  <AlbumView />
-                ) : activeView === 'search' ? (
-                  <SearchView focusSeq={searchFocusSeq} />
-                ) : (
-                  <PlaylistView />
-                )}
+                <Suspense fallback={<div className="h-full" aria-busy="true" />}>
+                  {activeView === 'home' ? (
+                    <HomeView />
+                  ) : activeView === 'daily' ? (
+                    <DailyView />
+                  ) : activeView === 'fm' ? (
+                    <FmView />
+                  ) : activeView === 'toplist' ? (
+                    <ToplistView />
+                  ) : activeView === 'cloud' ? (
+                    <CloudView />
+                  ) : activeView === 'recent' ? (
+                    <RecentView />
+                  ) : activeView === 'local' ? (
+                    <LocalMusicView />
+                  ) : activeView === 'artist' ? (
+                    <ArtistView />
+                  ) : activeView === 'album' ? (
+                    <AlbumView />
+                  ) : activeView === 'search' ? (
+                    <SearchView focusSeq={searchFocusSeq} />
+                  ) : (
+                    <PlaylistView />
+                  )}
+                </Suspense>
               </NavigationPage>
             </ViewTransition>
           </main>
 
-          {/* 悬浮播控栏随右侧内容区居中 */}
           <FloatingDock />
         </div>
       </div>
 
-      {/* 队列抽屉、全屏沉浸歌词、设置弹窗、登录弹窗、右键菜单与非阻塞 Toast */}
-      <QueueDrawer />
-      <ImmersiveLyrics />
-      <SettingsModal />
-      <AuthModal />
-      <TrackContextMenu />
+      <DeferredOverlays />
       <ToastBanner />
     </div>
   );

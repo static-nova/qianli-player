@@ -7,8 +7,8 @@ interface ProviderBrandIconProps {
   className?: string;
 }
 
-const NETEASE_PATH =
-  'M13.046 9.388a4 4 0 0 0-.66.19c-.809.312-1.447.991-1.666 1.775a2.3 2.3 0 0 0-.074.81a1.85 1.85 0 0 0 .764 1.35a1.483 1.483 0 0 0 2.01-.286c.406-.531.355-1.183.24-1.636c-.098-.387-.22-.816-.345-1.249a65 65 0 0 1-.269-.954m-.82 10.07c-3.984 0-7.224-3.24-7.224-7.223c0-.98.226-3.02 1.884-4.822A7.2 7.2 0 0 1 9.502 5.6a.792.792 0 1 1 .587 1.472a5.62 5.62 0 0 0-2.795 2.462a5.54 5.54 0 0 0-.707 2.7a5.645 5.645 0 0 0 5.638 5.638c1.844 0 3.627-.953 4.542-2.428c1.042-1.68.772-3.931-.627-5.238a3.3 3.3 0 0 0-1.437-.777c.172.589.334 1.18.494 1.772c.284 1.12.1 2.181-.519 2.989c-.39.51-.956.888-1.592 1.064a3.04 3.04 0 0 1-2.58-.44a3.45 3.45 0 0 1-1.44-2.514c-.04-.467.002-.93.128-1.376c.35-1.256 1.356-2.339 2.622-2.826a5.5 5.5 0 0 1 .823-.246l-.134-.505c-.37-1.371.25-2.579 1.547-3.007a2.4 2.4 0 0 1 1.025-.105c.792.09 1.476.592 1.709 1.023c.258.507-.096 1.153-.706 1.153a.8.8 0 0 1-.54-.213c-.088-.08-.163-.174-.259-.247a.83.83 0 0 0-.632-.166a.81.81 0 0 0-.634.551c-.056.191-.031.406.02.595c.07.256.159.597.217.82c1.11.098 2.162.54 2.97 1.296c1.974 1.844 2.35 4.886.892 7.233c-1.197 1.93-3.509 3.177-5.889 3.177zM0 12c0 6.627 5.373 12 12 12s12-5.373 12-12S18.627 0 12 0S0 5.373 0 12';
+const NETEASE_SPIRAL_PATH =
+  'M 14.98 5.72 C 14.82 5.04 14.28 4.76 13.68 4.76 C 13.02 4.76 12.54 5.47 12.74 6.22 L 13.98 10.87 C 14.36 12.31 13.38 13.92 12.22 13.92 C 11.04 13.92 10.16 12.98 10.16 11.78 C 10.16 10.02 11.46 8.72 13.12 8.72 C 15.62 8.72 17.56 10.28 17.56 12.36 C 17.56 15.36 15.07 17.80 12.00 17.80 C 8.91 17.80 6.40 15.29 6.40 12.20 A 5.60 5.60 0 0 1 9.42 7.23';
 
 const QQ_NOTE_PATH =
   'M 9.1 5.0 C 11.7 5.0 14.3 4.6 16.5 3.6 C 15.8 6.0 14.3 7.6 12.2 8.4 L 15.4 14.4 C 16.6 16.3 15.6 19.0 12.6 19.6 C 9.8 20.2 7.6 18.5 7.7 16.2 C 7.8 14.0 10.0 12.7 12.7 13.3 L 9.1 5.0 Z';
@@ -20,26 +20,74 @@ export function ProviderBrandIcon({ provider, size = 18, className = '' }: Provi
   const uid = useId().replace(/:/g, '');
 
   if (provider === 'netease') {
-    const bgId = `pb-ne-${uid}`;
+    const bgId = `pb-ne-bg-${uid}`;
+    const glowId = `pb-ne-glow-${uid}`;
+    const rimId = `pb-ne-rim-${uid}`;
+    const glyphId = `pb-ne-glyph-${uid}`;
     return (
       <svg
         width={size}
         height={size}
         viewBox="0 0 24 24"
         fill="none"
+        shapeRendering="geometricPrecision"
         className={`shrink-0 pointer-events-none block ${className}`}
         aria-hidden="true"
       >
         <defs>
-          <linearGradient id={bgId} x1="3" y1="2" x2="21" y2="22" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#FF2E22" />
-            <stop offset="100%" stopColor="#DE0926" />
+          <linearGradient id={bgId} x1="4" y1="2.2" x2="20" y2="21.8" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#FF4D4A" />
+            <stop offset="48%" stopColor="#F01E2E" />
+            <stop offset="100%" stopColor="#C40A1D" />
+          </linearGradient>
+          <radialGradient id={glowId} cx="8.6" cy="6.4" r="10.4" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.24" />
+            <stop offset="45%" stopColor="#FF9E99" stopOpacity="0.08" />
+            <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+          </radialGradient>
+          <linearGradient id={rimId} x1="6" y1="1.5" x2="18" y2="22.5" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.38" />
+            <stop offset="50%" stopColor="#FFFFFF" stopOpacity="0.08" />
+            <stop offset="100%" stopColor="#5C000A" stopOpacity="0.32" />
+          </linearGradient>
+          <linearGradient id={glyphId} x1="12" y1="4.5" x2="12" y2="18.2" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#FFFFFF" />
+            <stop offset="100%" stopColor="#FFF1F2" />
           </linearGradient>
         </defs>
-        <circle cx="12" cy="12" r="9.2" fill="#FFFFFF" />
-        <g transform="translate(1.2 1.2) scale(0.9)">
-          <path d={NETEASE_PATH} fill={`url(#${bgId})`} />
-        </g>
+        <circle cx="12" cy="12" r="10.8" fill={`url(#${bgId})`} />
+        <circle cx="12" cy="12" r="10.8" fill={`url(#${glowId})`} />
+        <circle
+          cx="12"
+          cy="12"
+          r="8.45"
+          stroke="#FFFFFF"
+          strokeOpacity="0.085"
+          strokeWidth="0.45"
+        />
+        <circle
+          cx="12"
+          cy="12"
+          r="10.52"
+          stroke={`url(#${rimId})`}
+          strokeWidth="0.56"
+        />
+        <path
+          d={NETEASE_SPIRAL_PATH}
+          transform="translate(0 0.46)"
+          stroke="#7A000C"
+          strokeOpacity="0.24"
+          strokeWidth="1.62"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d={NETEASE_SPIRAL_PATH}
+          stroke={`url(#${glyphId})`}
+          strokeWidth="1.54"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
       </svg>
     );
   }

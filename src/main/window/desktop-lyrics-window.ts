@@ -373,7 +373,8 @@ export class DesktopLyricsController {
         sandbox: true,
         webSecurity: true,
         allowRunningInsecureContent: false,
-        backgroundThrottling: false
+        backgroundThrottling: false,
+        spellcheck: false
       }
     });
 

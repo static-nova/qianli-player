@@ -2,7 +2,10 @@
   "name": "qianli-player",
   "version": "0.2.0-rc.1",
   "description": "浅璃（Glaze）— 支持网易云音乐、QQ 音乐和本地曲库的 Windows 桌面播放器",
-  "repository": { "type": "git", "url": "git+https://github.com/static-nova/qianli-player.git" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/static-nova/qianli-player.git"
+  },
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
@@ -54,7 +57,6 @@
     }
   },
   "dependencies": {
-    "@neteasecloudmusicapienhanced/api": "^4.42.0",
     "electron-updater": "^6.8.11",
     "koffi": "^3.5.0",
     "lucide-react": "^1.93.0",

@@ -212,6 +212,7 @@ export function ArtistView() {
                   <button
                     type="button"
                     onClick={() => setDescExpanded((v) => !v)}
+                    data-btn="ghost"
                     className="text-[11.5px] mt-0.5 font-medium cursor-pointer hover:opacity-80"
                     style={{ color: 'var(--am-accent-text)' }}
                   >
@@ -337,15 +338,17 @@ export function ArtistView() {
                     >
                       {showImg ? (
                         <ViewTransition name={artworkName(morph, album.uid, slot)} default="none" share="glaze-art-morph">
-                          <img
-                            src={album.coverUrl}
-                            alt={album.name}
-                            loading="lazy"
-                            onError={() =>
-                              setBrokenCovers((prev) => ({ ...prev, [`al:${album.uid}`]: true }))
-                            }
-                            className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
-                          />
+                          <div className="w-full h-full overflow-hidden">
+                            <img
+                              src={album.coverUrl}
+                              alt={album.name}
+                              loading="lazy"
+                              onError={() =>
+                                setBrokenCovers((prev) => ({ ...prev, [`al:${album.uid}`]: true }))
+                              }
+                              className="w-full h-full object-cover scale-[1.016] transition-transform duration-500 group-hover:scale-[1.04]"
+                            />
+                          </div>
                         </ViewTransition>
                       ) : (
                         <Disc3 className="w-9 h-9 opacity-35" style={{ color: 'var(--text-secondary)' }} />

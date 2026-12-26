@@ -89,11 +89,12 @@ export function TitleBar() {
               key={direction}
               type="button"
               data-navigation={direction}
+              data-btn="icon"
               disabled={back ? !canBack : !canForward}
               aria-label={label}
               title={label + (back ? ' (Alt + ←)' : ' (Alt + →)')}
               onClick={() => navigateHistory(direction)}
-              className="qianli-press-icon app-no-drag size-8 rounded-lg grid place-items-center text-[var(--text-secondary)] enabled:cursor-pointer enabled:hover:bg-[var(--surface-1)] disabled:opacity-30 transition-colors"
+              className="qianli-press-icon qianli-ripple acrylic-hover app-no-drag size-8 rounded-lg grid place-items-center text-[var(--text-secondary)] enabled:cursor-pointer disabled:opacity-30"
             >
               <Icon className="size-[18px]" strokeWidth={2} />
             </button>
@@ -110,6 +111,7 @@ export function TitleBar() {
           onClick={() => void window.qianliAPI.minimizeWindow()}
           title="最小化"
           aria-label="最小化"
+          data-btn="chrome"
           className="qianli-press-win qianli-ripple w-[46px] h-[44px] flex items-center justify-center acrylic-hover text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-white/30 cursor-pointer"
         >
           <WinMinimizeIcon />
@@ -120,6 +122,7 @@ export function TitleBar() {
           onClick={() => void window.qianliAPI.toggleMaximizeWindow()}
           title={maxLabel}
           aria-label={maxLabel}
+          data-btn="chrome"
           className="qianli-press-win qianli-ripple w-[46px] h-[44px] flex items-center justify-center acrylic-hover text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-white/30 cursor-pointer"
         >
           {windowMaximized ? <WinRestoreIcon /> : <WinMaximizeIcon />}
@@ -130,6 +133,8 @@ export function TitleBar() {
           onClick={() => void window.qianliAPI.closeWindow()}
           title={closeLabel}
           aria-label={closeLabel}
+          data-btn="chrome"
+          data-tone="danger"
           className="qianli-press-win qianli-ripple w-[46px] h-[44px] flex items-center justify-center text-[var(--text-secondary)] hover:bg-rose-500/85 hover:text-white active:bg-rose-600/90 focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-rose-400/60 cursor-pointer"
         >
           <WinCloseIcon />

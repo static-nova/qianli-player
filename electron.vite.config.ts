@@ -59,6 +59,23 @@ export default defineConfig({
         '@renderer': resolve('src/renderer')
       }
     },
+    build: {
+      cssCodeSplit: true,
+      target: 'esnext',
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules/react') || id.includes('node_modules/zustand')) {
+              return 'react-vendor';
+            }
+            if (id.includes('node_modules/lucide-react')) {
+              return 'icons';
+            }
+            return undefined;
+          }
+        }
+      }
+    },
     plugins: [react(), tailwindcss(), createProdCspPlugin()]
   }
 });

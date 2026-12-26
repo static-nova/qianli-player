@@ -91,6 +91,7 @@ export const IPC_CHANNELS = {
 
   LOCAL_PICK_FOLDER: 'local:pick-folder',
   LOCAL_GET_LIBRARY: 'local:get-library',
+  LOCAL_REVEAL: 'local:reveal',
   LOCAL_RESCAN: 'local:rescan',
   LOCAL_REMOVE_FOLDER: 'local:remove-folder',
 
@@ -260,6 +261,7 @@ export interface QianliAPI {
 
   pickLocalMusicFolder?(): Promise<AppResult<LocalLibrarySnapshot | null>>;
   getLocalLibrary?(): Promise<AppResult<LocalLibrarySnapshot>>;
+  revealLocalTrack?(id: string): Promise<AppResult<boolean>>;
   rescanLocalLibrary?(): Promise<AppResult<LocalLibrarySnapshot>>;
   removeLocalFolder?(folderPath: string): Promise<AppResult<LocalLibrarySnapshot>>;
 

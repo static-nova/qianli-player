@@ -1,3 +1,4 @@
+import { useDisplayedEntry } from './NavigationPage';
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import {
   FolderOpen,
@@ -15,6 +16,7 @@ import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { openTrackContextMenu } from './TrackContextMenu';
 import { VirtualTrackList } from './VirtualTrackList';
+import { SlidingPill } from './SlidingIndicator';
 
 type LocalSortKey = 'default' | 'title' | 'artist' | 'duration';
 
@@ -61,8 +63,10 @@ export function LocalMusicView() {
 
   const showToast = useUiStore((s) => s.showToast);
 
-  const [query, setQuery] = useState('');
-  const [sortBy, setSortBy] = useState<LocalSortKey>('default');
+  const entry = useDisplayedEntry();
+  const [query, setQuery] = useState(entry.localState?.query ?? '');
+  const [sortBy, setSortBy] = useState<LocalSortKey>(entry.localState?.sortBy ?? 'default');
+  useEffect(() => { entry.localState = { query, sortBy }; }, [entry, query, sortBy]);
 
   useEffect(() => {
     void fetchLocalLibrary();
@@ -242,6 +246,9 @@ export function LocalMusicView() {
                     onClick={() => void removeLocalFolder(folder)}
                     title={`移除目录 ${folder}`}
                     aria-label={`移除目录 ${folder}`}
+                    data-btn="icon"
+                    data-size="xs"
+                    data-tone="danger"
                     className="qianli-press-icon w-5 h-5 rounded-full flex items-center justify-center acrylic-hover disabled:opacity-40 cursor-pointer shrink-0"
                     style={{ color: 'var(--text-muted)' }}
                   >
@@ -257,7 +264,7 @@ export function LocalMusicView() {
         {localTracks.length > 0 && (
           <div className="px-[var(--stage-gutter)] pb-4 flex flex-wrap items-center justify-between gap-3">
             <div
-              className="relative flex-1 min-w-[200px] max-w-[320px] h-8 rounded-xl flex items-center px-2.5 gap-2"
+              className="am-search-field relative flex-1 min-w-[200px] max-w-[320px] h-8 rounded-xl flex items-center px-2.5 gap-2"
               style={{
                 background: 'var(--surface-1)',
                 border: '1px solid var(--divider)'
@@ -278,7 +285,9 @@ export function LocalMusicView() {
                   type="button"
                   onClick={() => setQuery('')}
                   aria-label="清空筛选"
-                  className="w-4 h-4 rounded-full flex items-center justify-center acrylic-hover cursor-pointer"
+                  data-btn="icon"
+                  data-size="xs"
+                  className="qianli-press-icon w-4 h-4 rounded-full flex items-center justify-center acrylic-hover cursor-pointer"
                   style={{ color: 'var(--text-muted)' }}
                 >
                   <X className="w-3 h-3" />
@@ -287,12 +296,13 @@ export function LocalMusicView() {
             </div>
 
             <div
-              className="inline-flex items-center p-[3px] rounded-[9px] gap-0.5"
+              className="relative isolate inline-flex items-center p-[3px] rounded-[9px] gap-0.5"
               style={{
                 background: 'var(--surface-1)',
                 border: '1px solid var(--divider)'
               }}
             >
+              <SlidingPill className="rounded-[7px]" />
               {SORT_OPTIONS.map((opt) => {
                 const active = sortBy === opt.key;
                 return (
@@ -300,8 +310,9 @@ export function LocalMusicView() {
                     key={opt.key}
                     type="button"
                     data-active={active ? 'true' : 'false'}
+                    data-btn="secondary"
                     onClick={() => setSortBy(opt.key)}
-                    className="am-segmented-item qianli-press h-[26px] px-2.5 rounded-[7px] text-[11.5px] font-medium cursor-pointer transition-colors"
+                    className="am-segmented-item qianli-press qianli-ripple h-[26px] px-2.5 rounded-[7px] text-[11.5px] font-medium cursor-pointer"
                     style={active ? undefined : { color: 'var(--text-secondary)' }}
                   >
                     {opt.label}

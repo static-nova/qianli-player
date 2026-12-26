@@ -21,6 +21,16 @@ import type {
 import { useAuthStore } from './auth-store';
 import { capturePlayback, usePlayerStore } from './player-store';
 import { useUiStore, type NavigationEntry } from './ui-store';
+import {
+  filterPlaylistTracks,
+  mergeUniqueByUid,
+  mergeUniqueTracks,
+  pruneMapToLimit,
+  pruneSetToLimit
+} from './library/merge-helpers';
+
+export { filterPlaylistTracks };
+const MAX_SYNC_OVERLAY_ENTRIES = 256;
 
 export const PLAYLIST_PAGE_SIZE = 200;
 export const SEARCH_PAGE_SIZE = 30;
@@ -46,6 +56,7 @@ interface LibraryStore {
   providerEpochs: Record<OnlineProviderId, number>;
   playlists: Record<OnlineProviderId, UnifiedPlaylist[]>;
   likedIds: Record<OnlineProviderId, string[]>;
+  likedIdSets: Record<OnlineProviderId, ReadonlySet<string>>;
   likingTrackUid: string | null;
   collectingTrackUid: string | null;
   activePlaylist: UnifiedPlaylist | null;
@@ -308,46 +319,6 @@ function mergeRecentTrackEntries(
     .slice(0, MAX_RECENT_TRACKS);
 }
 
-/** 按歌名、歌手、专辑对歌单内曲目执行大小写不敏感的多关键词筛选。 */
-export function filterPlaylistTracks(tracks: UnifiedTrack[], rawQuery: string): UnifiedTrack[] {
-  const trimmed = rawQuery.trim().toLowerCase();
-  if (!trimmed) return tracks;
-  const tokens = trimmed.split(/\s+/).filter(Boolean);
-  if (tokens.length === 0) return tracks;
-
-  return tracks.filter((track) => {
-    const haystack = `${track.title} ${track.artists.join(' ')} ${track.album}`.toLowerCase();
-    return tokens.every((token) => haystack.includes(token));
-  });
-}
-
-function mergeUniqueByUid<T extends { uid: string }>(
-  existing: T[],
-  incoming: T[]
-): {
-  merged: T[];
-  addedCount: number;
-} {
-  const seen = new Set(existing.map((item) => item.uid));
-  const next = [...existing];
-  let addedCount = 0;
-  for (const item of incoming) {
-    if (!seen.has(item.uid)) {
-      seen.add(item.uid);
-      next.push(item);
-      addedCount++;
-    }
-  }
-  return { merged: next, addedCount };
-}
-
-function mergeUniqueTracks(existing: UnifiedTrack[], incoming: UnifiedTrack[]): {
-  merged: UnifiedTrack[];
-  addedCount: number;
-} {
-  return mergeUniqueByUid(existing, incoming);
-}
-
 // 分页偏移按服务端请求范围前进，避免缺失或重复曲目导致后续页错位。
 function hasPlaylistPage(count: number, offset: number, received: number): boolean {
   return count > 0 ? offset < count : received >= PLAYLIST_PAGE_SIZE;
@@ -454,6 +425,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   providerEpochs: createProviderRecord(() => 0),
   playlists: createProviderRecord(() => []),
   likedIds: createProviderRecord(() => []),
+  likedIdSets: createProviderRecord<ReadonlySet<string>>(() => new Set<string>()),
   likingTrackUid: null,
   collectingTrackUid: null,
   activePlaylist: null,
@@ -550,6 +522,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     const state = get();
     const searchChanged = state.searchFilter !== provider;
     if (searchChanged) {
+      searchReqSeq++;
       hotSearchReqSeq++;
       searchSuggestReqSeq++;
     }
@@ -570,6 +543,9 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       loadingFm: Boolean(state.loadingFmByProvider[provider]),
       searchFilter: provider,
       ...(searchChanged && {
+        searchResults: [], searchAlbums: [], searchArtists: [], searchPlaylists: [],
+        searchTotal: 0, searchHasMore: false, resolvedShare: null, searching: false,
+        loadingMoreSearch: false, searchFailedProviders: [],
         hotSearches: [],
         loadingHotSearches: false,
         searchSuggest: null
@@ -664,7 +640,8 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
           }
         }
         set((s) => ({
-          likedIds: { ...s.likedIds, [provider]: Array.from(nextSet) }
+          likedIds: { ...s.likedIds, [provider]: Array.from(nextSet) },
+          likedIdSets: { ...s.likedIdSets, [provider]: nextSet }
         }));
       }
     } catch {
@@ -711,6 +688,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       providerEpochs: { ...s.providerEpochs, [provider]: s.providerEpochs[provider] + 1 },
       playlists: { ...s.playlists, [provider]: [] },
       likedIds: { ...s.likedIds, [provider]: [] },
+      likedIdSets: { ...s.likedIdSets, [provider]: new Set<string>() },
       loadingPlaylists: { ...s.loadingPlaylists, [provider]: false },
       homeDiscoverByProvider: { ...s.homeDiscoverByProvider, [provider]: null },
       homePreviewByProvider: { ...s.homePreviewByProvider, [provider]: null },
@@ -747,24 +725,31 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       return false;
     }
     const provider = track.provider;
-    const wasLiked = (get().likedIds[provider] ?? []).includes(track.id);
+    const wasLiked = get().likedIdSets[provider].has(track.id);
     const nextLiked = !wasLiked;
     const myOpSeq = (sync[provider].likedTrackOpSeq.get(track.id) ?? 0) + 1;
     sync[provider].likedTrackOpSeq.set(track.id, myOpSeq);
+    pruneMapToLimit(sync[provider].likedTrackOpSeq, MAX_SYNC_OVERLAY_ENTRIES);
     const optimisticVer = ++sync[provider].likedVersion;
     sync[provider].likedMutationOverlay.set(track.id, { liked: nextLiked, version: optimisticVer });
+    pruneMapToLimit(sync[provider].likedMutationOverlay, MAX_SYNC_OVERLAY_ENTRIES);
 
     // 乐观更新红心状态：仅针对当前 track.id 增量修改，避免覆盖并发操作
     set((s) => {
       const currentIds = s.likedIds[provider] ?? [];
+      const currentSet = s.likedIdSets[provider];
+      const nextSet = new Set(currentSet);
+      if (nextLiked) nextSet.add(track.id);
+      else nextSet.delete(track.id);
       const optimisticIds = nextLiked
-        ? currentIds.includes(track.id)
+        ? currentSet.has(track.id)
           ? currentIds
           : [...currentIds, track.id]
         : currentIds.filter((id) => id !== track.id);
       return {
         likingTrackUid: track.uid,
-        likedIds: { ...s.likedIds, [provider]: optimisticIds }
+        likedIds: { ...s.likedIds, [provider]: optimisticIds },
+        likedIdSets: { ...s.likedIdSets, [provider]: nextSet }
       };
     });
 
@@ -772,20 +757,27 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       if (sync[provider].likedTrackOpSeq.get(track.id) === myOpSeq) {
         const rollbackVer = ++sync[provider].likedVersion;
         sync[provider].likedMutationOverlay.set(track.id, { liked: wasLiked, version: rollbackVer });
+        pruneMapToLimit(sync[provider].likedMutationOverlay, MAX_SYNC_OVERLAY_ENTRIES);
       }
       set((s) => {
+        if (sync[provider].likedTrackOpSeq.get(track.id) !== myOpSeq) {
+          return {
+            likingTrackUid: s.likingTrackUid === track.uid ? null : s.likingTrackUid
+          };
+        }
         const currentIds = s.likedIds[provider] ?? [];
-        const revertedIds =
-          sync[provider].likedTrackOpSeq.get(track.id) !== myOpSeq
+        const nextSet = new Set(s.likedIdSets[provider]);
+        if (wasLiked) nextSet.add(track.id);
+        else nextSet.delete(track.id);
+        const revertedIds = wasLiked
+          ? s.likedIdSets[provider].has(track.id)
             ? currentIds
-            : wasLiked
-              ? currentIds.includes(track.id)
-                ? currentIds
-                : [...currentIds, track.id]
-              : currentIds.filter((id) => id !== track.id);
+            : [...currentIds, track.id]
+          : currentIds.filter((id) => id !== track.id);
         return {
           likingTrackUid: s.likingTrackUid === track.uid ? null : s.likingTrackUid,
-          likedIds: { ...s.likedIds, [provider]: revertedIds }
+          likedIds: { ...s.likedIds, [provider]: revertedIds },
+          likedIdSets: { ...s.likedIdSets, [provider]: nextSet }
         };
       });
     };
@@ -797,6 +789,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       if (res.ok) {
         if (sync[provider].likedTrackOpSeq.get(track.id) === myOpSeq) {
           sync[provider].likedMutationOverlay.set(track.id, { liked: nextLiked, version: ++sync[provider].likedVersion });
+          pruneMapToLimit(sync[provider].likedMutationOverlay, MAX_SYNC_OVERLAY_ENTRIES);
         }
         set((s) => ({
           likingTrackUid: s.likingTrackUid === track.uid ? null : s.likingTrackUid
@@ -951,6 +944,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       if (res.ok) {
         const ver = ++sync[provider].playlistsVersion;
         sync[provider].renamedPlaylistOverlay.set(playlistId, { name: cleanName, version: ver });
+        pruneMapToLimit(sync[provider].renamedPlaylistOverlay, MAX_SYNC_OVERLAY_ENTRIES);
         set((s) => ({
           playlists: {
             ...s.playlists,
@@ -1002,6 +996,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       if (res.ok) {
         const ver = ++sync[provider].playlistsVersion;
         sync[provider].deletedPlaylistVersions.set(playlistId, ver);
+        pruneMapToLimit(sync[provider].deletedPlaylistVersions, MAX_SYNC_OVERLAY_ENTRIES);
         sync[provider].renamedPlaylistOverlay.delete(playlistId);
         playlistRevision++;
         useUiStore.getState().forgetPlaylists(target?.uid ?? provider + ':' + playlistId);
@@ -1481,9 +1476,20 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       set({ searchHistory: nextHistory });
 
       if (filter === 'all') {
-        const res = await window.qianliAPI.searchTracks(keyword, 'all', SEARCH_PAGE_SIZE);
+        const [res, local] = await Promise.all([
+          window.qianliAPI.searchTracks(keyword, 'all', SEARCH_PAGE_SIZE),
+          window.qianliAPI.getLocalLibrary?.().catch(() => undefined)
+        ]);
         if (mySeq !== searchReqSeq) return;
-        const tracks = res.ok && res.data ? res.data : [];
+        const matches = filterPlaylistTracks(local?.ok && local.data ? local.data.tracks : get().localTracks, keyword);
+        const exact = (t: UnifiedTrack) => t.title.toLowerCase() === keyword.toLowerCase();
+        const tracks = matches.filter(exact);
+        const online = res.ok && res.data ? res.data : [];
+        const groups = ONLINE_PROVIDERS.map(p => online.filter(t => t.provider === p));
+        for (let i = 0; i < Math.max(...groups.map(g => g.length)); i++) {
+          for (const group of groups) if (group[i]) tracks.push(group[i]);
+        }
+        tracks.push(...matches.filter(t => !exact(t)));
         set({
           searchResults: tracks, searchTotal: tracks.length, searching: false,
           searchFailedProviders: res.failedProviders ?? []
@@ -1732,7 +1738,10 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       const res = await window.qianliAPI.getAlbumDetail(id, provider);
       if (mySeq !== albumReqSeq) return;
       if (res.ok && res.data) {
-        set({ activeAlbum: { ...res.data, album: { ...res.data.album, provider } }, loadingAlbum: false });
+        const data = res.data;
+        const known = data.trackNotice ? get().searchResults.filter(t => t.provider === provider && t.albumId === id) : [];
+        const tracks = mergeUniqueByUid(data.tracks ?? [], known).merged;
+        set({ activeAlbum: { ...data, tracks, album: { ...data.album, provider } }, loadingAlbum: false });
       } else {
         set({ loadingAlbum: false });
         useUiStore.getState().showToast(res.error?.message ?? '加载专辑详情失败');
@@ -1885,6 +1894,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     if (!hasProviderCapability(provider, 'discover.personalFm')) return;
     const epoch = get().providerEpochs[provider];
     trashedFmIdsByProvider[provider].add(trackId);
+    pruneSetToLimit(trashedFmIdsByProvider[provider], MAX_SYNC_OVERLAY_ENTRIES);
     const stateNow = get();
     const prevTracks = stateNow.fmTracksByProvider[provider].length
       ? stateNow.fmTracksByProvider[provider]
@@ -2197,6 +2207,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
           localTracks: res.data.tracks,
           loadingLocal: false
         });
+        usePlayerStore.setState({ missingLocalUid: undefined });
         useUiStore.getState().showToast(`重新扫描完成 · 共 ${res.data.tracks.length} 首本地曲目`);
       } else {
         set({ loadingLocal: false });

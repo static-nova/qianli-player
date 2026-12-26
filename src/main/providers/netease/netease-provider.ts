@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { StreamBudget, retryDeadline } from '../stream-budget';
 import { postNeteaseEapi } from './netease-eapi';
-import * as ncmApi from '@neteasecloudmusicapienhanced/api';
+import * as ncmApi from './netease-api';
 import {
   getNeteaseFallbackBitrates,
   getNeteaseQualityFallbackOrder,
@@ -429,6 +429,9 @@ export class NeteaseProvider implements MusicProvider {
 
   constructor(private readonly credentials: CredentialStore,
     private readonly options: { fetchImpl?: typeof fetch; enablePcEapi?: boolean } = {}) {
+    if (options.fetchImpl && typeof ncmApi.setNeteaseApiFetch === 'function') {
+      ncmApi.setNeteaseApiFetch(options.fetchImpl);
+    }
     this.deviceId = credentials.getCredentialPayload?.('netease')?.extra?.deviceId || randomUUID();
   }
 

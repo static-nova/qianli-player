@@ -1,6 +1,5 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import './styles/acrylic.css';
 
 const rootEl = document.getElementById('root')!;
 const isDesktopLyricsMode = window.location.hash === '#/desktop-lyrics';
@@ -9,7 +8,10 @@ const isTrayMenuMode = window.location.hash === '#/tray-menu';
 if (isDesktopLyricsMode) {
   document.documentElement.classList.add('desktop-lyrics-mode');
   document.body.classList.add('desktop-lyrics-mode');
-  void import('./components/DesktopLyricsApp').then(({ DesktopLyricsApp }) => {
+  void Promise.all([
+    import('./styles/acrylic.css'),
+    import('./components/DesktopLyricsApp')
+  ]).then(([, { DesktopLyricsApp }]) => {
     ReactDOM.createRoot(rootEl).render(
       <React.StrictMode>
         <DesktopLyricsApp />
@@ -24,7 +26,10 @@ if (isDesktopLyricsMode) {
     document.documentElement.setAttribute('data-theme', initialAppearance.theme);
     document.documentElement.setAttribute('data-material', initialAppearance.windowMaterial);
   }
-  void import('./components/TrayMenuApp').then(({ TrayMenuApp }) => {
+  void Promise.all([
+    import('./styles/tray-menu.css'),
+    import('./components/TrayMenuApp')
+  ]).then(([, { TrayMenuApp }]) => {
     ReactDOM.createRoot(rootEl).render(
       <React.StrictMode>
         <TrayMenuApp />
@@ -40,7 +45,10 @@ if (isDesktopLyricsMode) {
     document.documentElement.setAttribute('data-theme', initialAppearance.theme);
     document.documentElement.setAttribute('data-material', initialAppearance.windowMaterial);
   }
-  void import('./App').then(({ App }) => {
+  void Promise.all([
+    import('./styles/acrylic.css'),
+    import('./App')
+  ]).then(([, { App }]) => {
     ReactDOM.createRoot(rootEl).render(
       <React.StrictMode>
         <App />

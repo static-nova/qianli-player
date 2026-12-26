@@ -2,6 +2,7 @@ import { hasProviderCapability, PROVIDER_META } from '@shared/providers';
 import { memo, useState, type MouseEvent } from 'react';
 import { FolderPlus, Heart, Music2, Play, Plus } from 'lucide-react';
 import type { UnifiedTrack } from '@shared/types';
+import { formatDuration } from '@renderer/utils/format';
 import { canOpenDetail, useLibraryStore } from '@renderer/stores/library-store';
 import { usePlayerStore } from '@renderer/stores/player-store';
 
@@ -23,14 +24,6 @@ interface TrackRowProps {
   onContextMenu?: (track: UnifiedTrack, e: MouseEvent<HTMLDivElement>) => void;
 }
 
-function formatDuration(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return '--:--';
-  const totalSec = Math.floor(ms / 1000);
-  const min = Math.floor(totalSec / 60);
-  const sec = totalSec % 60;
-  return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
-}
-
 export const TrackRow = memo(function TrackRow({
   track,
   index,
@@ -48,6 +41,7 @@ export const TrackRow = memo(function TrackRow({
   onContextMenu
 }: TrackRowProps) {
   const [brokenCoverUrl, setBrokenCoverUrl] = useState<string | null>(null);
+  const missing = usePlayerStore(s => s.missingLocalUid === track.uid);
   const showCover = Boolean(track.coverUrl) && brokenCoverUrl !== track.coverUrl;
   const meta = PROVIDER_META[track.provider];
   const albumName = track.album?.trim() ?? '';
@@ -73,7 +67,14 @@ export const TrackRow = memo(function TrackRow({
       tabIndex={0}
       data-current={isCurrent ? 'true' : 'false'}
       aria-pressed={selected}
-      style={selected ? { boxShadow: 'inset 0 0 0 1px var(--am-accent-text)', background: 'var(--surface-2)' } : undefined}
+      style={
+        selected
+          ? {
+              background: 'var(--am-accent-soft)',
+              boxShadow: 'inset 0 0 0 1px var(--am-accent-border)'
+            }
+          : undefined
+      }
       onClick={e => {
         if (onSelectRow && (selected !== undefined || e.ctrlKey || e.metaKey || e.shiftKey)) {
           onSelectRow(index, e.shiftKey);
@@ -99,7 +100,13 @@ export const TrackRow = memo(function TrackRow({
       {/* 序号 / 播放动效 */}
       <div className="w-7 shrink-0 flex items-center justify-center">
         {selected !== undefined ? (
-          <input type="checkbox" readOnly checked={selected} aria-label={'选择' + track.title} className="accent-[var(--am-accent-text)]"/>
+          <input
+            type="checkbox"
+            readOnly
+            checked={selected}
+            aria-label={'选择' + track.title}
+            className="am-checkbox pointer-events-none"
+          />
         ) : isCurrent && isPlaying ? (
           <button
             type="button"
@@ -137,7 +144,8 @@ export const TrackRow = memo(function TrackRow({
             }}
             title={isCurrent ? '继续播放' : '播放'}
             aria-label={isCurrent ? `继续播放 ${track.title}` : `播放 ${track.title}`}
-            className="glaze-hover-swap w-7 h-7 rounded-[7px] flex items-center justify-center cursor-pointer"
+            data-btn="icon"
+            className="glaze-hover-swap qianli-press-icon w-7 h-7 rounded-[7px] flex items-center justify-center cursor-pointer"
           >
             <span
               className={`text-[12px] tabular-nums ${
@@ -227,18 +235,21 @@ export const TrackRow = memo(function TrackRow({
           className="flex items-center min-w-0 text-[11.5px] mt-0.5"
           style={{ color: 'var(--text-secondary)' }}
         >
-          <span className="truncate">{track.artists.join(' / ') || '未知歌手'}</span>
+          {missing && <button type="button" data-btn="ghost" className="mr-2 shrink-0 underline cursor-pointer"
+            onClick={e => { e.stopPropagation(); void useLibraryStore.getState().rescanLocalLibrary(); }}>文件不可用 · 重新扫描</button>}
+          <span className="truncate">{track.artists.join(' / ') || '未知歌手'}{track.localFolderName && ' · ' + track.localFolderName}</span>
           {!hideAlbumColumn && albumName ? (
             <span className="md:hidden inline-flex items-center min-w-0 shrink">
               <span className="mx-1 shrink-0" aria-hidden="true">·</span>
               {isAlbumClickable ? (
                 <button
                   type="button"
+                  data-btn="ghost"
                   data-album-trigger="inline"
                   onClick={handleAlbumClick}
                   title={`打开专辑 · ${albumName}`}
                   aria-label={`打开专辑 ${albumName}`}
-                  className="truncate text-left rounded-[4px] hover:underline hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+                  className="truncate text-left rounded-[4px] hover:underline hover:text-[var(--text-primary)] cursor-pointer"
                 >
                   {albumName}
                 </button>
@@ -259,11 +270,12 @@ export const TrackRow = memo(function TrackRow({
           {isAlbumClickable ? (
             <button
               type="button"
+              data-btn="ghost"
               data-album-trigger="column"
               onClick={handleAlbumClick}
               title={`打开专辑 · ${albumName}`}
               aria-label={`打开专辑 ${albumName}`}
-              className="max-w-full truncate text-left py-1 rounded-[4px] hover:underline hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+              className="max-w-full truncate text-left py-1 rounded-[4px] hover:underline hover:text-[var(--text-primary)] cursor-pointer"
             >
               {albumName}
             </button>
@@ -287,7 +299,8 @@ export const TrackRow = memo(function TrackRow({
             title={isLiked ? '取消喜欢' : '喜欢'}
             aria-label={isLiked ? `取消喜欢 ${track.title}` : `喜欢 ${track.title}`}
             aria-pressed={isLiked}
-            className={`qianli-press-icon qianli-ripple w-7 h-7 rounded-[7px] flex items-center justify-center acrylic-hover shrink-0 cursor-pointer transition-opacity ${
+            data-btn="icon"
+            className={`qianli-press-icon qianli-ripple w-7 h-7 rounded-[7px] flex items-center justify-center acrylic-hover shrink-0 cursor-pointer ${
               isLiked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
             }`}
             style={{ color: isLiked ? 'var(--heart-red)' : 'var(--text-secondary)' }}
@@ -308,7 +321,8 @@ export const TrackRow = memo(function TrackRow({
             }}
             title="收藏到歌单"
             aria-label={`将 ${track.title} 收藏到歌单`}
-            className="qianli-press-icon qianli-ripple w-7 h-7 rounded-[7px] flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 acrylic-hover shrink-0 cursor-pointer transition-opacity"
+            data-btn="icon"
+            className="qianli-press-icon qianli-ripple w-7 h-7 rounded-[7px] flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 acrylic-hover shrink-0 cursor-pointer"
             style={{ color: 'var(--text-secondary)' }}
           >
             <FolderPlus className="w-3.5 h-3.5" />
@@ -323,7 +337,8 @@ export const TrackRow = memo(function TrackRow({
           }}
           title="加入播放队列"
           aria-label={`将 ${track.title} 加入播放队列`}
-          className="qianli-press-icon qianli-ripple w-7 h-7 rounded-[7px] flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 acrylic-hover shrink-0 cursor-pointer transition-opacity"
+          data-btn="icon"
+          className="qianli-press-icon qianli-ripple w-7 h-7 rounded-[7px] flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 acrylic-hover shrink-0 cursor-pointer"
           style={{ color: 'var(--text-secondary)' }}
         >
           <Plus className="w-3.5 h-3.5" />

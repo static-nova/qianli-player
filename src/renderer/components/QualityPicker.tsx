@@ -183,9 +183,7 @@ export function QualityPicker({
           color: open
             ? 'var(--am-accent-text)'
             : currentMeta.premium
-              ? isDark
-                ? 'rgba(255, 255, 255, 0.88)'
-                : 'rgba(15, 23, 42, 0.82)'
+              ? `var(--am-badge-ink, ${isDark ? 'rgba(255, 255, 255, 0.88)' : 'rgba(15, 23, 42, 0.82)'})`
               : 'var(--text-secondary)'
         }}
       >
@@ -197,12 +195,7 @@ export function QualityPicker({
         <div className={`absolute bottom-full mb-2.5 z-30 ${popoverAlignClass}`}>
           <div
             data-state={popoverState}
-            className="am-popover am-glass-vibrancy w-[248px] rounded-[14px] overflow-hidden"
-            style={{
-              background: 'var(--modal-bg)',
-              border: '1px solid var(--dock-border)',
-              boxShadow: 'var(--shadow-dock), inset 0 1px 0 var(--dock-specular)'
-            }}
+            className="am-popover am-popover-vibrancy am-popover-surface w-[248px] rounded-[14px] overflow-hidden"
           >
             <div
               className="px-3 py-2 flex items-center justify-between text-[11px]"

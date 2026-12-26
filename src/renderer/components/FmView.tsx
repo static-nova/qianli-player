@@ -41,7 +41,7 @@ export function FmView() {
   const loadingFm = useLibraryStore(
     (s) => s.loadingFmByProvider[activeProvider] || (s.fmProvider === activeProvider && s.loadingFm)
   );
-  const likedIds = useLibraryStore((s) => s.likedIds[activeProvider]) ?? EMPTY_IDS;
+  const likedIdSet = useLibraryStore((s) => s.likedIdSets[activeProvider]);
   const fetchPersonalFm = useLibraryStore((s) => s.fetchPersonalFm);
   const trashFmTrack = useLibraryStore((s) => s.trashFmTrack);
   const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
@@ -95,7 +95,7 @@ export function FmView() {
     displayTrack && matchesActiveFmQueue && currentTrack?.uid === displayTrack.uid
   );
   const canLike = Boolean(displayTrack && hasProviderCapability(displayTrack.provider, 'library.toggleLike'));
-  const isLiked = Boolean(canLike && displayTrack && likedIds.includes(displayTrack.id));
+  const isLiked = Boolean(canLike && displayTrack && likedIdSet.has(displayTrack.id));
 
   // 当列表剩余 <= 2 首时自动静默续拉
   useEffect(() => {
@@ -365,6 +365,7 @@ export function FmView() {
                   <button
                     type="button"
                     disabled={!canOpenDisplayArtist}
+                    data-btn="ghost"
                     onClick={() => {
                       if (displayTrack && canOpenDisplayArtist) void openArtist(displayArtistId, displayTrack.provider);
                     }}
@@ -378,6 +379,7 @@ export function FmView() {
                       <button
                         type="button"
                         disabled={!canOpenDisplayAlbum}
+                        data-btn="ghost"
                         onClick={() => {
                           if (displayTrack && canOpenDisplayAlbum) void openAlbum(displayAlbumId, displayTrack.provider);
                         }}

@@ -64,84 +64,18 @@ const SEARCH_TABS: Array<{ key: SearchType; label: string }> = [
 const BROWSE_CATEGORIES: ReadonlyArray<{
   id: string;
   title: string;
-  subtitle: string;
   query: string;
   targetType: SearchType;
-  gradient: string;
-  glow: string;
+  accent: string;
 }> = [
-  {
-    id: 'cpop',
-    title: '华语流行',
-    subtitle: 'Mandopop',
-    query: '华语流行',
-    targetType: 'playlist',
-    gradient: 'linear-gradient(135deg, rgba(14, 165, 233, 0.78) 0%, rgba(2, 132, 199, 0.90) 100%)',
-    glow: 'rgba(56, 189, 248, 0.28)'
-  },
-  {
-    id: 'pop',
-    title: '欧美流行',
-    subtitle: 'Pop Hits',
-    query: '欧美流行',
-    targetType: 'playlist',
-    gradient: 'linear-gradient(135deg, rgba(99, 102, 241, 0.80) 0%, rgba(79, 70, 229, 0.92) 100%)',
-    glow: 'rgba(129, 140, 248, 0.28)'
-  },
-  {
-    id: 'rnb',
-    title: 'R&B / 灵魂',
-    subtitle: 'Soul & Groove',
-    query: 'R&B',
-    targetType: 'playlist',
-    gradient: 'linear-gradient(135deg, rgba(236, 72, 153, 0.76) 0%, rgba(190, 24, 93, 0.88) 100%)',
-    glow: 'rgba(244, 114, 182, 0.26)'
-  },
-  {
-    id: 'jpop',
-    title: '日系 / ACG',
-    subtitle: 'J-Pop & Anime',
-    query: '日语',
-    targetType: 'playlist',
-    gradient: 'linear-gradient(135deg, rgba(20, 184, 166, 0.78) 0%, rgba(15, 118, 110, 0.90) 100%)',
-    glow: 'rgba(45, 212, 191, 0.26)'
-  },
-  {
-    id: 'kpop',
-    title: '韩流 K-Pop',
-    subtitle: 'Seoul Pulse',
-    query: '韩语流行',
-    targetType: 'playlist',
-    gradient: 'linear-gradient(135deg, rgba(168, 85, 247, 0.78) 0%, rgba(126, 34, 206, 0.90) 100%)',
-    glow: 'rgba(192, 132, 252, 0.26)'
-  },
-  {
-    id: 'electronic',
-    title: '电子 / 氛围',
-    subtitle: 'Electronic',
-    query: '电子',
-    targetType: 'playlist',
-    gradient: 'linear-gradient(135deg, rgba(6, 182, 212, 0.78) 0%, rgba(14, 116, 144, 0.90) 100%)',
-    glow: 'rgba(34, 211, 238, 0.26)'
-  },
-  {
-    id: 'chill',
-    title: '专注 / 轻音乐',
-    subtitle: 'Focus & Chill',
-    query: '纯音乐 专注',
-    targetType: 'playlist',
-    gradient: 'linear-gradient(135deg, rgba(59, 130, 246, 0.76) 0%, rgba(29, 78, 216, 0.88) 100%)',
-    glow: 'rgba(96, 165, 250, 0.26)'
-  },
-  {
-    id: 'classic',
-    title: '经典怀旧',
-    subtitle: 'Timeless',
-    query: '经典老歌',
-    targetType: 'playlist',
-    gradient: 'linear-gradient(135deg, rgba(245, 158, 11, 0.76) 0%, rgba(180, 83, 9, 0.90) 100%)',
-    glow: 'rgba(251, 191, 36, 0.26)'
-  }
+  { id: 'cpop', title: '华语流行', query: '华语流行', targetType: 'playlist', accent: '#38bdf8' },
+  { id: 'pop', title: '欧美流行', query: '欧美流行', targetType: 'playlist', accent: '#818cf8' },
+  { id: 'rnb', title: 'R&B / 灵魂', query: 'R&B', targetType: 'playlist', accent: '#f472b6' },
+  { id: 'jpop', title: '日系 / ACG', query: '日语', targetType: 'playlist', accent: '#2dd4bf' },
+  { id: 'kpop', title: '韩流 K-Pop', query: '韩语流行', targetType: 'playlist', accent: '#a78bfa' },
+  { id: 'electronic', title: '电子 / 氛围', query: '电子', targetType: 'playlist', accent: '#22d3ee' },
+  { id: 'chill', title: '专注 / 纯音', query: '纯音乐 专注', targetType: 'playlist', accent: '#60a5fa' },
+  { id: 'classic', title: '经典怀旧', query: '经典老歌', targetType: 'playlist', accent: '#fbbf24' }
 ];
 
 function formatCompactCount(count?: number): string {
@@ -229,7 +163,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
     const restoring = lastFocus.current === null && ui.navHistory[ui.navIndex].snapshot;
     lastFocus.current = focusSeq;
     if (restoring) return;
-    inputRef.current?.focus();
+    inputRef.current?.focus({ preventScroll: true });
     inputRef.current?.select();
   }, [focusSeq]);
 
@@ -537,7 +471,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                   value={searchKeyword}
                   onFocus={() => {
                     setInputFocused(true);
-                    if (searchKeyword.trim() && !detectedShare) {
+                    if (searchKeyword.trim() && !detectedShare && !searchTotal && !searching) {
                       setSuggestOpen(true);
                     }
                   }}
@@ -591,12 +525,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                 inert={!showSuggestDropdown}
                 data-state={suggestionPresence.stateAttr}
                 aria-label="搜索联想建议"
-                className="am-glass-vibrancy absolute left-0 right-0 top-[calc(100%+8px)] z-30 rounded-[14px] py-1.5 overflow-hidden glaze-suggest"
-                style={{
-                  background: 'var(--modal-bg)',
-                  border: '1px solid var(--dock-border)',
-                  boxShadow: 'var(--shadow-dock), inset 0 1px 0 var(--dock-specular)'
-                }}
+                className="am-popover-vibrancy am-popover-surface absolute left-0 right-0 top-[calc(100%+8px)] z-30 rounded-[14px] py-1.5 overflow-hidden glaze-suggest"
               >
                 {visibleSuggestions.map((item, idx) => {
                   const isActive = idx === activeSuggestIdx;
@@ -612,7 +541,8 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                       }}
                       onMouseEnter={() => setActiveSuggestIdx(idx)}
                       onClick={() => handleSelectSuggestion(item)}
-                      className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left transition-colors cursor-pointer"
+                      data-btn="row"
+                      className="qianli-press-row w-full px-3.5 py-2 flex items-center gap-2.5 text-left cursor-pointer"
                       style={{
                         background: isActive ? 'var(--surface-hover)' : 'transparent'
                       }}
@@ -866,8 +796,9 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                       role="tab"
                       data-active={active ? 'true' : 'false'}
                       aria-selected={active}
+                      data-btn="secondary"
                       onClick={() => handleTabSwitch(tab.key)}
-                      className={`am-segmented-item qianli-press h-7 px-3.5 rounded-[7px] text-[12.5px] font-medium transition-colors cursor-pointer ${
+                      className={`am-segmented-item qianli-press qianli-ripple h-7 px-3.5 rounded-[7px] text-[12.5px] font-medium cursor-pointer ${
                         active ? '' : 'acrylic-hover'
                       }`}
                       style={active ? undefined : { color: 'var(--text-secondary)' }}
@@ -940,6 +871,9 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                             removeSearchHistoryItem(word);
                           }}
                           aria-label={`删除历史 ${word}`}
+                          data-btn="icon"
+                          data-size="xs"
+                          data-tone="danger"
                           className="pr-2 pl-0.5 py-1.5 opacity-50 hover:opacity-100 cursor-pointer shrink-0"
                           style={{ color: 'var(--text-muted)' }}
                         >
@@ -951,40 +885,37 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                 </section>
               )}
 
-              {/* Apple Music 风格浏览分类卡片网格 */}
+              {/* 极简中性毛玻璃分类网格 */}
               <section className="space-y-3">
                 <h2
-                  className="text-[15px] font-bold tracking-[-0.01em]"
+                  className="text-[15px] font-semibold tracking-[-0.01em]"
                   style={{ color: 'var(--text-primary)' }}
                 >
-                  浏览分类
+                  分类
                 </h2>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   {BROWSE_CATEGORIES.map((cat) => (
                     <button
                       key={cat.id}
                       type="button"
                       onClick={() => triggerKeywordSearch(cat.query, cat.targetType)}
-                      className="qianli-card-lift qianli-ripple relative h-[86px] xl:h-[94px] rounded-[13px] p-3.5 text-left overflow-hidden flex flex-col justify-between cursor-pointer group"
+                      className="qianli-press qianli-ripple h-[56px] rounded-[12px] px-4 text-left flex items-center gap-3 cursor-pointer acrylic-hover"
                       style={{
-                        background: cat.gradient,
-                        boxShadow: `0 8px 22px ${cat.glow}, inset 0 1px 0 rgba(255, 255, 255, 0.24)`
+                        background: 'var(--surface-1)',
+                        border: '1px solid var(--divider)'
                       }}
                     >
                       <span
-                        className="text-[10px] font-semibold uppercase tracking-[0.06em]"
-                        style={{ color: 'rgba(255, 255, 255, 0.78)' }}
-                      >
-                        {cat.subtitle}
-                      </span>
-                      <span className="text-[15px] xl:text-[16px] font-bold tracking-[-0.015em] text-white relative z-10">
-                        {cat.title}
-                      </span>
-                      <Music2
-                        className="w-12 h-12 absolute -right-2 -bottom-2 rotate-[-14deg] transition-transform duration-300 group-hover:scale-110 group-hover:rotate-[-8deg] pointer-events-none"
-                        style={{ color: 'rgba(255, 255, 255, 0.18)' }}
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ background: cat.accent }}
                         aria-hidden="true"
                       />
+                      <span
+                        className="text-[14px] font-medium tracking-[-0.01em] truncate"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {cat.title}
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -1171,7 +1102,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                               alt={pl.name}
                               loading="lazy"
                               onError={() => markBroken(`pl:${pl.uid}`)}
-                              className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
+                              className="w-full h-full object-cover scale-[1.016] transition-transform duration-500 group-hover:scale-[1.03]"
                             />
                           ) : (
                             <Disc3
@@ -1192,7 +1123,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                             }}
                             title={`立即播放 ${pl.name}`}
                             aria-label={`立即播放 ${pl.name}`}
-                            data-ripple="accent"
+                            data-btn="icon"
                             className="qianli-card-fab qianli-ripple absolute bottom-2.5 right-2.5 w-8 h-8 rounded-full flex items-center justify-center shadow-lg cursor-pointer"
                           >
                             <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
@@ -1254,7 +1185,7 @@ export function SearchView({ focusSeq }: SearchViewProps) {
                               alt={album.name}
                               loading="lazy"
                               onError={() => markBroken(`al:${album.uid}`)}
-                              className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+                              className="w-full h-full object-cover scale-[1.016] transition-transform duration-500 group-hover:scale-[1.04]"
                             />
                           ) : (
                             <Disc3

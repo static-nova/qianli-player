@@ -111,14 +111,9 @@ export function CollectPlaylistButton({
       {popoverRendered && (
         <div
           data-state={popoverState}
-          className={`am-popover am-glass-vibrancy absolute bottom-full mb-3 w-[256px] rounded-[14px] overflow-hidden z-30 ${
+          className={`am-popover am-popover-vibrancy am-popover-surface absolute bottom-full mb-3 w-[256px] rounded-[14px] overflow-hidden z-30 ${
             align === 'left' ? 'left-0' : 'right-0'
           }`}
-          style={{
-            background: 'var(--modal-bg)',
-            border: '1px solid var(--dock-border)',
-            boxShadow: 'var(--shadow-dock), inset 0 1px 0 var(--dock-specular)'
-          }}
         >
           <div
             className="px-3.5 py-2.5 flex items-center justify-between text-[12px] font-semibold"

@@ -101,8 +101,10 @@ export function AlbumView() {
         <div className="flex flex-col sm:flex-row sm:items-end gap-6 xl:gap-7 pb-7">
           {preview?.coverUrl && preview.uid !== brokenUid ? (
             <ViewTransition name={artworkName(morph, preview.uid)} default="none" share="glaze-art-morph">
-              <img src={preview.coverUrl} alt={preview.name} onError={() => setBrokenUid(preview.uid)}
-                className="w-[164px] h-[164px] xl:w-[196px] xl:h-[196px] rounded-[12px] object-cover" />
+              <div className="w-[164px] h-[164px] xl:w-[196px] xl:h-[196px] rounded-[12px] overflow-hidden shrink-0">
+                <img src={preview.coverUrl} alt={preview.name} onError={() => setBrokenUid(preview.uid)}
+                  className="w-full h-full object-cover scale-[1.016]" />
+              </div>
             </ViewTransition>
           ) : (
             <div className="glaze-skeleton w-[164px] h-[164px] xl:w-[196px] xl:h-[196px] rounded-[12px]" />
@@ -167,12 +169,14 @@ export function AlbumView() {
           >
             {showCover ? (
               <ViewTransition name={artworkName(morph, album.uid)} default="none" share="glaze-art-morph">
-                <img
-                  src={album.coverUrl}
-                  alt={album.name}
-                  onError={() => setBrokenUid(album.uid)}
-                  className="w-full h-full object-cover"
-                />
+                <div className="w-full h-full overflow-hidden">
+                  <img
+                    src={album.coverUrl}
+                    alt={album.name}
+                    onError={() => setBrokenUid(album.uid)}
+                    className="w-full h-full object-cover scale-[1.016]"
+                  />
+                </div>
               </ViewTransition>
             ) : (
               <Disc3 className="w-14 h-14 opacity-40" style={{ color: 'var(--text-secondary)' }} />
@@ -186,6 +190,13 @@ export function AlbumView() {
             >
               {album.name}
             </h1>
+            {activeAlbum.trackNotice && <div role="status" className="mt-2 text-[13px]">
+              {activeAlbum.trackNotice}
+              <button type="button" data-btn="ghost" className="ml-3 underline cursor-pointer" disabled={loadingAlbum}
+                onClick={() => void useLibraryStore.getState().openAlbum(album.id, album.provider)}>
+                {loadingAlbum ? '正在加载' : '重试曲目'}
+              </button>
+            </div>}
 
             {album.artist && (canOpenArtist ? (
               <button
@@ -197,7 +208,15 @@ export function AlbumView() {
                 <UserRound className="w-4 h-4 shrink-0" />
                 <span>{album.artist}</span>
               </button>
-            ) : <span>{album.artist}</span>)}
+            ) : (
+              <span
+                className="mt-1 inline-flex items-center gap-1.5 text-[15px] font-medium"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <UserRound className="w-4 h-4 shrink-0 opacity-75" aria-hidden="true" />
+                <span>{album.artist}</span>
+              </span>
+            ))}
 
             <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[12px]" style={{ color: 'var(--text-muted)' }}>
               <span>{PROVIDER_META[album.provider].shortName}专辑</span>
@@ -208,7 +227,7 @@ export function AlbumView() {
                 </>
               )}
               <span>·</span>
-              <span className="tabular-nums">{tracks.length || album.size || 0} 首曲目</span>
+              <span className="tabular-nums">{activeAlbum.trackNotice ? '已找到 ' + tracks.length : tracks.length || album.size || 0} 首曲目</span>
               {loadingAlbum && <Loader2 className="w-3.5 h-3.5 animate-spin ml-1" />}
             </div>
 
@@ -224,6 +243,7 @@ export function AlbumView() {
                   <button
                     type="button"
                     onClick={() => setDescExpanded((v) => !v)}
+                    data-btn="ghost"
                     className="text-[11.5px] mt-0.5 font-medium cursor-pointer hover:opacity-80"
                     style={{ color: 'var(--am-accent-text)' }}
                   >
@@ -274,7 +294,11 @@ export function AlbumView() {
             />
           ) : (
             <div className="py-16 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
-              该专辑暂无可显示的曲目
+              {activeAlbum.trackNotice ? '暂未获取到曲目' : '该专辑暂无可显示的曲目'}
+              <button type="button" data-btn="ghost" className="ml-3 underline cursor-pointer" onClick={() => {
+                useUiStore.getState().setActiveView('search');
+                if (album.provider !== 'local') void useLibraryStore.getState().executeSearch(album.name, 'song', album.provider);
+              }}>搜索专辑名</button>
             </div>
           )}
         </div>

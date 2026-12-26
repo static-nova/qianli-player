@@ -754,3 +754,10 @@ it('getPersonalFm rotates radar pages, retries page 1 on empty, filters dismisse
   expect(body(4).req_0.param.Page).toBe(1);
   expect(afterLogout.map(t => t.id)).toEqual(['Evict199']);
 });
+
+it('游客专辑缺失曲目时只补充同一专辑的公开搜索结果', async()=>{
+ const {provider,fetchImpl}=fixture();
+ fetchImpl.mockResolvedValueOnce(rpc({basicInfo:{albumName:'夜'}})).mockResolvedValueOnce(rpc({},104403))
+ .mockResolvedValueOnce(rpc({body:{song:{list:[{...track,album:{mid:'AB'}},{...track,mid:'Other',album:{mid:'XX'}}]}}}));
+ expect((await provider.getAlbumDetail('AB')).tracks.map(t=>t.id)).toEqual(['SongId']);
+});

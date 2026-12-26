@@ -34,8 +34,9 @@ export function ProviderTabs<T extends OnlineProviderId | 'all'>({
             type="button"
             aria-pressed={active}
             data-active={active}
+            data-btn="secondary"
             onClick={() => { if (!active) onSelect(id); }}
-            className="qianli-press acrylic-hover rounded-full h-7 px-3.5 text-[12px] font-medium transition-colors cursor-pointer"
+            className="qianli-press qianli-ripple acrylic-hover rounded-full h-7 px-3.5 text-[12px] font-medium cursor-pointer"
             style={active ? {
               color: meta?.badgeText ?? 'var(--am-accent-text)'
             } : { color: 'var(--text-secondary)' }}

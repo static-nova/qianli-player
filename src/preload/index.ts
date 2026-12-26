@@ -275,6 +275,7 @@ const api: QianliAPI = {
 
   pickLocalMusicFolder: () => ipcRenderer.invoke(IPC_CHANNELS.LOCAL_PICK_FOLDER),
   getLocalLibrary: () => ipcRenderer.invoke(IPC_CHANNELS.LOCAL_GET_LIBRARY),
+  revealLocalTrack: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.LOCAL_REVEAL, id),
   rescanLocalLibrary: () => ipcRenderer.invoke(IPC_CHANNELS.LOCAL_RESCAN),
   removeLocalFolder: (folderPath: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.LOCAL_REMOVE_FOLDER, folderPath),

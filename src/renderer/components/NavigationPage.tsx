@@ -26,7 +26,12 @@ export function NavigationPage({ entry, children }: { entry: NavigationEntry; ch
       if (restore()) observer.disconnect();
     });
     if (!restore()) observer.observe(node, { childList: true, subtree: true });
-    const stop = () => observer.disconnect();
+    // 页面转场中布局可能暂时收缩，下一帧重新校准，用户操作时立即让出控制。
+    let frame = target > 0 ? requestAnimationFrame(() => {
+      restore();
+      frame = requestAnimationFrame(restore);
+    }) : 0;
+    const stop = () => { observer.disconnect(); if (frame) cancelAnimationFrame(frame); };
     node.addEventListener('wheel', stop);
     node.addEventListener('pointerdown', stop);
     return () => {

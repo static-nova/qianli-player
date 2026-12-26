@@ -481,12 +481,24 @@ export class QQProvider extends QQAuth implements MusicProvider {
       this.client.rpc('music.musichallAlbum.AlbumInfoServer', 'GetAlbumDetail', { albumMid: id }, auth),
       this.client.webRpcFallback('music.musichallAlbum.AlbumSongList', 'GetAlbumSongList', {
         albumMid: id, begin: 0, num: 1000, order: 2
-      }, auth).catch(optionalGuestData)
+      }, auth).catch((error): QQData => {
+        if (error instanceof GuestRestriction) return { notice: '请登录 QQ 音乐查看完整曲目' };
+        if (error instanceof ProviderError && error.code === 'NETWORK_ERROR') return { notice: '曲目加载失败，请重试' };
+        throw error;
+      })
     ]));
     const basic = record(detail.basicInfo);
+    let list = tracks(songs.songList);
+    const name = text(basic.albumName ?? basic.name);
+    let trackNotice = text(songs.notice);
+    if (!list.length && name && (trackNotice || !Array.isArray(songs.songList) || count(songs.totalNum) > 0)) {
+      trackNotice ||= '未获取到完整曲目，请重试';
+      const matches = await this.searchTracks(name, 30).catch(() => []);
+      list = dedupeTracks(matches.filter(t => t.albumId === id));
+    }
     return {
       album: mapQQAlbum({ ...basic, mid: id, singerList: record(detail.singer).singerList, songNum: songs.totalNum }),
-      description: text(basic.desc ?? detail.desc), tracks: tracks(songs.songList)
+      description: text(basic.desc ?? detail.desc), tracks: list, ...(trackNotice ? {trackNotice} : {})
     };
   }
 

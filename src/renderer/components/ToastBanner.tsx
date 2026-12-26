@@ -112,21 +112,18 @@ export function ToastBanner() {
   if (!rendered || !cachedToast) return null;
 
   return (
-    <div style={{ viewTransitionName: 'glaze-chrome-toast' }} className="pointer-events-none fixed top-[56px] left-1/2 -translate-x-1/2 z-[60]">
+    <div style={{ viewTransitionName: 'glaze-chrome-toast' }} className="pointer-events-none fixed top-[9px] left-1/2 -translate-x-1/2 z-[60]">
       <div
         role="status"
         aria-live="polite"
         data-state={stateAttr}
         data-bump={bump}
-        className="glaze-toast-bump qianli-toast-pill max-w-[440px] px-4 py-2 rounded-full backdrop-blur-2xl text-[12.5px] font-medium text-center"
+        className="glaze-toast-bump qianli-toast-pill am-popover-vibrancy am-popover-surface max-w-[300px] px-3.5 py-1 rounded-full text-[11.5px] font-medium text-center truncate"
         style={{
-          background: 'var(--modal-bg)',
-          color: 'var(--text-primary)',
-          border: '1px solid var(--dock-border)',
-          boxShadow: 'var(--shadow-dock)'
+          color: 'var(--text-primary)'
         }}
       >
-        <span className="block glaze-reveal" key={cachedToast.id}>{cachedToast.message}</span>
+        <span className="block truncate glaze-reveal" key={cachedToast.id}>{cachedToast.message}</span>
       </div>
     </div>
   );

@@ -398,7 +398,8 @@ describe('SearchView album navigation', () => {
     await act(async () => { root.render(createElement(HomeView)); });
     await flushPromises();
     expect(container.querySelector('[aria-label="推荐来源"]')).toBeNull();
-    expect(container.textContent).toContain('QQ 音乐');
+    expect(container.querySelector('[data-home-header="qq"]')?.textContent).toContain('探索新声');
+    expect(container.querySelector('[data-home-header="qq"]')?.textContent).not.toContain('QQ 音乐');
     expect(container.textContent).toContain('私人雷达');
   });
 

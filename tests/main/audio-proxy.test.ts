@@ -615,7 +615,13 @@ describe('AudioProxyServer', () => {
       const coverRes = await fetch(coverUrl1);
       expect(coverRes.status).toBe(200);
       expect(coverRes.headers.get('content-type')).toBe('image/png');
+      expect(coverRes.headers.get('access-control-allow-origin')).toBe('*');
       expect(Buffer.from(await coverRes.arrayBuffer()).equals(imgBytes)).toBe(true);
+
+      const coverCorsRes = await fetch(`${coverUrl1}?cors=1`);
+      expect(coverCorsRes.status).toBe(200);
+      expect(coverCorsRes.headers.get('access-control-allow-origin')).toBe('*');
+      expect(Buffer.from(await coverCorsRes.arrayBuffer()).equals(imgBytes)).toBe(true);
 
       expect(() => localProxy.registerLocalCover(imgBytes, 'text/html')).toThrow();
       expect(() => localProxy.registerLocalCover(Buffer.alloc(4 * 1024 * 1024 + 1), 'image/jpeg')).toThrow();

@@ -108,8 +108,21 @@ function computeStableTrackId(realFilePath: string): string {
   return crypto.createHash('sha256').update(key).digest('hex').slice(0, 24);
 }
 
+function wavDuration(buf: Buffer, size: number): number {
+  if (buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') return 0;
+  let rate = 0;
+  for (let i = 12; i + 8 <= buf.length;) {
+    const name = buf.toString('ascii', i, i + 4);
+    const length = buf.readUInt32LE(i + 4);
+    if (name === 'fmt ' && length >= 16 && i + 24 <= buf.length) rate = buf.readUInt32LE(i + 16);
+    if (name === 'data' && rate) return Math.round(Math.min(length, size - i - 8) * 1000 / rate);
+    i += 8 + length + (length % 2);
+  }
+  return 0;
+}
+
 function readTagPrefix(filePath: string, ext: string, fileSize: number): Buffer {
-  if (fileSize <= 0 || (ext !== '.mp3' && ext !== '.flac')) {
+  if (fileSize <= 0 || (ext !== '.mp3' && ext !== '.flac' && ext !== '.wav')) {
     return Buffer.alloc(0);
   }
 
@@ -251,7 +264,9 @@ export function scanFolders(authorizedRealFolders: string[], coverRegistrar?: Lo
 
         try {
           const prefixBuf = readTagPrefix(realEntry, ext, stat.size);
-          if (prefixBuf.length > 0) {
+          if (ext === '.wav') {
+            durationMs = wavDuration(prefixBuf, stat.size);
+          } else if (prefixBuf.length > 0) {
             const tags = parseAudioTagsFromBuffer(prefixBuf, ext, stat.size);
             if (tags.title) title = tags.title;
             if (tags.artists.length > 0) artists = tags.artists;
@@ -285,6 +300,7 @@ export function scanFolders(authorizedRealFolders: string[], coverRegistrar?: Lo
           uid: `local:${trackId}`,
           id: trackId,
           provider: 'local',
+          localFolderName: path.basename(path.dirname(realEntry)),
           title,
           artists,
           album,
@@ -334,21 +350,12 @@ export class LocalLibrary {
       const valid: string[] = [];
       for (const item of cfg.folders) {
         if (typeof item !== 'string' || !item.trim()) continue;
-        try {
-          const real = fs.realpathSync(item.trim());
-          if (!fs.statSync(real).isDirectory()) continue;
-          const key = normalizePathKey(real);
-          if (seen.has(key)) continue;
-          seen.add(key);
-          valid.push(real);
-        } catch {
-          const folder = item.trim();
-          const key = normalizePathKey(folder);
-          if (path.isAbsolute(folder) && !seen.has(key)) {
-            seen.add(key);
-            valid.push(folder);
-          }
-        }
+        const folder = item.trim();
+        if (!path.isAbsolute(folder)) continue;
+        const key = normalizePathKey(folder);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        valid.push(folder);
       }
       this.folders = valid;
     } catch {

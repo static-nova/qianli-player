@@ -71,6 +71,7 @@ interface PlayerStore {
   isLoadingStream: boolean;
   isTransitioning: boolean;
   hasLoadedCurrentTrack: boolean;
+  missingLocalUid?: string;
   currentTimeMs: number;
   durationMs: number;
   volume: number;
@@ -248,6 +249,7 @@ function resolveForwardIndex(
 }
 
 let requestSeq = 0;
+let selectionSeq = 0;
 let qualityRequestSeq = 0;
 let committedSourceRevision = 0;
 
@@ -403,15 +405,31 @@ function refreshOutput() {
   if (id) void applyOutput(id);
 }
 
+let mediaDeviceListenerBound = false;
+
+function syncMediaDeviceListener(enabled: boolean): void {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices) return;
+  if (enabled && !mediaDeviceListenerBound) {
+    navigator.mediaDevices.addEventListener?.('devicechange', refreshOutput);
+    mediaDeviceListenerBound = true;
+  } else if (!enabled && mediaDeviceListenerBound) {
+    navigator.mediaDevices.removeEventListener?.('devicechange', refreshOutput);
+    mediaDeviceListenerBound = false;
+  }
+}
+
 function syncAudioEngineSettings(settings: typeof DEFAULT_APP_SETTINGS) {
   audioEngine.setFadeEnabled(settings.audioFade);
   audioEngine.setSmartTransitionEnabled(settings.smartTransition);
   audioEngine.setEq(settings.eqEnabled, settings.eqBands);
   audioEngine.setLoudnessNormalization(settings.loudnessNormalization);
   audioEngine.setPlaybackRate(settings.playbackRate);
-  void applyOutput(settings.audioOutputDeviceId);
-  if (typeof navigator !== 'undefined') {
-    navigator.mediaDevices?.addEventListener?.('devicechange', refreshOutput);
+  if (settings.audioOutputDeviceId) {
+    void applyOutput(settings.audioOutputDeviceId);
+    syncMediaDeviceListener(true);
+  } else {
+    syncMediaDeviceListener(false);
+    void audioEngine.setOutputDevice('');
   }
 }
 
@@ -1171,6 +1189,20 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       .catch(() => {});
   }
 
+  async function checkLocalFile(track: UnifiedTrack, selection: number) {
+    const revision = requestSeq;
+    const paused = pauseRevision;
+    const stream = await window.qianliAPI.getTrackStream('local', track.id, get().audioQuality).catch(() => null);
+    if (selection !== selectionSeq || revision !== requestSeq || paused !== pauseRevision) return;
+    if (!stream?.ok || !stream.data) {
+      set({ missingLocalUid: track.uid });
+      useUiStore.getState().showToast('文件无法打开，请在本地音乐中重新扫描');
+      return;
+    }
+    if (get().missingLocalUid === track.uid) set({ missingLocalUid: undefined });
+    return stream;
+  }
+
   async function playIndexInternal(
     index: number,
     options: {
@@ -1183,6 +1215,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       nextShuffleOrder?: number[];
       skipFmReplenish?: boolean;
       sourceId?: string;
+      checkedStream?: Awaited<ReturnType<typeof window.qianliAPI.getTrackStream>>;
     }
   ): Promise<void> {
     const prevState = get();
@@ -1283,7 +1316,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     scheduleLyricsPrefetch();
 
     let streamRes: Awaited<ReturnType<typeof window.qianliAPI.getTrackStream>>;
-    if (cachedPreload) {
+    if (options.checkedStream) {
+      streamRes = options.checkedStream;
+    } else if (cachedPreload) {
       streamRes = { ok: true, data: cachedPreload.stream };
     } else {
       try {
@@ -1456,6 +1491,13 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
       activeQueueSourceId = null;
       audioEngine.init({
         onTimeUpdate: (currentTimeMs, durMs) => {
+          const state = get();
+          const current = state.queue[state.currentIndex];
+          if (current?.provider === 'local' && current.uid === loadedTrackUid && !current.durationMs && durMs > 0 && Number.isFinite(durMs)) {
+            const fill = (track: UnifiedTrack) => track.uid === current.uid ? { ...track, durationMs: durMs } : track;
+            set({queue: state.queue.map(fill)});
+            useLibraryStore.setState(s => ({localTracks: s.localTracks.map(fill)}));
+          }
           set((s) => ({
             currentTimeMs,
             durationMs: durMs > 0 ? durMs : s.durationMs
@@ -1859,6 +1901,12 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     },
 
     async playTrack(track, replaceQueue, options) {
+      const selection = ++selectionSeq;
+      let checkedStream;
+      if (track.provider === 'local') {
+        checkedStream = await checkLocalFile(track, selection);
+        if (!checkedStream || selection !== selectionSeq) return;
+      }
       const prevState = get();
       if (options?.isFmQueue && prevState.sleepBoundary === 'queue') get().setSleepTimer(null);
       const prevTrackUid =
@@ -1900,7 +1948,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
         shuffleOrder: nextShuffleOrder
       });
       await playIndexInternal(idx, {
-        resetFailures: true,
+        checkedStream, resetFailures: true,
         fromTrackUid: prevTrackUid,
         skipFmReplenish: options?.skipFmReplenish,
         sourceId: options?.sourceId
@@ -1908,6 +1956,14 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
     },
 
     async playIndex(index) {
+      const track = get().queue[index];
+      const selection = ++selectionSeq;
+      if (track?.provider === 'local') {
+        const checkedStream = await checkLocalFile(track, selection);
+        if (!checkedStream || selection !== selectionSeq || get().queue[index]?.uid !== track.uid) return;
+        await playIndexInternal(index, { resetFailures: true, checkedStream });
+        return;
+      }
       await playIndexInternal(index, { resetFailures: true });
     },
 
@@ -1942,6 +1998,11 @@ export const usePlayerStore = create<PlayerStore>((set, get) => {
 
     addToQueue(track) {
       const { queue, currentIndex, playMode, shuffleOrder } = get();
+      const existing = queue.findIndex(item => item.uid === track.uid);
+      if (existing >= 0) {
+        useUiStore.getState().showToast(`已在队列第 ${existing + 1} 首 · ${track.title}`);
+        return;
+      }
       const next = enqueueTrack(queue, track);
       if (next.length !== queue.length) invalidatePreload();
       const nextShuffleOrder =

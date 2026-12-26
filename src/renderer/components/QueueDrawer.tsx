@@ -8,6 +8,7 @@ import { usePlayerStore } from '@renderer/stores/player-store';
 import { useActiveQueue } from '@renderer/stores/use-active-queue';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { usePresence } from '@renderer/utils/use-presence';
+import { formatDuration } from '@renderer/utils/format';
 import { closeTrackContextMenu, openTrackContextMenu } from './TrackContextMenu';
 
 const CLOSE_DURATION_MS = 250;
@@ -16,14 +17,6 @@ const QUEUE_OVERSCAN = 8;
 const QUEUE_VIRTUALIZE_THRESHOLD = 40;
 
 
-
-function formatDuration(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return '--:--';
-  const totalSec = Math.floor(ms / 1000);
-  const min = Math.floor(totalSec / 60);
-  const sec = totalSec % 60;
-  return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
-}
 
 export function QueueDrawer() {
   const queueOpen = useUiStore((s) => s.queueOpen);
@@ -52,7 +45,7 @@ export function QueueDrawer() {
       if (!row.isConnected) continue;
       const delta = top - row.getBoundingClientRect().top;
       if (delta) row.animate?.(
-        [{ transform: `translate3d(0, ${delta}px, 0)` }, { transform: 'translate3d(0, 0, 0)' }],
+        [{ transform: `translateY(${delta}px)` }, { transform: 'translateY(0)' }],
         { duration: 240, easing: getComputedStyle(row).getPropertyValue('--spring-gentle').trim() || 'ease-out' }
       );
     }
@@ -278,7 +271,8 @@ export function QueueDrawer() {
             void playIndex(queueIndex);
           }
         }}
-        className={`qianli-press-row qianli-ripple group relative h-[54px] px-2 rounded-[9px] flex items-center gap-2 cursor-pointer transition-opacity ${
+        data-btn="row"
+        className={`qianli-press-row qianli-ripple group relative h-[54px] px-2 rounded-[9px] flex items-center gap-2 cursor-pointer ${
           isDragging ? 'opacity-45' : ''
         }`}
       >
@@ -482,12 +476,7 @@ export function QueueDrawer() {
       <aside
         data-state={stateAttr}
         aria-label={providerMeta ? `${providerMeta.name}播放列表` : '播放列表'}
-        className="queue-drawer-panel am-glass-vibrancy fixed top-[56px] right-4 bottom-[80px] w-[352px] xl:w-[392px] rounded-[16px] z-30 flex flex-col overflow-hidden"
-        style={{
-          background: 'var(--modal-bg)',
-          border: '1px solid var(--dock-border)',
-          boxShadow: 'var(--shadow-dock), inset 0 1px 0 var(--dock-specular)'
-        }}
+        className="queue-drawer-panel am-popover-vibrancy am-popover-surface fixed top-[56px] right-4 bottom-[80px] w-[352px] xl:w-[392px] rounded-[16px] z-30 flex flex-col overflow-hidden"
       >
         {/* 头部 */}
         <div
@@ -549,6 +538,8 @@ export function QueueDrawer() {
                 type="button"
                 onClick={() => clearQueue(activeProvider ?? undefined)}
                 title={providerMeta ? `清空${providerMeta.name}播放列表` : '清空播放列表'}
+                data-btn="secondary"
+                data-tone="danger"
                 className="qianli-press qianli-ripple h-7 px-2.5 rounded-[8px] text-[11.5px] font-medium inline-flex items-center gap-1 acrylic-hover cursor-pointer"
                 style={{ color: 'var(--am-accent-text)' }}
               >
@@ -598,7 +589,7 @@ export function QueueDrawer() {
             <div className="relative" style={{ height: items.length * QUEUE_ROW_PITCH }}>
               <div
                 className="absolute inset-x-0 top-0 space-y-0.5"
-                style={{ transform: `translate3d(0, ${safeStart * QUEUE_ROW_PITCH}px, 0)` }}
+                style={{ transform: `translateY(${safeStart * QUEUE_ROW_PITCH}px)` }}
               >
                 {visibleSlice.map(({ track, queueIndex }, offset) =>
                   renderRow(track, queueIndex, safeStart + offset)

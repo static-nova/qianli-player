@@ -23,6 +23,8 @@ export interface AudioDiskCacheOptions {
   maxPendingBytesPerSession?: number;
   maxTotalPendingBytes?: number;
   drainTimeoutMs?: number;
+  /** 延迟到首帧后异步构建磁盘缓存索引，避免阻塞主进程启动。默认 false 保持构造即用。 */
+  lazyIndex?: boolean;
 }
 
 interface CacheIndexEntry {
@@ -83,6 +85,8 @@ export class AudioDiskCache {
   private totalPendingBytes = 0;
   private accessClock = Date.now();
   private tmpSeq = 0;
+  private indexed = false;
+  private warmupPromise: Promise<void> | null = null;
 
   constructor(cacheDir: string, maxBytes?: number, options: AudioDiskCacheOptions = {}) {
     this.cacheDir = path.resolve(cacheDir);
@@ -96,16 +100,121 @@ export class AudioDiskCache {
       Math.floor(options.maxTotalPendingBytes ?? DEFAULT_MAX_TOTAL_PENDING_BYTES)
     );
     this.drainTimeoutMs = Math.max(50, Math.floor(options.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS));
+    if (!options.lazyIndex) {
+      this.loadIndexFromDisk();
+      this.indexed = true;
+    }
+  }
+
+  private ensureIndexedSync(): void {
+    if (this.indexed) return;
     this.loadIndexFromDisk();
+    this.indexed = true;
+  }
+
+  /** 异步预热缓存目录索引（供主进程首帧渲染完成后调用，零主线程同步磁盘 I/O 阻塞）。 */
+  async warmupIndex(): Promise<void> {
+    if (this.indexed) return;
+    if (this.warmupPromise) return this.warmupPromise;
+    this.warmupPromise = (async () => {
+      let names: string[];
+      try {
+        names = await fs.promises.readdir(this.cacheDir);
+      } catch {
+        this.indexed = true;
+        return;
+      }
+
+      const validHashes = new Set<string>();
+      const managedBins: Array<{ hash: string; filePath: string }> = [];
+      for (const name of names) {
+        if (name.endsWith('.tmp')) {
+          const full = path.join(this.cacheDir, name);
+          if (!this.inFlightTmpPaths.has(full)) await this.unlinkTracked(full);
+          continue;
+        }
+        const binMatch = MANAGED_BIN_RE.exec(name);
+        if (binMatch) {
+          managedBins.push({ hash: binMatch[1], filePath: path.join(this.cacheDir, name) });
+          continue;
+        }
+        const metaMatch = MANAGED_META_RE.exec(name);
+        if (!metaMatch) continue;
+        const hash = metaMatch[1];
+        if (this.entries.has(hash) || this.inFlightWrites.has(hash)) {
+          validHashes.add(hash);
+          continue;
+        }
+        const metaPath = path.join(this.cacheDir, name);
+        const filePath = path.join(this.cacheDir, `${hash}.bin`);
+        try {
+          const raw = await fs.promises.readFile(metaPath, 'utf-8');
+          const parsed = JSON.parse(raw) as Partial<PersistedMetaFile>;
+          if (
+            typeof parsed.key !== 'string' ||
+            typeof parsed.contentType !== 'string' ||
+            typeof parsed.size !== 'number' ||
+            !Number.isInteger(parsed.size) ||
+            parsed.size <= 0
+          ) {
+            await this.unlinkTracked(metaPath);
+            await this.unlinkTracked(filePath);
+            continue;
+          }
+          const [stat, metaStat] = await Promise.all([
+            fs.promises.stat(filePath),
+            fs.promises.stat(metaPath)
+          ]);
+          if (!stat.isFile() || stat.size !== parsed.size) {
+            await this.unlinkTracked(metaPath);
+            await this.unlinkTracked(filePath);
+            continue;
+          }
+          const parsedTime =
+            typeof parsed.lastAccessedAt === 'number' && Number.isFinite(parsed.lastAccessedAt)
+              ? parsed.lastAccessedAt
+              : 0;
+          const lastAccessedAt = Math.max(parsedTime, metaStat.mtimeMs, stat.mtimeMs);
+          if (lastAccessedAt > this.accessClock) {
+            this.accessClock = Math.floor(lastAccessedAt);
+          }
+          validHashes.add(hash);
+          this.entries.set(hash, {
+            hash,
+            key: parsed.key,
+            filePath,
+            metaPath,
+            contentType: parsed.contentType || 'application/octet-stream',
+            size: parsed.size,
+            lastAccessedAt
+          });
+        } catch {
+          await this.unlinkTracked(metaPath);
+          await this.unlinkTracked(filePath);
+        }
+      }
+      for (const bin of managedBins) {
+        if (!validHashes.has(bin.hash) && !this.inFlightWrites.has(bin.hash)) {
+          await this.unlinkTracked(bin.filePath);
+        }
+      }
+      this.indexed = true;
+      await this.evictIfNeeded();
+    })().finally(() => {
+      this.warmupPromise = null;
+    });
+    return this.warmupPromise;
   }
 
   has(key: string): boolean {
     if (this.maxBytes <= 0 || !key) return false;
+    this.ensureIndexedSync();
     return this.entries.has(hashCacheKey(key));
   }
 
   async delete(key: string): Promise<boolean> {
     if (!key) return false;
+    if (!this.indexed) await this.warmupIndex();
     const hash = hashCacheKey(key);
     const entry = this.entries.get(hash);
     this.entries.delete(hash);
@@ -333,6 +442,7 @@ export class AudioDiskCache {
 
   get(key: string): CacheRecord | null {
     if (this.maxBytes <= 0 || !key) return null;
+    this.ensureIndexedSync();
     const hash = hashCacheKey(key);
     const entry = this.entries.get(hash);
     if (!entry) return null;
@@ -369,6 +479,7 @@ export class AudioDiskCache {
 
   createWriteSession(key: string, contentType: string): CacheWriteSession | null {
     if (this.maxBytes <= 0 || !key) return null;
+    this.ensureIndexedSync();
     const hash = hashCacheKey(key);
     if (this.inFlightWrites.has(hash)) return null;
 
@@ -649,6 +760,7 @@ export class AudioDiskCache {
   }
 
   async getStats(): Promise<AudioCacheStats> {
+    if (!this.indexed) await this.warmupIndex();
     this.retryPendingUnlinksSync();
     let bytes = await this.scanAndMeasureOrphanBins();
     let files = 0;
@@ -677,6 +789,7 @@ export class AudioDiskCache {
   }
 
   async clear(): Promise<void> {
+    this.indexed = true;
     const snapshot = [...this.entries.values()];
     this.entries.clear();
     for (const entry of snapshot) {
@@ -702,6 +815,7 @@ export class AudioDiskCache {
   }
 
   async setMaxBytes(maxBytes: number): Promise<void> {
+    if (!this.indexed) await this.warmupIndex();
     this.maxBytes = normalizeMaxBytes(maxBytes);
     await this.evictIfNeeded();
   }

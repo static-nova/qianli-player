@@ -119,6 +119,7 @@ export class AudioEngine {
   private fadeEnabled = false;
   private fadeTimer: ReturnType<typeof setInterval> | null = null;
   private fadeCompleteTimer: ReturnType<typeof setTimeout> | null = null;
+  private idleSuspendTimer: ReturnType<typeof setTimeout> | null = null;
   private isFadingOut = false;
 
   // Web Audio API 采样级双音轨混音图（音频线程执行，免受 JS 卡顿与后台节流影响）
@@ -334,7 +335,40 @@ export class AudioEngine {
     }
   }
 
+  private clearIdleSuspendTimer(): void {
+    if (this.idleSuspendTimer) {
+      clearTimeout(this.idleSuspendTimer);
+      this.idleSuspendTimer = null;
+    }
+  }
+
+  private scheduleIdleSuspend(): void {
+    this.clearIdleSuspendTimer();
+    if (!this.audioCtx || this.audioCtx.state !== 'running') return;
+    this.idleSuspendTimer = setTimeout(() => {
+      this.idleSuspendTimer = null;
+      if (this.audioCtx && this.audioCtx.state === 'running' && !this.isCrossfading && !this.isActivelyPlaying()) {
+        void this.audioCtx.suspend?.().catch(() => {});
+      }
+    }, 5000);
+  }
+
+  /** 释放全部定时器与分析缓冲区，避免长时间运行或热更新时资源残留。 */
+  dispose(): void {
+    this.clearIdleSuspendTimer();
+    this.stopTailMonitor();
+    this.stopLoudnessMonitor(false);
+    this.cancelFade(false);
+    this.stopAndRecycleOutgoing();
+    this.tailTimeDomainBuf = null;
+    this.loudnessTimeDomainBuf = null;
+    if (this.audioCtx && this.audioCtx.state === 'running') {
+      void this.audioCtx.suspend?.().catch(() => {});
+    }
+  }
+
   private async ensureAudioContextRunning(): Promise<void> {
+    this.clearIdleSuspendTimer();
     if (!this.audioCtx || this.audioCtx.state !== 'suspended') return;
     try {
       await Promise.race([
@@ -1662,6 +1696,7 @@ export class AudioEngine {
           if (this.audio) {
             this.setDeckNeutral(this.audio, 1);
           }
+          this.scheduleIdleSuspend();
         });
         // startVolumeRamp 内部会先调用 cancelFade 清空状态，因此必须在之后标记淡出中
         this.isFadingOut = true;
@@ -1670,6 +1705,7 @@ export class AudioEngine {
     }
     this.cancelFade(true);
     this.audio?.pause();
+    this.scheduleIdleSuspend();
   }
 
   seek(timeMs: number): void {

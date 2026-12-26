@@ -546,7 +546,9 @@ it('Sidebar 左下角底栏支持已连接态、头像降级、折叠态与弹�
   });
   expect(container.querySelector('[data-status="online"]')).not.toBeNull();
   expect(container.textContent).toContain('bu_luu');
-  expect(container.textContent).toContain('网易云 · 已连接');
+  expect(footer?.textContent).toContain('网易云');
+  expect(footer?.textContent).not.toContain('已连接');
+  expect(footer?.textContent).not.toContain('·');
 
   const avatarImg = footer?.querySelector<HTMLImageElement>('img');
   expect(avatarImg?.getAttribute('src')).toBe(avatarUrl);
@@ -688,19 +690,30 @@ it('HomeView 在网易云与 QQ 音乐之间呈现差异化结构与语义标记
         qq: makeToplists('qq')
       }
     });
-    useAuthStore.setState(useAuthStore.getInitialState());
+    useAuthStore.setState({
+      statuses: {
+        netease: { provider: 'netease', loggedIn: true, accountId: '1', nickname: '隐藏测试昵称' },
+        qq: { provider: 'qq', loggedIn: true, accountId: '2', nickname: '隐藏测试昵称' }
+      }
+    });
 
     await act(async () => {
       useUiStore.setState({ activeProvider: 'netease' });
       root.render(createElement(HomeView));
     });
     expect(container.querySelector('[data-home-provider="netease"]')).not.toBeNull();
+    const neteaseHeader = container.querySelector('[data-home-header="netease"]');
+    expect(neteaseHeader).not.toBeNull();
     expect(container.querySelector('.qianli-home-cal-stamp')).toBeNull();
-    expect(container.textContent).toContain('现在就听');
-    expect(container.querySelector('[data-home-vinyl="true"]')).not.toBeNull();
-    expect(container.querySelector('[data-home-fm-tuner="true"]')).not.toBeNull();
-    expect(container.querySelector('[data-home-magazine-lead="true"]')).not.toBeNull();
-    expect(container.querySelector('[data-home-liner-tracks="true"]')).not.toBeNull();
+    expect(neteaseHeader?.textContent).toContain('现在就听');
+    expect(neteaseHeader?.textContent).toContain('红心私藏');
+    expect(neteaseHeader?.textContent).toContain('私人云盘');
+    expect(neteaseHeader?.textContent).not.toContain('网易云音乐');
+    expect(neteaseHeader?.textContent).not.toContain('隐藏测试昵称');
+    expect(container.textContent).toContain('私人 FM');
+    expect(container.textContent).toContain('每日推荐');
+    expect(container.querySelector('[data-home-vinyl="true"]')).toBeNull();
+    expect(container.querySelector('[data-home-fm-tuner="true"]')).toBeNull();
     expect(container.querySelector('[data-home-sonar="true"]')).toBeNull();
 
     await act(async () => {
@@ -708,16 +721,400 @@ it('HomeView 在网易云与 QQ 音乐之间呈现差异化结构与语义标记
       root.render(createElement(HomeView));
     });
     expect(container.querySelector('[data-home-provider="qq"]')).not.toBeNull();
-    expect(container.textContent).toContain('浏览与热播');
-    expect(container.querySelector('[data-home-sonar="true"]')).not.toBeNull();
-    expect(container.querySelector('[data-home-trio-gallery="true"]')).not.toBeNull();
-    expect(container.querySelector('[data-home-quick-genres="true"]')).not.toBeNull();
-    expect(container.querySelector('[data-home-peak-charts="true"]')).not.toBeNull();
+    const qqHeader = container.querySelector('[data-home-header="qq"]');
+    expect(qqHeader).not.toBeNull();
+    expect(container.querySelector('[data-home-sonar="true"]')).toBeNull();
     expect(container.querySelector('[data-home-vinyl="true"]')).toBeNull();
-    expect(container.textContent).toContain('QQ 音乐');
+    expect(qqHeader?.textContent).toContain('探索新声');
+    expect(qqHeader?.textContent).toContain('心动收藏');
+    expect(qqHeader?.textContent).toContain('热歌榜单');
+    expect(qqHeader?.textContent).not.toContain('QQ 音乐');
+    expect(qqHeader?.textContent).not.toContain('隐藏测试昵称');
     expect(container.textContent).toContain('私人雷达');
     expect(container.textContent).toContain('每日推荐');
   } finally {
     window.qianliAPI = prevApi;
   }
+});
+
+it('FloatingDock 不内联锁定 viewTransitionName，AudioEffectsPopover 渲染 Apple 风格控件与毛玻璃浮层', async () => {
+  await act(async () => root.render(createElement(FloatingDock)));
+  const dockShell = container.querySelector<HTMLElement>('.qianli-dock-shell');
+  expect(dockShell).not.toBeNull();
+  expect(dockShell?.style.viewTransitionName).toBe('');
+
+  useUiStore.setState({ sidebarCollapsed: false });
+  await act(async () => root.render(createElement(Sidebar, { onOpenSearch: vi.fn() })));
+  const sidebarShell = container.querySelector<HTMLElement>('aside.sidebar-shell');
+  expect(sidebarShell).not.toBeNull();
+  expect(sidebarShell?.style.viewTransitionName).toBe('');
+  expect(sidebarShell?.getAttribute('style')).toContain('var(--sidebar-bg)');
+  expect(sidebarShell?.style.borderRight).toBe('');
+  const footerCard = sidebarShell?.querySelector<HTMLElement>('[data-sidebar-footer="true"]');
+  const footerWrap = footerCard?.parentElement;
+  expect(footerWrap?.classList.contains('absolute')).toBe(true);
+  expect(footerWrap?.classList.contains('bottom-3.5')).toBe(true);
+  const playlistScroll = sidebarShell?.querySelector<HTMLElement>('[data-playlist-scroll]');
+  expect(playlistScroll?.classList.contains('pb-[88px]')).toBe(true);
+  await act(async () => {
+    useUiStore.setState({ sidebarCollapsed: true });
+  });
+  expect(playlistScroll?.classList.contains('pb-[112px]')).toBe(true);
+  await act(async () => {
+    useUiStore.setState({ sidebarCollapsed: false });
+  });
+  const footerPlate = sidebarShell?.querySelector<HTMLElement>('[data-sidebar-footer-plate="true"]');
+  expect(footerPlate?.getAttribute('style')).toContain('var(--dock-surface-grad)');
+
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const css = fs.readFileSync(path.resolve(process.cwd(), 'src/renderer/styles/acrylic.css'), 'utf8');
+  const mainSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/main/index.ts'), 'utf8');
+  const darkBlock = css.match(/:root,\s*\[data-theme="dark"\]\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+  const sidebarShellBlock = css.match(/(?:^|\n)\.sidebar-shell\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+  expect(css).toContain('dynamic-range-limit: standard;');
+  expect(mainSrc).toContain("app.commandLine.appendSwitch('force-color-profile', 'srgb')");
+  expect(darkBlock).not.toContain('0.985');
+  expect(darkBlock).not.toContain('0.992');
+  expect(darkBlock).toContain('rgba(56, 86, 107, 0.86)');
+  expect(darkBlock).toContain('rgba(44, 69, 89, 0.88)');
+  expect(darkBlock).toContain('rgba(16, 27, 38, 0.42)');
+  expect(darkBlock).toContain('rgba(12, 21, 31, 0.50)');
+  expect(darkBlock).toContain('rgba(22, 36, 49, 0.30)');
+  expect(darkBlock).toContain('rgba(20, 33, 46, 0.22)');
+  expect(sidebarShellBlock).toContain('--dock-surface-grad:');
+  expect(sidebarShellBlock).toContain('rgba(16, 27, 38, 0.25)');
+  expect(sidebarShellBlock).toContain('rgba(12, 21, 31, 0.33)');
+  expect(sidebarShellBlock).not.toContain('inset -1px 0 0');
+  expect(sidebarShellBlock).toContain('--sidebar-seam: rgba(176, 216, 244, 0.038);');
+  expect(sidebarShellBlock).toContain('box-shadow: 8px 0 22px -10px rgba(10, 22, 34, 0.22);');
+  expect(css).not.toContain('inset -1px 0 0 rgba(255, 255, 255, 0.55)');
+  expect(css).toMatch(/\.sidebar-shell::after\s*\{[\s\S]*?var\(--sidebar-seam\)/);
+  expect(css).toContain('blur(32px)');
+  expect(css).toContain('brightness(0.82)');
+  expect(css).toMatch(/html:active-view-transition[^{]*\.sidebar-shell\s*\{[^}]*view-transition-name:\s*glaze-chrome-sidebar/);
+  expect(css).toMatch(/html:active-view-transition[^{]*\.qianli-dock-shell[^{]*\{[^}]*view-transition-name:\s*glaze-chrome-dock/);
+
+  await act(async () => root.render(createElement(AudioEffectsPopover, { isDark: true })));
+  const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="音效与工具"]')!;
+  await act(async () => {
+    trigger.click();
+  });
+  const dialog = container.querySelector<HTMLElement>('[role="dialog"]');
+  expect(dialog?.classList.contains('am-popover-vibrancy')).toBe(true);
+  expect(dialog?.classList.contains('am-popover-surface')).toBe(true);
+  expect(dialog?.querySelectorAll('input.am-checkbox')).toHaveLength(2);
+  expect(dialog?.querySelectorAll('button.am-switch')).toHaveLength(2);
+  expect(dialog?.querySelector('select.am-select')).not.toBeNull();
+  expect(dialog?.querySelector('input.am-time-input[type="time"]')).not.toBeNull();
+  const trackBtn = Array.from(dialog!.querySelectorAll('button')).find((b) => b.textContent === '播完本首');
+  expect(trackBtn?.parentElement?.classList.contains('grid-cols-2')).toBe(true);
+});
+
+it('DesktopLyricsApp 与 TrayMenuApp 同步主题材质并渲染桌面子窗口控件', async () => {
+  const { DesktopLyricsApp } = await import('@renderer/components/DesktopLyricsApp');
+  let pushLyricsState: ((payload: Record<string, unknown>) => void) | undefined;
+  let pushTrayState: ((payload: { theme: string; windowMaterial: string; visible: boolean }) => void) | undefined;
+  vi.stubGlobal('qianliAPI', {
+    onDesktopLyricsState: (cb: (payload: Record<string, unknown>) => void) => {
+      pushLyricsState = cb;
+      return () => {};
+    },
+    onTrayMenuState: (cb: (payload: { theme: string; windowMaterial: string; visible: boolean }) => void) => {
+      pushTrayState = cb;
+      return () => {};
+    },
+    sendTrayMenuCommand: vi.fn()
+  });
+
+  await act(async () => root.render(createElement(DesktopLyricsApp)));
+  expect(container.querySelector('.desktop-lyrics-hover-bg')).not.toBeNull();
+  expect(container.querySelectorAll('[data-no-drag="true"] button')).toHaveLength(7);
+
+  await act(async () => {
+    pushLyricsState?.({
+      trackTitle: '测试曲目',
+      artist: '歌手',
+      isPlaying: false,
+      currentLine: '第一句歌词',
+      nextLine: '第二句歌词',
+      currentTimeMs: 0,
+      updatedAt: Date.now(),
+      locked: false,
+      fontSize: 28,
+      opacity: 0.95,
+      theme: 'light'
+    });
+  });
+  expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+
+  await act(async () => root.render(createElement(TrayMenuApp)));
+  await act(async () => {
+    pushTrayState?.({ theme: 'dark', windowMaterial: 'aurora', visible: true });
+  });
+  expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+  expect(document.documentElement.getAttribute('data-material')).toBe('aurora');
+});
+
+it('ImmersiveLyrics 感知提亮深色封面并随播放状态与切歌同步更新流光背景', async () => {
+  const { ImmersiveLyrics, deriveImmersiveStagePalette } = await import('@renderer/components/ImmersiveLyrics');
+  const luminance = (hex: string) => {
+    const num = Number.parseInt(hex.slice(1), 16);
+    const r = ((num >> 16) & 255) / 255;
+    const g = ((num >> 8) & 255) / 255;
+    const b = (num & 255) / 255;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+
+  const lifted = deriveImmersiveStagePalette(['#241d17', '#181a1c'], true);
+  expect(lifted).toHaveLength(3);
+  expect(luminance(lifted[0])).toBeGreaterThan(0.24);
+  expect(luminance(lifted[1])).toBeGreaterThan(0.22);
+  const clamped = deriveImmersiveStagePalette(['#f8fafc', '#ffffff'], true);
+  expect(luminance(clamped[0])).toBeLessThan(0.6);
+
+  const trackA = {
+    uid: 'netease:a',
+    id: 'a',
+    provider: 'netease' as const,
+    title: 'Song A',
+    artists: ['Artist A'],
+    album: '',
+    coverUrl: 'https://example.invalid/cover-a.jpg',
+    playable: true,
+    durationMs: 200000
+  };
+  const trackB = {
+    ...trackA,
+    uid: 'netease:b',
+    id: 'b',
+    title: 'Song B',
+    coverUrl: 'https://example.invalid/cover-b.jpg'
+  };
+
+  useUiStore.setState({
+    lyricsOpen: true,
+    lyricsQueueOpen: false,
+    theme: 'dark',
+    ambientColors: ['#241d17', '#181a1c'],
+    settings: { ...DEFAULT_APP_SETTINGS, ambientGlow: true }
+  });
+  usePlayerStore.setState({
+    queue: [trackA, trackB],
+    currentIndex: 0,
+    isPlaying: false
+  });
+
+  await act(async () => root.render(createElement(ImmersiveLyrics)));
+  const stage = container.querySelector<HTMLElement>('[data-fluid-stage="true"]');
+  expect(stage).not.toBeNull();
+  expect(stage?.dataset.playing).toBe('false');
+  expect(stage?.style.getPropertyValue('--am-stage-c1')).toBe(lifted[0]);
+  const meshImg = container.querySelector<HTMLImageElement>('.am-cover-mesh-a img');
+  expect(meshImg?.getAttribute('src')).toBe(trackA.coverUrl);
+
+  const blueLifted = deriveImmersiveStagePalette(['#0b2545', '#134074'], true);
+  await act(async () => {
+    usePlayerStore.setState({ currentIndex: 1, isPlaying: true });
+    useUiStore.setState({ ambientColors: ['#0b2545', '#134074'] });
+  });
+  expect(stage?.dataset.playing).toBe('true');
+  expect(stage?.style.getPropertyValue('--am-stage-c1')).toBe(blueLifted[0]);
+  const meshSrcs = Array.from(container.querySelectorAll<HTMLImageElement>('.am-cover-mesh-a img')).map((el) =>
+    el.getAttribute('src')
+  );
+  expect(meshSrcs).toContain(trackB.coverUrl);
+});
+
+it('sampleCoverProfileFromRgba 与 ImmersiveLyrics 在深浅双模下同步应用封面动态配色', async () => {
+  const { sampleCoverProfileFromRgba, parseHexColor, rgbToHsl } = await import('@renderer/audio/cover-palette');
+  const { ImmersiveLyrics } = await import('@renderer/components/ImmersiveLyrics');
+
+  // 模拟类似“PRIMA”的高反差白底 + 绯红主体 + 暗角封面
+  const totalPixels = 24 * 24;
+  const mixedRgba = new Uint8ClampedArray(totalPixels * 4);
+  for (let i = 0; i < totalPixels; i++) {
+    const off = i * 4;
+    if (i < totalPixels * 0.45) {
+      mixedRgba[off] = 242;
+      mixedRgba[off + 1] = 244;
+      mixedRgba[off + 2] = 246;
+    } else if (i < totalPixels * 0.85) {
+      mixedRgba[off] = 216;
+      mixedRgba[off + 1] = 20;
+      mixedRgba[off + 2] = 64;
+    } else {
+      mixedRgba[off] = 20;
+      mixedRgba[off + 1] = 18;
+      mixedRgba[off + 2] = 22;
+    }
+    mixedRgba[off + 3] = 255;
+  }
+
+  const vividProfile = sampleCoverProfileFromRgba(mixedRgba);
+  expect(vividProfile).not.toBeNull();
+  expect(vividProfile!.chromaticRatio).toBeGreaterThan(0.25);
+  const [vr, vg, vb] = parseHexColor(vividProfile!.primary, [0, 0, 0]);
+  const [vh, vs] = rgbToHsl(vr, vg, vb);
+  expect(vh >= 330 || vh <= 20).toBe(true);
+  expect(vs).toBeGreaterThan(0.6);
+
+  // 灰度封面保持低彩度，不凭空捏造高饱和色
+  const grayRgba = new Uint8ClampedArray(totalPixels * 4);
+  for (let i = 0; i < totalPixels; i++) {
+    const off = i * 4;
+    const v = i < totalPixels / 2 ? 210 : 48;
+    grayRgba[off] = v;
+    grayRgba[off + 1] = v;
+    grayRgba[off + 2] = v;
+    grayRgba[off + 3] = 255;
+  }
+  const grayProfile = sampleCoverProfileFromRgba(grayRgba);
+  expect(grayProfile).not.toBeNull();
+  expect(grayProfile!.chromaticRatio).toBeLessThan(0.05);
+
+  const track = {
+    uid: 'netease:vivid',
+    id: 'vivid',
+    provider: 'netease' as const,
+    title: 'Nicole Kidman',
+    artists: ['ADÉLA'],
+    album: '',
+    coverUrl: 'https://example.invalid/prima.jpg',
+    playable: true,
+    durationMs: 181000
+  };
+
+  useUiStore.setState({
+    lyricsOpen: true,
+    lyricsQueueOpen: false,
+    theme: 'dark',
+    ambientColors: ['#d81440', '#7a1030'],
+    settings: { ...DEFAULT_APP_SETTINGS, ambientGlow: true }
+  });
+  usePlayerStore.setState({
+    queue: [track],
+    currentIndex: 0,
+    isPlaying: true
+  });
+
+  await act(async () => root.render(createElement(ImmersiveLyrics)));
+  const wrapper = container.querySelector<HTMLElement>('[data-immersive-theme]');
+  expect(wrapper?.dataset.immersiveTheme).toBe('dark');
+  const darkBase = wrapper?.style.getPropertyValue('--am-stage-base') ?? '';
+  const darkAccent = wrapper?.style.getPropertyValue('--am-accent') ?? '';
+  const darkInk = wrapper?.style.getPropertyValue('--am-ink-primary') ?? '';
+  expect(darkBase).not.toBe('#0a0c12');
+  expect(darkAccent).not.toBe('#0ea5e9');
+  expect(wrapper?.style.getPropertyValue('--focus-ring')).toBeTruthy();
+  expect(wrapper?.style.getPropertyValue('--accent-btn-bg')).toBeTruthy();
+  expect(wrapper?.style.getPropertyValue('--am-track-fill')).toBeTruthy();
+  expect(darkInk).toMatch(/^#[0-9a-f]{6}$/i);
+
+  // 切换到浅色模式，同步应用同一封面配色并避免 multiply 混合发灰
+  await act(async () => {
+    useUiStore.setState({ theme: 'light' });
+  });
+  expect(wrapper?.dataset.immersiveTheme).toBe('light');
+  const lightBase = wrapper?.style.getPropertyValue('--am-stage-base') ?? '';
+  const lightInk = wrapper?.style.getPropertyValue('--am-ink-primary') ?? '';
+  const lightAccent = wrapper?.style.getPropertyValue('--am-accent') ?? '';
+  const lightStage = container.querySelector<HTMLElement>('[data-fluid-stage="true"]');
+  const lightMeshA = container.querySelector<HTMLElement>('.am-cover-mesh-a');
+  expect(lightStage?.dataset.themeMode).toBe('light');
+  expect(lightBase).not.toBe('#edf2f8');
+  expect(lightBase).not.toBe(darkBase);
+  expect(lightInk).not.toBe(darkInk);
+  expect(lightAccent).not.toBe('#0ea5e9');
+  expect(lightMeshA?.style.mixBlendMode).not.toBe('multiply');
+  expect(lightMeshA?.style.mixBlendMode).not.toBe('screen');
+  expect(wrapper?.style.getPropertyValue('--am-track-fill')).toBeTruthy();
+  expect(wrapper?.style.getPropertyValue('--accent-btn-bg')).toBeTruthy();
+
+  // 暗调黑白封面（类似 Raymond v Raymond：少量暖肤色 + 微弱冷雾）不触发棕青对冲，且深色前景保持光学纯白与防鼠标滞留聚焦环
+  const noirRgba = new Uint8ClampedArray(totalPixels * 4);
+  for (let i = 0; i < totalPixels; i++) {
+    const off = i * 4;
+    if (i < totalPixels * 0.73) {
+      noirRgba[off] = 20;
+      noirRgba[off + 1] = 20;
+      noirRgba[off + 2] = 22;
+    } else if (i < totalPixels * 0.86) {
+      noirRgba[off] = 240;
+      noirRgba[off + 1] = 240;
+      noirRgba[off + 2] = 240;
+    } else if (i < totalPixels * 0.94) {
+      noirRgba[off] = 56;
+      noirRgba[off + 1] = 68;
+      noirRgba[off + 2] = 74;
+    } else {
+      noirRgba[off] = 112;
+      noirRgba[off + 1] = 70;
+      noirRgba[off + 2] = 46;
+    }
+    noirRgba[off + 3] = 255;
+  }
+  const noirProfile = sampleCoverProfileFromRgba(noirRgba);
+  expect(noirProfile).not.toBeNull();
+  expect(noirProfile!.chromaticRatio).toBeLessThan(0.08);
+  expect(noirProfile!.meanChroma).toBeLessThan(0.045);
+
+  const { deriveImmersiveStagePalette } = await import('@renderer/audio/cover-palette');
+  const noirStage = deriveImmersiveStagePalette([noirProfile!.primary, noirProfile!.secondary], true);
+  const [n1r, n1g, n1b] = parseHexColor(noirStage[0], [0, 0, 0]);
+  const [n2r, n2g, n2b] = parseHexColor(noirStage[1], [0, 0, 0]);
+  const [nh1, ns1] = rgbToHsl(n1r, n1g, n1b);
+  const [nh2, ns2] = rgbToHsl(n2r, n2g, n2b);
+  const noirHueDiff = Math.abs(((((nh2 - nh1) % 360) + 540) % 360) - 180);
+  expect(ns1).toBeLessThan(0.22);
+  expect(ns2).toBeLessThan(0.22);
+  expect(noirHueDiff).toBeLessThan(40);
+
+  await act(async () => {
+    useUiStore.setState({ theme: 'dark' });
+  });
+  expect(wrapper?.style.getPropertyValue('--am-ink-primary')).toBe('#ffffff');
+  expect(wrapper?.style.getPropertyValue('--accent-btn-bg')).toBe('rgba(255, 255, 255, 0.95)');
+  const darkMeshA = container.querySelector<HTMLElement>('.am-cover-mesh-a');
+  expect(darkMeshA?.style.mixBlendMode).not.toBe('screen');
+  expect(darkMeshA?.style.mixBlendMode).not.toBe('multiply');
+
+  const prevBtn = container.querySelector<HTMLButtonElement>('button[aria-label="上一首"]');
+  expect(prevBtn).not.toBeNull();
+  const mouseDownEvent = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+  prevBtn!.dispatchEvent(mouseDownEvent);
+  expect(mouseDownEvent.defaultPrevented).toBe(true);
+
+  const stageCoverImg = container.querySelector<HTMLImageElement>('.am-cover-spring img');
+  expect(stageCoverImg?.className).toContain('scale-[1.016]');
+  expect(stageCoverImg?.parentElement?.parentElement?.className).toContain('overflow-hidden');
+});
+
+it('ProviderBrandIcon 网易云图标采用原生 r=10.8 光学分层与连续平滑螺旋描边，且保持 QQ 图标不变', async () => {
+  const { ProviderBrandIcon } = await import('@renderer/components/ProviderBrandIcon');
+  await act(async () =>
+    root.render(
+      createElement(
+        'div',
+        null,
+        createElement(ProviderBrandIcon, { provider: 'netease', size: 18 }),
+        createElement(ProviderBrandIcon, { provider: 'qq', size: 18 })
+      )
+    )
+  );
+  const svgs = container.querySelectorAll('svg');
+  expect(svgs).toHaveLength(2);
+  const neSvg = svgs[0];
+  expect(neSvg.getAttribute('shape-rendering')).toBe('geometricPrecision');
+  expect(neSvg.querySelector('g[transform*="scale(0.9)"]')).toBeNull();
+  const neCircles = Array.from(neSvg.querySelectorAll('circle')).map((c) => c.getAttribute('r'));
+  expect(neCircles).toEqual(['10.8', '10.8', '8.45', '10.52']);
+  const nePaths = neSvg.querySelectorAll('path');
+  expect(nePaths).toHaveLength(2);
+  expect(nePaths[1].getAttribute('stroke-linecap')).toBe('round');
+  expect(nePaths[1].getAttribute('stroke-width')).toBe('1.54');
+
+  const qqSvg = svgs[1];
+  expect(qqSvg.querySelector('circle')?.getAttribute('r')).toBe('10.8');
+  expect(qqSvg.querySelectorAll('path')).toHaveLength(2);
 });

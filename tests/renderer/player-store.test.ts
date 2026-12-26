@@ -3017,3 +3017,11 @@ describe('player-store & audio-engine', () => {
     expect(usePlayerStore.getState().audioQualityByProvider).toEqual({ netease: 'standard', qq: 'standard' });
   });
 });
+
+it('失效本地文件不能覆盖正在播放的队列',async()=>{
+  const old=makeTrack('netease:123'), bad=makeTrack('local:abcdef0123456789abcdef01','local');
+  vi.stubGlobal('window',{qianliAPI:createMockQianliAPI({getTrackStream:vi.fn().mockResolvedValue({ok:false,error:{code:'UNAVAILABLE_TRACK',message:'文件不存在'}})})});
+  usePlayerStore.setState({queue:[old],currentIndex:0,currentTimeMs:1500,isPlaying:true});
+  await usePlayerStore.getState().playTrack(bad,[bad]);
+  expect(usePlayerStore.getState()).toMatchObject({queue:[old],currentTimeMs:1500,isPlaying:true});
+});

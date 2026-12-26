@@ -9,15 +9,8 @@ import { AudioEffectsPopover } from './AudioEffectsPopover';
 import { CollectPlaylistButton } from './CollectPlaylistButton';
 import { CrossfadeImage } from './CrossfadeImage';
 import { QualityPicker } from './QualityPicker';
+import { formatTime } from '@renderer/utils/format';
 import { VolumeSlider } from './VolumeSlider';
-
-function formatTime(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return '00:00';
-  const totalSec = Math.floor(ms / 1000);
-  const min = Math.floor(totalSec / 60);
-  const sec = totalSec % 60;
-  return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
-}
 
 /** 独立订阅高频 currentTimeMs 的顶置流光进度条，避免 FloatingDock 整树高频重渲染 */
 const DockTopProgressBar = memo(function DockTopProgressBar({
@@ -93,12 +86,10 @@ const DockTopProgressBar = memo(function DockTopProgressBar({
       <div
         aria-hidden={!tipVisible}
         data-visible={tipVisible}
-        className="pointer-events-none glaze-seek-tip absolute bottom-full mb-1.5 -translate-x-1/2 px-2 py-0.5 rounded-md text-[10.5px] font-medium tabular-nums backdrop-blur-xl shadow-md"
+        className="pointer-events-none glaze-seek-tip am-popover-vibrancy am-popover-surface absolute bottom-full mb-1.5 -translate-x-1/2 px-2 py-0.5 rounded-md text-[10.5px] font-medium tabular-nums"
         style={{
           left: `${tooltipPct ?? progressPct}%`,
-          background: 'var(--modal-bg)',
-          color: 'var(--text-primary)',
-          border: '1px solid var(--dock-border)'
+          color: 'var(--text-primary)'
         }}
       >
         {formatTime(tooltipTimeMs ?? displayTimeMs)}
@@ -351,7 +342,7 @@ export function FloatingDock() {
   const setLyricsOpen = useUiStore((s) => s.setLyricsOpen);
   const updateSettings = useUiStore((s) => s.updateSettings);
 
-  const likedIds = useLibraryStore((s) => s.likedIds);
+  const likedIdSets = useLibraryStore((s) => s.likedIdSets);
   const likingTrackUid = useLibraryStore((s) => s.likingTrackUid);
   const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
 
@@ -376,7 +367,7 @@ export function FloatingDock() {
   const showCover = Boolean(currentTrack?.coverUrl) && brokenCoverUid !== currentTrack?.uid;
   const isLiked =
     currentTrack && isOnlineProviderId(currentTrack.provider)
-      ? (likedIds[currentTrack.provider] ?? []).includes(currentTrack.id)
+      ? likedIdSets[currentTrack.provider].has(currentTrack.id)
       : false;
   const isLiking = Boolean(currentTrack && likingTrackUid === currentTrack.uid);
   const isSpecialPlayMode = playMode !== 'list';
@@ -399,7 +390,6 @@ export function FloatingDock() {
     <div className="pointer-events-none absolute inset-x-0 bottom-3.5 z-20 pr-[var(--stage-scrollbar)]">
       <div className="w-full max-w-[var(--stage-max-width)] mx-auto px-[var(--stage-gutter)]">
         <div
-          style={{ viewTransitionName: 'glaze-chrome-dock' }}
           data-lyrics-open={lyricsOpen && Boolean(currentTrack) ? 'true' : 'false'}
           onClick={handleDockClick}
           title={currentTrack ? '点击底栏展开沉浸歌词' : undefined}
@@ -417,27 +407,15 @@ export function FloatingDock() {
         }}
         aria-hidden="true"
       />
-      {/* 极轻封面氛围微光底衬（独立裁切容器，不裁切顶部浮窗） */}
+      {/* 纯 CSS 柔和环境光底衬（零 blur 滤镜与独立合成层，避免裁切顶部浮窗） */}
       {ambientGlow && (
         <div
           className="pointer-events-none absolute inset-0 rounded-[inherit] overflow-hidden"
+          style={{
+            background: `radial-gradient(280px 110px at 14% 110%, color-mix(in srgb, ${ambientColors[0]} ${isDark ? '4%' : '7%'}, transparent), transparent 72%), radial-gradient(260px 100px at 84% -10%, color-mix(in srgb, ${ambientColors[1]} ${isDark ? '3%' : '5%'}, transparent), transparent 72%)`
+          }}
           aria-hidden="true"
-        >
-          <div
-            className="absolute -left-10 -bottom-14 w-[320px] h-[150px] rounded-full blur-[56px] transition-colors duration-1000"
-            style={{
-              background: ambientColors[0],
-              opacity: isDark ? 0.14 : 0.09
-            }}
-          />
-          <div
-            className="absolute right-12 -top-14 w-[280px] h-[140px] rounded-full blur-[56px] transition-colors duration-1000"
-            style={{
-              background: ambientColors[1],
-              opacity: isDark ? 0.11 : 0.08
-            }}
-          />
-        </div>
+        />
       )}
 
       {/* 顶置纤细流光进度线（独立订阅进度，不触发整个 Dock 重渲染） */}
@@ -558,10 +536,10 @@ export function FloatingDock() {
             ) : (
               <div className="min-w-0">
                 <div className="text-[13px] font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
-                  浅璃 · 静待旋律
+                  未在播放
                 </div>
                 <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-                  选择歌单或搜索曲目开始播放
+                  选择曲目开始聆听
                 </div>
               </div>
             )}
@@ -590,11 +568,10 @@ export function FloatingDock() {
               disabled={queue.length === 0}
               title={isPlaying ? '暂停' : '播放'}
               aria-label={isPlaying ? '暂停' : '播放'}
-              data-ripple="accent"
-              className="qianli-press-icon qianli-ripple w-[38px] h-[38px] rounded-full flex items-center justify-center hover:scale-[1.04] disabled:opacity-40 cursor-pointer"
+              data-btn="primary"
+              data-play-hero="true"
+              className="qianli-ripple w-[38px] h-[38px] rounded-full flex items-center justify-center disabled:opacity-40 cursor-pointer"
               style={{
-                background: 'var(--accent-btn-bg)',
-                color: 'var(--accent-btn-text)',
                 boxShadow: isDark
                   ? '0 4px 14px rgba(6, 14, 26, 0.26)'
                   : '0 5px 14px rgba(0, 0, 0, 0.16)'

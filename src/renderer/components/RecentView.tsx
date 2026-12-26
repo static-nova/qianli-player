@@ -9,6 +9,7 @@ import { usePlayerStore } from '@renderer/stores/player-store';
 import { useUiStore } from '@renderer/stores/ui-store';
 import { openTrackContextMenu } from './TrackContextMenu';
 import { VirtualTrackList } from './VirtualTrackList';
+import { SlidingPill } from './SlidingIndicator';
 
 function shuffleCopy(tracks: UnifiedTrack[]): UnifiedTrack[] {
   const copy = [...tracks];
@@ -47,7 +48,13 @@ export function RecentView() {
   const fetchRecentPlayed = useLibraryStore((s) => s.fetchRecentPlayed);
   const toggleLikeTrack = useLibraryStore((s) => s.toggleLikeTrack);
 
-  const [scope, setScope] = useState<'provider' | 'all'>('provider');
+  const [scope, setScope] = useState<'provider' | 'all'>(() => {
+    try { return localStorage.getItem('qianli.recentScope') === 'provider' ? 'provider' : 'all'; }
+    catch { return 'all'; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('qianli.recentScope', scope); } catch { /* 存储不可用 */ }
+  }, [scope]);
 
   const currentTrackUid = usePlayerStore((s) =>
     s.currentIndex >= 0 ? s.queue[s.currentIndex]?.uid ?? null : null
@@ -216,34 +223,33 @@ export function RecentView() {
               </button>
 
               <div
-                className="inline-flex items-center p-0.5 rounded-[10px]"
+                className="relative isolate inline-flex items-center gap-0.5 p-[3px] rounded-[9px]"
                 style={{ background: 'var(--surface-1)', border: '1px solid var(--divider)' }}
                 role="tablist"
                 aria-label="最近播放筛选范围"
               >
+                <SlidingPill className="rounded-[7px]" />
                 <button
                   type="button"
                   role="tab"
+                  data-active={scope === 'provider' ? 'true' : 'false'}
                   aria-selected={scope === 'provider'}
+                  data-btn="secondary"
                   onClick={() => setScope('provider')}
-                  className="h-8 px-3 rounded-[8px] text-[12px] font-medium cursor-pointer transition-colors"
-                  style={{
-                    background: scope === 'provider' ? 'var(--am-accent-soft)' : 'transparent',
-                    color: scope === 'provider' ? 'var(--am-accent-text)' : 'var(--text-secondary)'
-                  }}
+                  className="am-segmented-item qianli-press qianli-ripple h-[26px] px-3 rounded-[7px] text-[12px] font-medium cursor-pointer"
+                  style={scope === 'provider' ? undefined : { color: 'var(--text-secondary)' }}
                 >
                   仅{providerMeta.shortName}
                 </button>
                 <button
                   type="button"
                   role="tab"
+                  data-active={scope === 'all' ? 'true' : 'false'}
                   aria-selected={scope === 'all'}
                   onClick={() => setScope('all')}
-                  className="h-8 px-3 rounded-[8px] text-[12px] font-medium cursor-pointer transition-colors"
-                  style={{
-                    background: scope === 'all' ? 'var(--am-accent-soft)' : 'transparent',
-                    color: scope === 'all' ? 'var(--am-accent-text)' : 'var(--text-secondary)'
-                  }}
+                  data-btn="secondary"
+                  className="am-segmented-item qianli-press qianli-ripple h-[26px] px-3 rounded-[7px] text-[12px] font-medium cursor-pointer"
+                  style={scope === 'all' ? undefined : { color: 'var(--text-secondary)' }}
                 >
                   全部平台
                 </button>
@@ -277,7 +283,10 @@ export function RecentView() {
             </div>
           ) : tracks.length === 0 ? (
             <div className="py-16 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
-              暂无最近播放记录，播放任意歌曲后将自动出现在这里
+              {scope === 'all' ? '暂无最近播放记录，播放任意歌曲后将自动出现在这里' :
+                <>暂无{providerMeta.name}播放记录
+                  <button type="button" data-btn="ghost" className="ml-3 underline cursor-pointer" onClick={() => setScope('all')}>查看全部平台</button>
+                </>}
             </div>
           ) : (
             <VirtualTrackList

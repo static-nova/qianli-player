@@ -1,0 +1,138 @@
+@import "./button-motion.css";
+
+:root {
+  color-scheme: dark;
+  --tray-bg: linear-gradient(180deg, rgba(32, 34, 42, 0.80) 0%, rgba(20, 22, 28, 0.86) 100%);
+  --tray-text: rgba(255, 255, 255, 0.95);
+  --tray-border: rgba(255, 255, 255, 0.13);
+  --tray-specular: rgba(255, 255, 255, 0.12);
+  --tray-hover: rgba(255, 255, 255, 0.11);
+  --tray-press: rgba(255, 255, 255, 0.18);
+  --ripple-color: rgba(255, 255, 255, 0.18);
+  --ripple-color-danger: rgba(244, 63, 94, 0.28);
+  --btn-danger-press-overlay: rgba(244, 63, 94, 0.24);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --tray-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.84) 0%, rgba(246, 248, 252, 0.90) 100%);
+  --tray-text: rgba(28, 28, 30, 0.96);
+  --tray-border: rgba(15, 23, 42, 0.09);
+  --tray-specular: rgba(255, 255, 255, 0.92);
+  --tray-hover: rgba(15, 23, 42, 0.065);
+  --tray-press: rgba(15, 23, 42, 0.115);
+  --ripple-color: rgba(15, 23, 42, 0.11);
+  --ripple-color-danger: rgba(225, 29, 72, 0.22);
+  --btn-danger-press-overlay: rgba(225, 29, 72, 0.18);
+}
+
+:root[data-material='aurora'] {
+  --tray-bg: linear-gradient(135deg, rgba(16, 36, 54, 0.82) 0%, rgba(30, 26, 50, 0.88) 100%);
+}
+
+:root[data-theme='light'][data-material='aurora'] {
+  --tray-bg: linear-gradient(135deg, rgba(236, 252, 255, 0.88) 0%, rgba(242, 238, 255, 0.92) 100%);
+}
+
+:root[data-material='sunset'] {
+  --tray-bg: linear-gradient(145deg, rgba(50, 32, 46, 0.84) 0%, rgba(44, 28, 34, 0.89) 100%);
+}
+
+:root[data-theme='light'][data-material='sunset'] {
+  --tray-bg: linear-gradient(145deg, rgba(255, 245, 246, 0.89) 0%, rgba(255, 248, 236, 0.92) 100%);
+}
+
+:root[data-material='satin'] {
+  --tray-bg: linear-gradient(170deg, rgba(52, 55, 62, 0.86) 0%, rgba(24, 26, 32, 0.91) 100%);
+}
+
+:root[data-theme='light'][data-material='satin'] {
+  --tray-bg: linear-gradient(170deg, rgba(255, 255, 255, 0.90) 0%, rgba(236, 238, 242, 0.93) 100%);
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body, #root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.tray-menu {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  padding: 5px;
+  background: var(--tray-bg);
+  box-shadow: inset 0 0 0 1px var(--tray-border), inset 0 1px 0 var(--tray-specular);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr 1fr;
+  gap: 2px;
+}
+
+@layer components {
+  .tray-menu button {
+    all: unset;
+    position: relative;
+    overflow: clip;
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    padding: 0 9px;
+    border-radius: 6px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: -0.008em;
+    white-space: nowrap;
+    color: var(--tray-text);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    --btn-scale-press: 0.975;
+    --btn-press-dur: 65ms;
+    --btn-release-dur: 220ms;
+    --btn-hold-opacity: 0.32;
+    --btn-ripple-peak: 0.42;
+    transition:
+      scale var(--btn-release-dur) var(--ease-spring-out),
+      background-color 140ms ease,
+      color 140ms ease;
+  }
+
+  .tray-menu button:hover,
+  .tray-menu button:focus-visible {
+    background: var(--tray-hover);
+  }
+
+  .tray-menu button[data-tone="danger"]:hover,
+  .tray-menu button[data-tone="danger"]:focus-visible {
+    background: color-mix(in srgb, var(--btn-danger-press-overlay) 70%, transparent);
+    color: #fb7185;
+  }
+
+  :root[data-theme='light'] .tray-menu button[data-tone="danger"]:hover,
+  :root[data-theme='light'] .tray-menu button[data-tone="danger"]:focus-visible {
+    color: #e11d48;
+  }
+
+  .tray-menu button:is([data-press="down"], :active):not([data-press="cancel"]) {
+    background: var(--tray-press);
+    scale: var(--btn-scale-press);
+    transition-duration: var(--btn-press-dur), 75ms, 75ms;
+    transition-timing-function: var(--ease-press-in), ease, ease;
+  }
+
+  .tray-menu button[data-tone="danger"]:is([data-press="down"], :active):not([data-press="cancel"]) {
+    background: var(--btn-danger-press-overlay);
+  }
+}

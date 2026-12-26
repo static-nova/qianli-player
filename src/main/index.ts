@@ -163,7 +163,20 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
+  // 裁剪未使用的 Chromium 后台网络/路由/翻译/预备渲染进程特性以压低常驻内存与冷启开销
+  app.commandLine.appendSwitch(
+    'disable-features',
+    'MediaRouter,AutofillServerCommunication,OptimizationHints,InterestFeedContentSuggestions,Translate,SpareRendererForSitePerProcess'
+  );
+  app.commandLine.appendSwitch('disable-background-networking');
+  app.commandLine.appendSwitch('disable-component-update');
+  app.commandLine.appendSwitch('disable-sync');
+  app.commandLine.appendSwitch('no-default-browser-check');
+  app.commandLine.appendSwitch('js-flags', '--max-old-space-size=256');
+
   if (process.platform === 'win32') {
+    // 锁定 Windows 色彩空间为标准 sRGB，避免含 HDR 增益图的歌单封面在 Windows 11 HDR 显示器下触发 DXGI 交换链切换导致网易云与 QQ 分区明暗不一致
+    app.commandLine.appendSwitch('force-color-profile', 'srgb');
     // 显式绑定 AUMID，确保 Windows 任务栏图标与运行中窗口关联一致
     app.setAppUserModelId('com.qianli.player');
   }
@@ -260,7 +273,8 @@ if (!gotLock) {
 
       const audioCache = new AudioDiskCache(
         path.join(app.getPath('userData'), 'audio-cache'),
-        initialSettings.audioCacheMaxMb * 1024 * 1024
+        initialSettings.audioCacheMaxMb * 1024 * 1024,
+        { lazyIndex: true }
       );
       const fetchImpl = createResilientFetch({ allowDirect: false });
       audioProxy = new AudioProxyServer({
@@ -455,30 +469,36 @@ if (!gotLock) {
           process.argv.includes('--hidden') &&
           initialSettings.startMinimizedToTray
       );
-      createAndBindMainWindow(startHidden);
+      const win = createAndBindMainWindow(startHidden);
       windowsReady = true;
       logger.log('info', 'main window initialized', {
         version: app.getVersion(),
         isPackaged: app.isPackaged
       });
 
-      // 后台预热已授权本地目录扫描，保证恢复含本地曲目的队列可直接播放
-      void localLibrary.rescan().catch((err) => {
-        console.warn('[qianli] localLibrary initial rescan failed:', err);
-        logger.log('warn', 'localLibrary initial rescan failed', err);
+      // 首帧展示后再后台预热磁盘缓存索引与本地目录扫描，避免与主窗口首屏争抢磁盘 I/O。
+      // 托盘弹窗改为按需懒创建并在闲置后自动销毁回收，启动常驻减少一个完整 Chromium 渲染进程（~100MB）。
+      let deferredWarmupDone = false;
+      const runDeferredWarmup = () => {
+        if (deferredWarmupDone || isQuitting) return;
+        deferredWarmupDone = true;
+        void audioCache.warmupIndex().catch((err) => {
+          logger.log('warn', 'audioCache warmupIndex failed', err);
+        });
+        if (localLibrary.getSnapshot().folders.length > 0) {
+          void localLibrary.rescan().catch((err) => {
+            console.warn('[qianli] localLibrary initial rescan failed:', err);
+            logger.log('warn', 'localLibrary initial rescan failed', err);
+          });
+        }
+      };
+      win.once('ready-to-show', () => {
+        setTimeout(runDeferredWarmup, 200);
       });
+      setTimeout(runDeferredWarmup, 2000).unref?.();
 
       if (initialSettings.desktopLyricsEnabled && !isQuitting) {
         desktopLyrics.open(runtimeDesktopLyricsBounds, runtimeDesktopLyricsLocked);
-      }
-
-      // 延迟预热自定义托盘弹窗，避免与主窗口首屏争抢资源，同时确保首次右键即可瞬时展开
-      if (tray && !tray.isDestroyed() && !isQuitting) {
-        setTimeout(() => {
-          if (!isQuitting && tray && !tray.isDestroyed()) {
-            trayMenu.prewarm();
-          }
-        }, 600);
       }
 
       nativeTheme.on('updated', () => {

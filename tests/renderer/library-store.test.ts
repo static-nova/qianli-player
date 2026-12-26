@@ -1741,3 +1741,13 @@ describe('曲库写入、分页与平台隔离', () => {
     expect(usePlayerStore.getState().audioQuality).toBe('hires');
   });
 });
+
+it('聚合搜索优先本地精确匹配并交错显示双平台', async () => {
+  const local = {...makeTrack('x'),provider:'local' as const,uid:'local:x',title:'夜航'};
+  const qq = {...makeTrack('q'),provider:'qq' as const,uid:'qq:q'};
+  const api = createMockApi({searchTracks:vi.fn().mockResolvedValue({ok:true,data:[makeTrack('1'),makeTrack('2'),qq]}),
+    getLocalLibrary:vi.fn().mockResolvedValue({ok:true,data:{folders:[],tracks:[local]}})});
+  vi.stubGlobal('window',{qianliAPI:api});
+  await useLibraryStore.getState().executeSearch('夜航','song','all');
+  expect(useLibraryStore.getState().searchResults.map(t=>t.provider)).toEqual(['local','netease','qq','netease']);
+});

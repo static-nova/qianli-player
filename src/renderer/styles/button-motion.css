@@ -1,0 +1,455 @@
+/* 浅璃（Glaze）统一按钮点击动效体系
+ * - 主窗、桌面歌词窗与托盘菜单窗共用一套物理曲线、分级缩放与指针起止微光；
+ * - 全量置入 @layer components，确保 Tailwind @layer utilities（如 absolute/fixed）不被误覆写；
+ * - 统一使用独立 CSS 属性 scale，与 translate/rotate 完全解耦，杜绝叠乘发飘。
+ */
+
+:where(:root) {
+  --dur-instant: 65ms;
+  --dur-fast: 150ms;
+  --dur-normal: 230ms;
+  --spring-snappy: linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.051 22.8%, 1.036 27.6%, 1.005 35.8%, 0.996 42.6%, 1.001 56.5%, 1);
+  --ease-press-in: cubic-bezier(0.2, 0, 0, 1);
+  --ease-spring-out: var(--spring-snappy);
+  --ease-fluid: cubic-bezier(0.16, 1, 0.3, 1);
+  --btn-hover: rgba(255, 255, 255, 0.095);
+  --btn-press: rgba(255, 255, 255, 0.16);
+  --btn-press-overlay: rgba(255, 255, 255, 0.13);
+  --btn-danger-press-overlay: rgba(244, 63, 94, 0.24);
+  --ripple-color: rgba(255, 255, 255, 0.18);
+  --ripple-color-primary: rgba(15, 23, 42, 0.20);
+  --ripple-color-accent: var(--ripple-color-primary);
+  --ripple-color-danger: rgba(244, 63, 94, 0.28);
+}
+
+:where(:root[data-theme="light"]) {
+  --btn-hover: rgba(0, 0, 0, 0.06);
+  --btn-press: rgba(0, 0, 0, 0.105);
+  --btn-press-overlay: rgba(15, 23, 42, 0.085);
+  --btn-danger-press-overlay: rgba(225, 29, 72, 0.18);
+  --ripple-color: rgba(15, 23, 42, 0.11);
+  --ripple-color-primary: rgba(255, 255, 255, 0.30);
+  --ripple-color-accent: var(--ripple-color-primary);
+  --ripple-color-danger: rgba(225, 29, 72, 0.22);
+}
+
+@layer components {
+  /* 零特异度交互基线：全程序所有按钮自动具备统一按压与回弹触感，且不抢占 Tailwind 定位/布局工具类 */
+  :where(
+    button,
+    [role="button"],
+    [data-btn],
+    .qianli-press,
+    .qianli-press-icon,
+    .qianli-press-win,
+    .qianli-press-row,
+    .qianli-nav-item,
+    .qianli-card-fab,
+    .am-btn-primary,
+    .am-btn-secondary,
+    .home-cta-brand,
+    .am-switch,
+    .qianli-settings-switch
+  ) {
+    --btn-scale-hover: 1;
+    --btn-scale-press: 0.97;
+    --btn-press-dur: var(--dur-instant);
+    --btn-release-dur: 230ms;
+    --btn-ripple-tone: var(--ripple-color);
+    --btn-hold-opacity: 0.42;
+    --btn-ripple-peak: 0.54;
+    position: relative;
+    transition:
+      scale var(--btn-release-dur) var(--ease-spring-out),
+      transform var(--btn-release-dur) var(--ease-spring-out),
+      background-color 145ms ease,
+      color 145ms ease,
+      border-color 155ms ease,
+      box-shadow 180ms ease,
+      opacity 150ms ease;
+  }
+
+  /* 允许绘制落点微光的按钮启用 overflow: clip（不创建滚动容器，不裁切外阴影与焦点环） */
+  :where(
+    button,
+    [role="button"],
+    [data-btn],
+    .qianli-ripple
+  ):not(
+    [data-btn="ghost"],
+    [data-btn="switch"],
+    [data-btn="none"],
+    [data-ripple="off"],
+    [role="switch"],
+    .am-switch,
+    .qianli-settings-switch,
+    .am-grabber-btn
+  ) {
+    overflow: clip;
+  }
+
+  /* 悬停轻浮起（仅显式配置 --btn-scale-hover 的按钮触发，如圆形主播放钮） */
+  :where(button, [role="button"], [data-btn]):hover:not(
+    :disabled,
+    [aria-disabled="true"],
+    [data-press="none"],
+    [data-btn="none"]
+  ) {
+    scale: var(--btn-scale-hover);
+  }
+
+  /* 统一按下压实：同时支持状态机 data-press="down"（含最小驻留与键盘同步）与原生 :active，拖离取消态自动恢复 */
+  :where(
+    button,
+    [role="button"],
+    [data-btn],
+    .qianli-press,
+    .qianli-press-icon,
+    .qianli-press-row,
+    .qianli-nav-item,
+    .qianli-card-fab,
+    .am-btn-primary,
+    .am-btn-secondary,
+    .home-cta-brand,
+    .am-switch,
+    .qianli-settings-switch
+  ):is([data-press="down"], :active):not(
+    :disabled,
+    [aria-disabled="true"],
+    [data-press="none"],
+    [data-press="cancel"],
+    [data-btn="none"],
+    [data-btn="chrome"],
+    .qianli-press-win,
+    .am-grabber-btn
+  ) {
+    scale: var(--btn-scale-press);
+    transition-duration: var(--btn-press-dur), var(--btn-press-dur), 75ms, 75ms, 75ms, 85ms, 75ms;
+    transition-timing-function: var(--ease-press-in), var(--ease-press-in), ease, ease, ease, ease, ease;
+  }
+
+  /* 通用玻璃悬停与按压底衬（正式接入 --btn-press） */
+  .acrylic-hover:hover:not(:disabled, [aria-disabled="true"]) {
+    background: var(--btn-hover);
+  }
+
+  .acrylic-hover:is([data-press="down"], :active):not(
+    :disabled,
+    [aria-disabled="true"],
+    [data-press="none"],
+    [data-press="cancel"]
+  ) {
+    background: var(--btn-press);
+  }
+
+  /* ==================== 分级语义参数矩阵 ==================== */
+
+  /* 1) Primary：高权重实心 CTA 与主播放钮（修复暗色白底叠白光问题，使用对比度自适应反转微光） */
+  :where([data-btn="primary"], .am-btn-primary, .home-cta-brand, [data-ripple="accent"]) {
+    --btn-scale-press: 0.965;
+    --btn-ripple-tone: var(--ripple-color-primary);
+    --btn-hold-opacity: 0.44;
+    --btn-ripple-peak: 0.58;
+  }
+
+  /* 圆形主播控英雄按钮：单一 scale 通道处理悬停上浮与按压下沉，杜绝与 transform 叠乘 */
+  [data-play-hero="true"] {
+    --btn-scale-hover: 1.035;
+    --btn-scale-press: 0.915;
+    --btn-release-dur: 240ms;
+    background: var(--accent-btn-bg);
+    color: var(--accent-btn-text);
+  }
+
+  [data-play-hero="true"]:hover:not(:disabled, [aria-disabled="true"]) {
+    background: color-mix(in srgb, var(--accent-btn-bg) 93%, var(--accent-btn-text));
+  }
+
+  [data-play-hero="true"]:is([data-press="down"], :active):not(
+    :disabled,
+    [aria-disabled="true"],
+    [data-press="none"],
+    [data-press="cancel"]
+  ) {
+    background: color-mix(in srgb, var(--accent-btn-bg) 84%, var(--accent-btn-text));
+  }
+
+  /* 2) Secondary：玻璃次按钮 / 胶囊 / 分段项 */
+  :where([data-btn="secondary"], .qianli-press, .am-btn-secondary) {
+    --btn-scale-press: 0.97;
+    --btn-ripple-tone: var(--ripple-color);
+    --btn-hold-opacity: 0.40;
+    --btn-ripple-peak: 0.50;
+  }
+
+  /* 3) Icon：圆形 / 方形图标按钮与极小工具图标 */
+  :where([data-btn="icon"], .qianli-press-icon) {
+    --btn-scale-press: 0.90;
+    --btn-press-dur: 60ms;
+    --btn-release-dur: 235ms;
+    --btn-hold-opacity: 0.44;
+    --btn-ripple-peak: 0.56;
+  }
+
+  [data-btn="icon"][data-size="xs"] {
+    --btn-scale-press: 0.88;
+  }
+
+  /* 4) Ghost：行内文字链 / 折叠标题 / 轻量文本操作（克制压实，关闭径向波纹防裁切） */
+  [data-btn="ghost"] {
+    --btn-scale-press: 0.975;
+    --btn-press-dur: 60ms;
+    --btn-release-dur: 210ms;
+  }
+
+  [data-btn="ghost"]:is([data-press="down"], :active):not(
+    :disabled,
+    [aria-disabled="true"],
+    [data-press="none"],
+    [data-press="cancel"]
+  ) {
+    opacity: 0.76;
+  }
+
+  /* 5) Row / Nav：长条导航、曲目行、队列行、右键菜单项、托盘菜单项 */
+  :where([data-btn="row"], .qianli-press-row, .qianli-nav-item) {
+    --btn-scale-press: 0.988;
+    --btn-press-dur: 65ms;
+    --btn-release-dur: 220ms;
+    --btn-hold-opacity: 0.28;
+    --btn-ripple-peak: 0.38;
+  }
+
+  .qianli-press-row {
+    background: transparent;
+  }
+
+  .qianli-press-row:hover {
+    background: var(--row-hover-bg, var(--surface-hover));
+  }
+
+  .qianli-press-row[data-current="true"] {
+    background: var(--row-active-bg, var(--surface-2));
+  }
+
+  .qianli-press-row:is([data-press="down"], :active):not(
+    [data-press="cancel"],
+    :has(button:is([data-press="down"], :active))
+  ) {
+    background: var(--row-press-bg, var(--surface-press));
+  }
+
+  /* 防止行内子按钮按下时父容器被原生 :active 连带缩放 */
+  .qianli-press-row:has(button:is([data-press="down"], :active)) {
+    scale: 1;
+  }
+
+  /* 6) Chrome：贴边窗控按钮（外框贴边不位移，仅内部图标弹性微缩） */
+  :where([data-btn="chrome"], .qianli-press-win) {
+    --btn-scale-press: 1;
+    --btn-hold-opacity: 0.30;
+    --btn-ripple-peak: 0.38;
+  }
+
+  :where([data-btn="chrome"], .qianli-press-win) svg {
+    transition: transform 220ms var(--ease-spring-out);
+  }
+
+  :where([data-btn="chrome"], .qianli-press-win):is([data-press="down"], :active):not(
+    :disabled,
+    [aria-disabled="true"],
+    [data-press="cancel"]
+  ) svg {
+    transform: scale(0.84);
+    transition-duration: 60ms;
+    transition-timing-function: var(--ease-press-in);
+  }
+
+  /* 7) Switch：开关控件轨道微压与滑块弹性拉伸 */
+  :where([data-btn="switch"], .am-switch, .qianli-settings-switch) {
+    --btn-scale-press: 0.96;
+    --btn-press-dur: 65ms;
+    --btn-release-dur: 230ms;
+  }
+
+  /* 危险操作正交修饰符：暖红玻璃压实底衬与淡玫瑰微光 */
+  [data-tone="danger"] {
+    --btn-ripple-tone: var(--ripple-color-danger);
+    --btn-hold-opacity: 0.44;
+    --btn-ripple-peak: 0.56;
+  }
+
+  [data-btn="primary"][data-tone="danger"] {
+    --btn-ripple-tone: rgba(255, 255, 255, 0.28);
+  }
+
+  [data-tone="danger"]:not([data-btn="primary"], [data-btn="chrome"]):is([data-press="down"], :active):not(
+    :disabled,
+    [aria-disabled="true"],
+    [data-press="none"],
+    [data-press="cancel"]
+  ) {
+    background: var(--btn-danger-press-overlay);
+  }
+
+  /* ==================== 指针起止琉璃微光（纯合成器层） ==================== */
+
+  :where(
+    button,
+    [role="button"],
+    [data-btn],
+    .qianli-ripple
+  ):not(
+    [data-btn="ghost"],
+    [data-btn="switch"],
+    [data-btn="none"],
+    [data-ripple="off"],
+    [role="switch"],
+    .am-switch,
+    .qianli-settings-switch,
+    .am-grabber-btn
+  )::after {
+    content: '';
+    position: absolute;
+    left: var(--rx, 50%);
+    top: var(--ry, 50%);
+    width: var(--rsize, 84px);
+    height: var(--rsize, 84px);
+    border-radius: 9999px;
+    pointer-events: none;
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.26);
+    background: radial-gradient(
+      circle,
+      var(--btn-ripple-tone) 0%,
+      color-mix(in srgb, var(--btn-ripple-tone) 40%, transparent) 46%,
+      transparent 72%
+    );
+    transition: opacity 150ms ease-out, transform 180ms var(--ease-fluid);
+  }
+
+  /* 按住阶段：落点聚光持续柔亮，长按不消失 */
+  :where(
+    button,
+    [role="button"],
+    [data-btn],
+    .qianli-ripple
+  )[data-press="down"]:not(
+    :disabled,
+    [aria-disabled="true"],
+    [data-btn="ghost"],
+    [data-btn="switch"],
+    [data-btn="none"],
+    [data-ripple="off"],
+    [role="switch"],
+    .am-switch,
+    .qianli-settings-switch,
+    .am-grabber-btn
+  )::after {
+    animation: none;
+    opacity: var(--btn-hold-opacity);
+    transform: translate(-50%, -50%) scale(0.72);
+    transition: opacity 85ms var(--ease-press-in), transform 135ms var(--ease-fluid);
+  }
+
+  /* 拖出取消：聚光迅速柔和熄灭，不放确认波纹 */
+  :where(
+    button,
+    [role="button"],
+    [data-btn],
+    .qianli-ripple
+  )[data-press="cancel"]::after {
+    animation: none;
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.45);
+    transition: opacity 120ms ease-out, transform 140ms ease-out;
+  }
+
+  /* 确认释放：衔接按住态 scale(0.72) 向外克制扩散并柔和消散（a/b 交替免 reflow） */
+  :where(
+    button,
+    [role="button"],
+    [data-btn],
+    .qianli-ripple
+  )[data-pulse="a"]:not(
+    [data-press="down"],
+    [data-press="cancel"],
+    [data-btn="ghost"],
+    [data-btn="switch"],
+    [data-btn="none"],
+    [data-ripple="off"],
+    [role="switch"],
+    .am-switch,
+    .qianli-settings-switch,
+    .am-grabber-btn
+  )::after {
+    animation: glaze-ripple-a 280ms var(--ease-fluid) forwards;
+  }
+
+  :where(
+    button,
+    [role="button"],
+    [data-btn],
+    .qianli-ripple
+  )[data-pulse="b"]:not(
+    [data-press="down"],
+    [data-press="cancel"],
+    [data-btn="ghost"],
+    [data-btn="switch"],
+    [data-btn="none"],
+    [data-ripple="off"],
+    [role="switch"],
+    .am-switch,
+    .qianli-settings-switch,
+    .am-grabber-btn
+  )::after {
+    animation: glaze-ripple-b 280ms var(--ease-fluid) forwards;
+  }
+}
+
+@keyframes glaze-ripple-a {
+  0% {
+    opacity: var(--btn-ripple-peak, 0.54);
+    transform: translate(-50%, -50%) scale(0.72);
+  }
+  42% {
+    opacity: calc(var(--btn-ripple-peak, 0.54) * 0.46);
+    transform: translate(-50%, -50%) scale(1.12);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.42);
+  }
+}
+
+@keyframes glaze-ripple-b {
+  0% {
+    opacity: var(--btn-ripple-peak, 0.54);
+    transform: translate(-50%, -50%) scale(0.72);
+  }
+  42% {
+    opacity: calc(var(--btn-ripple-peak, 0.54) * 0.46);
+    transform: translate(-50%, -50%) scale(1.12);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.42);
+  }
+}
+
+/* 减动效降级：禁用缩放与光晕，但保留即时的按压底色压实反馈 */
+@media (prefers-reduced-motion: reduce) {
+  :where(button, [role="button"], [role="switch"], [data-btn]) {
+    scale: 1 !important;
+    transition: none !important;
+  }
+
+  :where([data-btn="chrome"], .qianli-press-win) svg {
+    transform: none !important;
+    transition: none !important;
+  }
+
+  :where(button, [role="button"], [data-btn], .qianli-ripple)::after {
+    display: none !important;
+  }
+}
